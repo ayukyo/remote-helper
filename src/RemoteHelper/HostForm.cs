@@ -22,14 +22,22 @@ public sealed class HostForm : Form
         _backend = backend;
         _token = token;
         Text = "Remote Helper · 远程桌面工作台";
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(1320, 840);
-        MinimumSize = new Size(980, 680);
-        BackColor = Color.FromArgb(16, 18, 22);
         AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterScreen;
+        // PerMonitorV2 下 WinForms 的 Size 和 Screen.Bounds 都以物理像素计。
+        // 用外框 Size（而非 ClientSize）保证窗口整体恰好是主显示屏的 2/3。
+        Size initialWindowSize = WindowSizing.ComputeInitialSize(Screen.PrimaryScreen?.Bounds.Size ?? new Size(1920, 1080));
+        MinimumSize = WindowSizing.ComputeMinimumSize(initialWindowSize);
+        Size = initialWindowSize;
+        BackColor = Color.FromArgb(16, 18, 22);
         _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(16, 18, 22) };
         Controls.Add(_webView);
-        Shown += async (_, _) => await InitializeWebViewAsync();
+        Shown += async (_, _) =>
+        {
+            Screen screen = Screen.FromControl(this);
+            _backend.Log($"WINDOW screen={screen.Bounds.Width}x{screen.Bounds.Height} window={Width}x{Height} client={ClientSize.Width}x{ClientSize.Height}");
+            await InitializeWebViewAsync();
+        };
         FormClosed += (_, _) => { try { _webView.Dispose(); } catch { } };
     }
 

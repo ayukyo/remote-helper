@@ -52,7 +52,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.1.0";
+    public const string AppVersion = "1.1.1";
     /// <summary>只读界面所在的虚拟源；它由文件夹映射提供，不参与 API 请求拦截。</summary>
     public const string VirtualHost = "remote-helper.local";
     /// <summary>API 使用独立的未映射虚拟源，跨源请求由 WebResourceRequested 在进程内应答。</summary>

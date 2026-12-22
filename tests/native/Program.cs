@@ -51,6 +51,24 @@ internal static class Program
     private static int Main()
     {
         Console.WriteLine("== Native backend: vault, DPAPI, records, credential lifecycle ==");
+        Run("初始窗口是主显示屏的 2/3，最小尺寸不会撑大默认窗口", () =>
+        {
+            Check(WindowSizing.ComputeInitialSize(new Size(2880, 1800)) == new Size(1920, 1200), "2880×1800 → 1920×1200");
+            Check(WindowSizing.ComputeInitialSize(new Size(1920, 1080)) == new Size(1280, 720), "1920×1080 → 1280×720");
+            Check(WindowSizing.ComputeInitialSize(new Size(1366, 768)) == new Size(910, 512), "1366×768 → 向下取整 910×512");
+            Check(WindowSizing.ComputeInitialSize(new Size(1, 1)) == new Size(1, 1), "极小正尺寸至少为 1");
+            bool rejected = false;
+            try { WindowSizing.ComputeInitialSize(new Size(0, 1080)); } catch (ArgumentOutOfRangeException) { rejected = true; }
+            Check(rejected, "拒绝非正显示屏尺寸");
+            foreach (Size display in new[] { new Size(3840, 2160), new Size(2880, 1800), new Size(1920, 1080), new Size(1366, 768), new Size(1024, 768), new Size(640, 480) })
+            {
+                Size initial = WindowSizing.ComputeInitialSize(display);
+                Size minimum = WindowSizing.ComputeMinimumSize(initial);
+                Check(initial.Width * 3 / 2 <= display.Width && initial.Height * 3 / 2 <= display.Height, "初始外框不超过显示屏的 2/3", $"{display.Width}×{display.Height} → {initial.Width}×{initial.Height}");
+                Check(minimum.Width <= initial.Width && minimum.Height <= initial.Height, "下限不撑大初始外框", $"{minimum.Width}×{minimum.Height} <= {initial.Width}×{initial.Height}");
+            }
+        });
+
         Run("首次启动载入示例且磁盘不含明文密码", () =>
         {
             string dir = NewDir();
