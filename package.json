@@ -1,0 +1,15 @@
+{
+  "name": "remote-helper",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Native Windows remote desktop workbench (WinForms + WebView2) with DPAPI-protected host records and one-click mstsc connections.",
+  "license": "MIT",
+  "scripts": {
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Task Publish",
+    "test": "node --test tests/remote-core.test.js",
+    "test:native": "dotnet run --project tests/native/RemoteHelper.Tests.csproj -c Release",
+    "test:ui": "node tests/app-ui-smoke.mjs",
+    "test:ui:prototype": "node tests/ui-smoke.mjs",
+    "test:all": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"node --test tests/remote-core.test.js; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/app-ui-smoke.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/ui-smoke.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; dotnet run --project tests/native/RemoteHelper.Tests.csproj -c Release\""
+  }
+}

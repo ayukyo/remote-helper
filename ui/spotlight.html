@@ -1,0 +1,1072 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>瞬连 · Remote Helper</title>
+<style>
+  :root {
+    --bg: #090b0d;
+    --ink: #f1f4ee;
+    --muted: #8c968f;
+    --dim: #5f6a63;
+    --line: rgba(255, 255, 255, .075);
+    --line-strong: rgba(255, 255, 255, .14);
+    --lime: #c9f26b;
+    --lime-soft: rgba(201, 242, 107, .12);
+    --danger: #ff8375;
+    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+    --mono: "Cascadia Code", "Cascadia Mono", Consolas, "SFMono-Regular", "DejaVu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow-x: hidden;
+  }
+  button, input { font: inherit; }
+  button { color: inherit; }
+  svg { display: block; }
+  ::selection { background: rgba(201, 242, 107, .28); color: #fff; }
+
+  /* ambient backdrop */
+  .backdrop {
+    position: fixed; inset: 0; overflow: hidden; pointer-events: none;
+    background:
+      radial-gradient(1100px 680px at 10% -12%, rgba(160, 214, 82, .12), transparent 62%),
+      radial-gradient(900px 620px at 96% 112%, rgba(72, 148, 255, .10), transparent 62%),
+      #090b0d;
+  }
+  .backdrop::before {
+    content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(255, 255, 255, .10) 1px, transparent 1px);
+    background-size: 26px 26px;
+    -webkit-mask-image: radial-gradient(ellipse 68% 62% at 50% 46%, #000 15%, transparent 78%);
+    mask-image: radial-gradient(ellipse 68% 62% at 50% 46%, #000 15%, transparent 78%);
+    opacity: .5;
+  }
+  .backdrop .orb { position: absolute; border-radius: 50%; filter: blur(120px); opacity: .16; }
+  .orb-a { width: 620px; height: 620px; left: -240px; top: -280px; background: #a6da56; }
+  .orb-b { width: 680px; height: 680px; right: -280px; bottom: -380px; background: #2e79df; }
+  .backdrop .hairline {
+    position: absolute; left: 50%; top: 50%; width: 1300px; height: 1300px;
+    transform: translate(-50%, -50%) rotate(-18deg);
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, .035);
+  }
+  .backdrop .hairline.two { width: 1720px; height: 1720px; border-color: rgba(255, 255, 255, .022); }
+
+  .stage {
+    position: relative; z-index: 1; min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 40px 20px 30px;
+  }
+
+  .palette {
+    width: min(940px, 100%);
+    display: flex; flex-direction: column;
+    background: rgba(18, 21, 23, .86);
+    -webkit-backdrop-filter: blur(34px) saturate(135%);
+    backdrop-filter: blur(34px) saturate(135%);
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 26px;
+    box-shadow:
+      0 60px 150px rgba(0, 0, 0, .66),
+      0 12px 36px rgba(0, 0, 0, .42),
+      inset 0 1px 0 rgba(255, 255, 255, .07);
+    overflow: hidden;
+    animation: paletteIn .42s cubic-bezier(.2, .8, .2, 1) both;
+  }
+  @keyframes paletteIn { from { opacity: 0; transform: translateY(14px) scale(.985); } to { opacity: 1; transform: none; } }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 26px 0; }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .logo {
+    width: 30px; height: 30px; border-radius: 10px; flex: none;
+    background: var(--lime); color: #0c1208;
+    display: grid; place-items: center;
+    box-shadow: 0 0 0 4px rgba(201, 242, 107, .09), 0 6px 18px rgba(201, 242, 107, .18);
+  }
+  .logo svg { width: 17px; height: 17px; }
+  .brand-name { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+  .proto {
+    font-size: 10.5px; font-weight: 500; letter-spacing: .07em;
+    color: #a3ada5; padding: 2.5px 8px; border-radius: 999px;
+    border: 1px solid var(--line-strong); white-space: nowrap;
+  }
+  .platform-switch {
+    display: flex; align-items: center; gap: 2px; padding: 3px;
+    background: rgba(255, 255, 255, .045); border: 1px solid var(--line); border-radius: 999px;
+  }
+  .plat-btn {
+    border: 0; background: transparent; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 550; color: var(--muted);
+    transition: color .14s ease, background .14s ease, box-shadow .14s ease;
+  }
+  .plat-btn svg { width: 13px; height: 13px; }
+  .plat-btn:hover { color: #dfe5dd; }
+  .plat-btn.active { color: var(--lime); background: rgba(201, 242, 107, .12); box-shadow: inset 0 0 0 1px rgba(201, 242, 107, .22); }
+  .plat-btn:focus-visible, .icon-btn:focus-visible, .new-btn:focus-visible, .toast-btn:focus-visible, .btn-primary:focus-visible, .btn-outline:focus-visible, .btn-ghost:focus-visible, .ghost-link:focus-visible, .eye:focus-visible {
+    outline: 2px solid rgba(201, 242, 107, .75); outline-offset: 2px;
+  }
+
+  .search-wrap { padding: 26px 26px 8px; }
+  .search-box { display: flex; align-items: center; gap: 13px; padding: 2px 4px 14px 6px; }
+  .search-ico { width: 23px; height: 23px; flex: none; color: var(--lime); opacity: .92; }
+  #search {
+    flex: 1; min-width: 0; background: transparent; border: 0; outline: none;
+    color: var(--ink); font-size: clamp(19px, 2.1vw, 24px); font-weight: 400; letter-spacing: -.018em;
+    padding: 2px 0;
+  }
+  #search::placeholder { color: #7d8981; font-weight: 400; letter-spacing: -.01em; }
+  .kbd {
+    font-family: var(--mono); font-size: 10.5px; color: #8b958e; white-space: nowrap;
+    border: 1px solid var(--line-strong); border-bottom-color: rgba(255, 255, 255, .2);
+    background: rgba(255, 255, 255, .04); border-radius: 6px; padding: 3px 6px; line-height: 1.2;
+  }
+  .new-btn {
+    width: 34px; height: 34px; flex: none; border-radius: 11px; cursor: pointer;
+    border: 1px solid var(--line-strong); background: rgba(255, 255, 255, .035);
+    display: grid; place-items: center; color: #d5dcd5;
+    transition: border-color .14s ease, color .14s ease, background .14s ease, transform .14s ease;
+  }
+  .new-btn svg { width: 16px; height: 16px; }
+  .new-btn:hover { color: var(--lime); border-color: rgba(201, 242, 107, .4); background: rgba(201, 242, 107, .08); transform: translateY(-1px); }
+  .search-note { margin: 0 6px 2px; font-size: 12px; line-height: 1.5; color: #8a958d; min-height: 18px; }
+  .search-note code {
+    font-family: var(--mono); font-size: 11.5px; color: #b9c4bb;
+    background: rgba(255, 255, 255, .055); border-radius: 5px; padding: 1.5px 5px;
+  }
+  .search-note .note-ok { color: var(--lime); }
+
+  .list-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin: 10px 26px 0; padding: 15px 6px 9px;
+    border-top: 1px solid var(--line);
+    font-size: 11px; font-weight: 600; letter-spacing: .12em; color: #838e86;
+  }
+  .list-count { font-family: var(--mono); font-weight: 400; letter-spacing: .02em; color: #67726b; font-size: 11px; }
+
+  .results { padding: 0 14px 12px; flex: 1; overflow-y: auto; overscroll-behavior: contain; max-height: min(44vh, 430px); scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.14) transparent; }
+  .results::-webkit-scrollbar { width: 8px; }
+  .results::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .12); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+
+  .row {
+    display: flex; align-items: center; gap: 14px;
+    padding: 11px 12px; border-radius: 16px;
+    border: 1px solid transparent; cursor: pointer; user-select: none;
+    transition: background .13s ease, border-color .13s ease;
+  }
+  .row + .row { margin-top: 3px; }
+  .row:hover { background: rgba(255, 255, 255, .04); }
+  .row.selected {
+    background: linear-gradient(90deg, rgba(201, 242, 107, .135), rgba(201, 242, 107, .028));
+    border-color: rgba(201, 242, 107, .24);
+  }
+  .row.quick { border-style: dashed; border-color: rgba(201, 242, 107, .36); background: rgba(201, 242, 107, .055); }
+  .row.quick.selected { border-style: solid; border-color: rgba(201, 242, 107, .52); background: linear-gradient(90deg, rgba(201, 242, 107, .16), rgba(201, 242, 107, .04)); }
+
+  .tile {
+    width: 42px; height: 42px; flex: none; border-radius: 13px;
+    display: grid; place-items: center;
+    font-size: 17px; font-weight: 700; letter-spacing: -.02em;
+    border: 1px solid rgba(255, 255, 255, .06);
+  }
+  .tile svg { width: 19px; height: 19px; }
+  .hue-0 { background: rgba(201, 242, 107, .12); color: #d8f98f; }
+  .hue-1 { background: rgba(103, 190, 255, .12); color: #97d3ff; }
+  .hue-2 { background: rgba(255, 176, 102, .12); color: #ffc48c; }
+  .hue-3 { background: rgba(190, 155, 255, .14); color: #d4bcff; }
+  .hue-4 { background: rgba(255, 130, 160, .12); color: #ffa8bd; }
+  .tile.quick-tile { background: var(--lime); color: #0c1208; border-color: transparent; box-shadow: 0 0 0 4px rgba(201, 242, 107, .10); }
+
+  .meta { flex: 1; min-width: 0; }
+  .alias { display: flex; align-items: center; gap: 7px; font-size: 14.5px; font-weight: 650; letter-spacing: -.005em; color: #eef2ec; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pin-mark { color: var(--lime); display: inline-flex; flex: none; opacity: .9; }
+  .pin-mark svg { width: 12px; height: 12px; }
+  .new-tag {
+    flex: none; font-size: 10px; font-weight: 650; letter-spacing: .08em; line-height: 1;
+    color: #10160b; background: var(--lime); border-radius: 5px; padding: 3px 6px;
+  }
+  .new-tag.saved { background: rgba(255, 255, 255, .12); color: #d7ded7; }
+  .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 0 7px; margin-top: 4px; font-size: 12px; color: #99a39b; min-width: 0; }
+  .sub .mono { font-family: var(--mono); font-size: 11.5px; color: #b7c1b9; letter-spacing: -.01em; }
+  .sub .sep { color: #58635c; }
+  .sub .user { color: #99a39b; }
+  .sub .cred { display: inline-flex; align-items: center; gap: 4px; margin-left: 3px; color: #849087; font-size: 11px; white-space: nowrap; }
+  .sub .cred svg { width: 11px; height: 11px; }
+  .sub .cred.warn { color: #f0b86c; }
+
+  .side { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+  .when { font-size: 11.5px; color: #7b867e; white-space: nowrap; }
+  .actions { display: flex; align-items: center; gap: 1px; opacity: 0; transform: translateX(4px); transition: opacity .14s ease, transform .14s ease; }
+  .row:hover .actions, .row:focus-within .actions { opacity: 1; transform: none; }
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center; padding: 0;
+    border: 0; border-radius: 8px; background: transparent; color: #8e9991; cursor: pointer;
+    transition: color .12s ease, background .12s ease;
+  }
+  .icon-btn svg { width: 15px; height: 15px; }
+  .icon-btn:hover { color: #f1f4ee; background: rgba(255, 255, 255, .09); }
+  .icon-btn.danger:hover { color: var(--danger); background: rgba(255, 131, 117, .1); }
+  .icon-btn.is-pinned { color: var(--lime); }
+  .enter-hint {
+    width: 24px; height: 24px; flex: none; display: grid; place-items: center;
+    font-family: var(--mono); font-size: 13px; line-height: 1;
+    color: var(--lime); border: 1px solid rgba(201, 242, 107, .32); border-radius: 7px;
+    background: rgba(201, 242, 107, .08);
+  }
+  .row:not(.selected) .enter-hint { opacity: 0; }
+  .row.selected .when + .enter-hint { margin-left: 4px; }
+  .quick-hint { font-size: 11.5px; color: #b9d488; white-space: nowrap; }
+  .launching { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--lime); white-space: nowrap; }
+  .spinner { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(201, 242, 107, .22); border-top-color: var(--lime); animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 42px 20px 46px; color: var(--muted); }
+  .empty-ico { width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; background: rgba(255, 255, 255, .04); border: 1px solid var(--line); color: #8d988f; margin-bottom: 14px; }
+  .empty-ico svg { width: 20px; height: 20px; }
+  .empty strong { font-size: 14px; font-weight: 600; color: #c9d1ca; margin-bottom: 5px; }
+  .empty span { font-size: 12px; color: #748078; line-height: 1.6; }
+
+  .foot { display: flex; align-items: center; gap: 16px; padding: 13px 26px; border-top: 1px solid var(--line); background: rgba(0, 0, 0, .16); font-size: 11.5px; color: #77827b; }
+  .foot-platform { display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); flex: none; box-shadow: 0 0 0 4px rgba(201, 242, 107, .10); }
+  .foot-keys { display: flex; align-items: center; gap: 14px; margin-left: auto; white-space: nowrap; }
+  .foot-keys span { display: inline-flex; align-items: center; gap: 4px; }
+  .foot-keys .kbd { padding: 1.5px 5px; font-size: 10px; color: #a3aea5; }
+  .ghost-link { border: 0; background: transparent; padding: 3px 2px; cursor: pointer; font-size: 11.5px; color: #77827b; white-space: nowrap; border-radius: 5px; transition: color .12s ease; }
+  .ghost-link:hover { color: #dbe2da; }
+  .ghost-link.armed { color: #ffb26b; font-weight: 600; }
+
+  .below-hint { margin: 17px 0 0; font-size: 11.5px; color: #5a655e; letter-spacing: .025em; text-align: center; line-height: 1.6; }
+  .below-hint b { font-weight: 500; color: #77837b; }
+
+  /* toast / launch receipt */
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; z-index: 70;
+    transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
+    display: flex; align-items: center; gap: 13px;
+    max-width: min(880px, calc(100vw - 28px));
+    padding: 11px 12px 11px 16px; border-radius: 17px;
+    background: rgba(15, 18, 20, .97);
+    border: 1px solid rgba(201, 242, 107, .25);
+    box-shadow: 0 26px 70px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 255, 255, .05);
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  .toast-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--lime); flex: none; box-shadow: 0 0 0 5px rgba(201, 242, 107, .11); }
+  .toast-msg { font-size: 13px; color: #e8ede5; line-height: 1.45; }
+  .toast-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .toast-copy strong { font-size: 12.5px; font-weight: 600; color: #eef3ea; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .toast-copy code { font-family: var(--mono); font-size: 11.5px; color: #9aa69d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .demo-tag { font-size: 9.5px; font-weight: 600; letter-spacing: .08em; color: #9cae86; border: 1px solid rgba(201, 242, 107, .22); border-radius: 4px; padding: 1px 4px; margin-left: 5px; vertical-align: 1px; }
+  .toast-btn {
+    flex: none; border: 1px solid rgba(201, 242, 107, .3); background: rgba(201, 242, 107, .09);
+    color: var(--lime); border-radius: 10px; padding: 7px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    transition: background .12s ease;
+  }
+  .toast-btn:hover { background: rgba(201, 242, 107, .17); }
+  .toast-x { flex: none; border: 0; background: transparent; color: #7c8880; font-size: 19px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 7px; }
+  .toast-x:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+
+  /* dialog */
+  .overlay {
+    position: fixed; inset: 0; z-index: 90; padding: 24px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(4, 6, 7, .68); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  }
+  .dialog {
+    width: min(530px, 100%); max-height: calc(100vh - 32px); overflow-y: auto;
+    background: #131719; border: 1px solid rgba(255, 255, 255, .1); border-radius: 24px;
+    padding: 24px 24px 20px;
+    box-shadow: 0 50px 140px rgba(0, 0, 0, .75), inset 0 1px 0 rgba(255, 255, 255, .06);
+    animation: dialogIn .2s cubic-bezier(.2, .8, .2, 1) both;
+    scrollbar-width: thin;
+  }
+  @keyframes dialogIn { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+  .dlg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+  .eyebrow { margin: 0 0 8px; font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: .15em; color: var(--lime); }
+  .dialog h2 { margin: 0 0 5px; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
+  .dlg-sub { margin: 0; font-size: 12.5px; line-height: 1.55; color: #8d9890; }
+  .dlg-close { width: 32px; height: 32px; flex: none; border-radius: 10px; font-size: 19px; line-height: 1; border: 1px solid var(--line); background: rgba(255, 255, 255, .03); color: #a4aea6; }
+  .dlg-close:hover { color: #fff; }
+  #record-form { display: grid; gap: 14px; margin-top: 20px; }
+  .field { min-width: 0; }
+  .field label { display: block; margin-bottom: 7px; font-size: 12px; font-weight: 550; letter-spacing: .02em; color: #a8b3aa; }
+  .field .opt { color: #657169; font-weight: 400; margin-left: 3px; font-size: 11px; }
+  .control { position: relative; }
+  .control input {
+    width: 100%; background: #0c1011; border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px;
+    padding: 11px 13px; color: var(--ink); font-size: 14px; outline: none;
+    transition: border-color .14s ease, box-shadow .14s ease;
+  }
+  .control input::placeholder { color: #55615a; }
+  .control input:focus { border-color: rgba(201, 242, 107, .55); box-shadow: 0 0 0 3px rgba(201, 242, 107, .09); }
+  .control input.invalid { border-color: rgba(255, 131, 117, .65); box-shadow: 0 0 0 3px rgba(255, 131, 117, .08); }
+  .mono-input { font-family: var(--mono) !important; font-size: 13px !important; letter-spacing: -.01em; }
+  #f-password { padding-right: 54px; }
+  .eye { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; color: #8b968e; font-size: 11.5px; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+  .eye:hover { color: var(--lime); background: rgba(255, 255, 255, .04); }
+  .field-error { margin: 7px 2px 0; font-size: 12px; color: #ff9a8d; line-height: 1.5; }
+  .parse-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
+  .parsed-ok { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--lime); margin-right: 2px; }
+  .parsed-ok svg { width: 12px; height: 12px; }
+  .p-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px; background: rgba(201, 242, 107, .07); border: 1px solid rgba(201, 242, 107, .13); font-size: 11px; color: #dbe6d2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-chip i { font-style: normal; color: #7e9173; font-size: 10.5px; }
+  .p-chip.accent { background: rgba(201, 242, 107, .14); color: var(--lime); }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .privacy { display: flex; align-items: flex-start; gap: 6px; margin: -2px 0 0; font-size: 11px; line-height: 1.55; color: #6f7b73; }
+  .privacy svg { width: 12px; height: 12px; flex: none; margin-top: 2px; }
+  .dlg-actions { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+  .spacer { flex: 1; }
+  .btn-ghost { border: 0; background: transparent; color: #8d9890; font-size: 12.5px; padding: 9px 11px; border-radius: 10px; cursor: pointer; white-space: nowrap; transition: color .12s ease, background .12s ease; }
+  .btn-ghost:hover { color: #eef2ec; background: rgba(255, 255, 255, .045); }
+  .btn-primary {
+    display: inline-flex; align-items: center; gap: 7px; border: 0; cursor: pointer; white-space: nowrap;
+    background: var(--lime); color: #0c1208; font-weight: 700; font-size: 13px;
+    border-radius: 11px; padding: 10px 14px;
+    box-shadow: 0 8px 26px rgba(201, 242, 107, .16);
+    transition: transform .12s ease, filter .12s ease;
+  }
+  .btn-primary svg { width: 15px; height: 15px; }
+  .btn-primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .btn-primary:active { transform: none; }
+  .btn-primary[disabled] { opacity: .5; cursor: default; transform: none; }
+
+  body.modal-open { overflow: hidden; }
+
+  @media (max-width: 720px) {
+    .stage { padding: 20px 12px 24px; }
+    .palette { border-radius: 22px; }
+    .top { padding: 16px 16px 0; flex-wrap: wrap; gap: 12px; }
+    .search-wrap { padding: 20px 16px 6px; }
+    .list-head { margin: 8px 16px 0; padding-left: 4px; padding-right: 4px; }
+    .results { padding: 0 8px 10px; max-height: none; }
+    .row { gap: 11px; padding: 10px 9px; }
+    .tile { width: 38px; height: 38px; border-radius: 12px; font-size: 15px; }
+    .when { display: none; }
+    .sub .cred { display: none; }
+    .actions { opacity: 1; transform: none; }
+    .row .enter-hint { display: none; }
+    .foot { padding: 11px 16px; flex-wrap: wrap; gap: 8px 14px; }
+    .foot-keys { margin-left: 0; gap: 10px; order: 3; width: 100%; }
+    .ghost-link { margin-left: auto; }
+    .below-hint { display: none; }
+    .form-row { grid-template-columns: 1fr; }
+    .dialog { padding: 20px 18px 16px; border-radius: 20px; }
+    .toast { bottom: 14px; gap: 9px; padding: 10px 10px 10px 13px; }
+    .toast-copy code { max-width: 46vw; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="backdrop" aria-hidden="true">
+  <span class="orb orb-a"></span><span class="orb orb-b"></span>
+  <span class="hairline"></span><span class="hairline two"></span>
+</div>
+
+<main class="stage">
+  <section class="palette" aria-label="Remote Helper 快速连接">
+    <header class="top">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13"/><path d="m13 6 6 6-6 6"/></svg>
+        </span>
+        <span class="brand-name">Remote Helper</span>
+        <span class="proto">交互原型</span>
+      </div>
+      <div class="platform-switch" role="group" aria-label="预览平台">
+        <button type="button" class="plat-btn" data-platform="windows" aria-pressed="false">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.5 2.7 7.3 2l.01 5.5-5.8.01L1.5 2.7Zm6.5-.8 6.5-.9v6.5L8 7.5V1.9ZM1.5 8.4l5.8-.01L7.3 14l-5.8-.7V8.4Zm6.5 0 6.5-.01V15l-6.5-.9V8.4Z"/></svg>
+          Windows
+        </button>
+        <button type="button" class="plat-btn" data-platform="linux" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5"/><path d="M13 17h6"/></svg>
+          Linux
+        </button>
+      </div>
+    </header>
+
+    <div class="search-wrap">
+      <div class="search-box">
+        <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <input id="search" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="results" aria-autocomplete="list" aria-label="粘贴地址或搜索设备" placeholder="粘贴地址，或搜索设备…">
+        <span class="kbd" aria-hidden="true">Ctrl K</span>
+        <button type="button" class="new-btn" id="new-btn" title="新建连接" aria-label="新建连接">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+      <p class="search-note" id="search-note"></p>
+    </div>
+
+    <div class="list-head"><span id="list-title">最近连接</span><span class="list-count" id="list-count"></span></div>
+    <div class="results" id="results" role="listbox" aria-label="连接记录"></div>
+
+    <footer class="foot">
+      <div class="foot-platform"><span class="pulse" aria-hidden="true"></span><span id="platform-summary"></span></div>
+      <div class="foot-keys" aria-hidden="true">
+        <span><span class="kbd">↑</span><span class="kbd">↓</span> 选择</span>
+        <span><span class="kbd">↵</span> 连接</span>
+        <span><span class="kbd">Esc</span> 清空</span>
+      </div>
+      <button type="button" class="ghost-link" id="reset-btn" title="恢复初始示例数据">重置示例</button>
+    </footer>
+  </section>
+  <p class="below-hint"><b>纯本地原型</b> · 记录缓存在当前浏览器 · 免安装 · 不联网、不上传</p>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <header class="dlg-head">
+      <div>
+        <p class="eyebrow" id="dlg-eyebrow">NEW CONNECTION</p>
+        <h2 id="dlg-title">保存一台设备</h2>
+        <p class="dlg-sub" id="dlg-sub">粘贴地址即可，账号、端口都会自动识别。</p>
+      </div>
+      <button type="button" class="icon-btn dlg-close" id="dlg-close" aria-label="关闭">×</button>
+    </header>
+    <form id="record-form" novalidate autocomplete="off">
+      <div class="field">
+        <label for="f-address">设备地址</label>
+        <div class="control">
+          <input id="f-address" class="mono-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="demo@192.0.2.47" aria-describedby="f-address-error">
+        </div>
+        <p class="field-error" id="f-address-error" hidden></p>
+        <div class="parse-preview" id="parse-preview" hidden></div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="f-alias">备注名 <span class="opt">选填</span></label>
+          <div class="control"><input id="f-alias" type="text" maxlength="40" placeholder="例如：工位 Orin" autocomplete="off"></div>
+        </div>
+        <div class="field">
+          <label for="f-password">密码</label>
+          <div class="control">
+            <input id="f-password" type="password" autocomplete="new-password" placeholder="保存一次，下次免输入">
+            <button type="button" class="eye" id="toggle-password" aria-label="显示密码">显示</button>
+          </div>
+        </div>
+      </div>
+      <p class="privacy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        仅保存在当前浏览器，不会上传网络。原型以 localStorage 明文缓存，勿存放真实敏感凭据。
+      </p>
+      <div class="dlg-actions">
+        <button type="button" class="btn-ghost" id="save-only">仅保存</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn-ghost" id="btn-cancel">取消</button>
+        <button type="submit" class="btn-primary" id="btn-primary"><span id="btn-primary-label">保存并连接</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13"/><path d="m13 6 6 6-6 6"/></svg>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script src="./remote-core.js"></script>
+<script>
+(function () {
+  'use strict';
+  const RH = window.RemoteHelper;
+  const esc = RH.escapeHTML;
+  const store = RH.createStore('spotlight');
+
+  const ICONS = {
+    pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7"/></svg>',
+    pinFilled: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7" fill="none" stroke-linecap="round"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13"/><path d="m13 6 6 6-6 6"/></svg>',
+    key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8 4 4M16 7l2 2"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>'
+  };
+
+  const els = {
+    search: document.getElementById('search'),
+    searchNote: document.getElementById('search-note'),
+    newBtn: document.getElementById('new-btn'),
+    results: document.getElementById('results'),
+    listTitle: document.getElementById('list-title'),
+    listCount: document.getElementById('list-count'),
+    platformSummary: document.getElementById('platform-summary'),
+    resetBtn: document.getElementById('reset-btn'),
+    toast: document.getElementById('toast'),
+    overlay: document.getElementById('overlay'),
+    dialog: document.querySelector('.dialog'),
+    form: document.getElementById('record-form'),
+    fAddress: document.getElementById('f-address'),
+    fAlias: document.getElementById('f-alias'),
+    fPassword: document.getElementById('f-password'),
+    fError: document.getElementById('f-address-error'),
+    parsePreview: document.getElementById('parse-preview'),
+    togglePassword: document.getElementById('toggle-password'),
+    dlgEyebrow: document.getElementById('dlg-eyebrow'),
+    dlgTitle: document.getElementById('dlg-title'),
+    dlgSub: document.getElementById('dlg-sub'),
+    dlgClose: document.getElementById('dlg-close'),
+    btnCancel: document.getElementById('btn-cancel'),
+    btnPrimary: document.getElementById('btn-primary'),
+    btnPrimaryLabel: document.getElementById('btn-primary-label'),
+    saveOnly: document.getElementById('save-only'),
+    platBtns: Array.from(document.querySelectorAll('.plat-btn'))
+  };
+
+  const state = {
+    query: '',
+    selectedIndex: 0,
+    items: [],
+    launchingId: null,
+    platform: store.getPlatform()
+  };
+  let formState = null;
+  let toastTimer = null;
+  let toastActions = {};
+  let resetArmed = false;
+  let resetTimer = null;
+
+  function fmtHost(host) { return String(host).includes(':') ? '[' + host + ']' : String(host); }
+
+  function formatParsedAddress(parsed) {
+    return (parsed.username ? parsed.username + '@' : '') + fmtHost(parsed.host) + ':' + parsed.port;
+  }
+  function formatRecordAddress(record) {
+    return (record.username ? record.username + '@' : '') + fmtHost(record.host) + ':' + (record.port || 3389);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (err) { /* fall through to legacy copy */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (err) { return false; }
+  }
+
+  function hideToast() {
+    els.toast.classList.remove('show');
+    toastActions = {};
+  }
+  function showToast(html, actions, duration) {
+    clearTimeout(toastTimer);
+    els.toast.innerHTML = html;
+    els.toast.classList.add('show');
+    toastActions = actions || {};
+    toastTimer = setTimeout(hideToast, duration || 6500);
+  }
+  function simpleToast(message, duration) {
+    showToast('<span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">' + esc(message) + '</span>', {}, duration || 2800);
+  }
+  els.toast.addEventListener('click', function (e) {
+    const btn = e.target.closest('[data-toast-action]');
+    if (!btn) return;
+    const action = btn.dataset.toastAction;
+    if (action === 'close') { hideToast(); return; }
+    const fn = toastActions[action];
+    if (typeof fn === 'function') fn();
+  });
+
+  function computeItems() {
+    const q = state.query.trim();
+    const items = [];
+    const parsed = q ? RH.parseAddress(q) : null;
+    if (parsed) {
+      items.push({ type: 'quick', parsed: parsed, existing: RH.findExisting(store.raw(), parsed) });
+    } else {
+      store.list().forEach(function (record) {
+        if (RH.matchesQuery(record, q)) items.push({ type: 'record', record: record });
+      });
+    }
+    return items;
+  }
+
+  function recordRowHtml(record, index) {
+    const selected = index === state.selectedIndex;
+    const launching = state.launchingId === record.id;
+    const name = record.alias || record.host;
+    const when = RH.relativeTime(record.lastConnectedAt);
+    const hue = RH.hueIndex(record);
+    const cred = record.password
+      ? '<span class="cred">' + ICONS.key + '凭据已缓存</span>'
+      : '<span class="cred warn">需补密码</span>';
+    const side = launching
+      ? '<span class="launching"><span class="spinner" aria-hidden="true"></span>正在唤起…</span>'
+      : '<span class="when">' + esc(when) + '</span>' +
+        '<div class="actions">' +
+          '<button type="button" class="icon-btn' + (record.pinned ? ' is-pinned' : '') + '" data-action="pin" data-id="' + esc(record.id) + '" title="' + (record.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (record.pinned ? '取消置顶' : '置顶') + '" aria-pressed="' + (record.pinned ? 'true' : 'false') + '">' + (record.pinned ? ICONS.pinFilled : ICONS.pin) + '</button>' +
+          '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(record.id) + '" title="复制 ' + esc(RH.PLATFORMS[state.platform].binary) + ' 启动命令" aria-label="复制启动命令">' + ICONS.copy + '</button>' +
+          '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(record.id) + '" title="编辑记录" aria-label="编辑记录">' + ICONS.edit + '</button>' +
+          '<button type="button" class="icon-btn danger" data-action="delete" data-id="' + esc(record.id) + '" title="删除记录" aria-label="删除记录">' + ICONS.trash + '</button>' +
+        '</div>' +
+        '<span class="enter-hint" aria-hidden="true">↵</span>';
+    return '<div class="row' + (selected ? ' selected' : '') + (launching ? ' is-launching' : '') + '" role="option" id="opt-' + esc(record.id) + '" data-index="' + index + '" aria-selected="' + (selected ? 'true' : 'false') + '">' +
+      '<div class="tile hue-' + hue + '" aria-hidden="true">' + esc(RH.monogram(record)) + '</div>' +
+      '<div class="meta">' +
+        '<div class="alias">' + esc(name) + (record.pinned ? '<span class="pin-mark" title="已置顶">' + ICONS.pinFilled + '</span>' : '') + '</div>' +
+        '<div class="sub"><span class="mono">' + esc(fmtHost(record.host)) + ':' + esc(record.port) + '</span>' +
+          (record.username ? '<span class="sep">·</span><span class="user">' + esc(record.username) + '</span>' : '') +
+          cred +
+        '</div>' +
+      '</div>' +
+      '<div class="side">' + side + '</div>' +
+    '</div>';
+  }
+
+  function quickRowHtml(item, index) {
+    const parsed = item.parsed;
+    const selected = index === state.selectedIndex;
+    const full = formatParsedAddress(parsed);
+    if (item.existing) {
+      const r = item.existing;
+      return '<div class="row quick' + (selected ? ' selected' : '') + '" role="option" id="opt-quick" data-index="' + index + '" aria-selected="' + (selected ? 'true' : 'false') + '">' +
+        '<div class="tile hue-' + RH.hueIndex(r) + '" aria-hidden="true">' + esc(RH.monogram(r)) + '</div>' +
+        '<div class="meta">' +
+          '<div class="alias">' + esc(r.alias || r.host) + '<span class="new-tag saved">已保存</span></div>' +
+          '<div class="sub"><span class="mono">' + esc(full) + '</span><span class="sep">·</span><span>直接打开这条记录</span></div>' +
+        '</div>' +
+        '<div class="side"><span class="when">' + esc(RH.relativeTime(r.lastConnectedAt)) + '</span><span class="enter-hint" aria-hidden="true">↵</span></div>' +
+      '</div>';
+    }
+    return '<div class="row quick' + (selected ? ' selected' : '') + '" role="option" id="opt-quick" data-index="' + index + '" aria-selected="' + (selected ? 'true' : 'false') + '">' +
+      '<div class="tile quick-tile" aria-hidden="true">' + ICONS.plus + '</div>' +
+      '<div class="meta">' +
+        '<div class="alias">' + (parsed.password ? '保存并连接' : '保存为新设备') + '<span class="new-tag">新设备</span></div>' +
+        '<div class="sub"><span class="mono">' + esc(full) + '</span>' + (parsed.password ? '<span class="sep">·</span><span>已包含密码</span>' : '') + '</div>' +
+      '</div>' +
+      '<div class="side"><span class="quick-hint">' + (parsed.password ? '含密码 · 回车直连' : '回车补全密码') + '</span><span class="enter-hint" aria-hidden="true">↵</span></div>' +
+    '</div>';
+  }
+
+  function render() {
+    state.items = computeItems();
+    if (state.selectedIndex >= state.items.length) state.selectedIndex = Math.max(0, state.items.length - 1);
+    if (state.selectedIndex < 0) state.selectedIndex = 0;
+
+    const q = state.query.trim();
+    const parsed = q ? RH.parseAddress(q) : null;
+    const meta = RH.PLATFORMS[state.platform];
+
+    els.platBtns.forEach(function (btn) {
+      const on = btn.dataset.platform === state.platform;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    els.platformSummary.textContent = meta.name + ' · ' + meta.binary + ' · ' + (state.platform === 'windows' ? '系统自带' : '自动检测客户端');
+
+    if (parsed) {
+      const existing = RH.findExisting(store.raw(), parsed);
+      els.listTitle.textContent = existing ? '找到已保存的设备' : '快速连接';
+      els.listCount.textContent = existing ? '1 条匹配' : '尚未保存';
+      if (existing) {
+        els.searchNote.innerHTML = '这台设备已经保存为「' + esc(existing.alias || existing.host) + '」，<span class="note-ok">回车直接打开</span>';
+      } else {
+        els.searchNote.innerHTML = '<span class="note-ok">已识别</span> ' +
+          (parsed.username ? '用户 ' + esc(parsed.username) + ' · ' : '') +
+          '主机 ' + esc(fmtHost(parsed.host)) + ' · 端口 ' + esc(parsed.port) +
+          (parsed.password ? ' · 含密码，回车保存并连接' : ' · 回车补全密码后连接');
+      }
+    } else if (q) {
+      els.listTitle.textContent = '搜索结果';
+      els.listCount.textContent = state.items.length + ' 条匹配';
+      els.searchNote.textContent = '按名称、IP、用户名或分组筛选；粘贴完整地址可快速新建。';
+    } else {
+      els.listTitle.textContent = '最近连接';
+      els.listCount.textContent = state.items.length + ' 台设备';
+      els.searchNote.innerHTML = '粘贴地址，例如 <code>demo@192.0.2.47</code>，回车即可保存并连接';
+    }
+
+    let html = '';
+    state.items.forEach(function (item, index) {
+      html += item.type === 'quick' ? quickRowHtml(item, index) : recordRowHtml(item.record, index);
+    });
+    if (!state.items.length) {
+      html = '<div class="empty"><div class="empty-ico">' + ICONS.search + '</div><strong>没有匹配的设备</strong><span>换个关键词试试，或者直接粘贴一个新地址。</span></div>';
+    }
+    els.results.innerHTML = html;
+    if (state.items.length) {
+      els.search.setAttribute('aria-activedescendant', state.items[state.selectedIndex].type === 'quick' ? 'opt-quick' : 'opt-' + state.items[state.selectedIndex].record.id);
+    } else {
+      els.search.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function paintSelection() {
+    const rows = Array.from(els.results.querySelectorAll('.row'));
+    rows.forEach(function (row, index) {
+      const on = index === state.selectedIndex;
+      row.classList.toggle('selected', on);
+      row.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) row.scrollIntoView({ block: 'nearest' });
+    });
+    const current = els.results.querySelector('.row.selected');
+    if (current) els.search.setAttribute('aria-activedescendant', current.id);
+  }
+
+  function showLaunchToast(record) {
+    const meta = RH.PLATFORMS[state.platform];
+    const cmd = RH.buildCommand(record, state.platform);
+    showToast(
+      '<span class="toast-dot" aria-hidden="true"></span>' +
+      '<div class="toast-copy"><strong>已交给 ' + esc(meta.client) + '<span class="demo-tag">演示</span></strong><code>' + esc(cmd) + '</code></div>' +
+      '<button type="button" class="toast-btn" data-toast-action="copy">复制命令</button>' +
+      '<button type="button" class="toast-x" data-toast-action="close" aria-label="关闭提示">×</button>',
+      { copy: function () { copyCommand(cmd); } },
+      7000
+    );
+  }
+
+  async function copyCommand(cmd) {
+    const ok = await copyText(cmd);
+    simpleToast(ok ? '已复制启动命令' : '复制失败，请手动选择命令', 2600);
+  }
+
+  function connectRecord(record) {
+    if (!record || state.launchingId) return;
+    if (!record.password) {
+      openForm({ mode: 'password', record: record });
+      return;
+    }
+    const id = record.id;
+    state.launchingId = id;
+    render();
+    setTimeout(function () {
+      if (state.launchingId !== id) return;
+      state.launchingId = null;
+      const updated = store.touch(id);
+      render();
+      if (updated) showLaunchToast(updated);
+    }, 880);
+  }
+
+  function quickAdd(parsed) {
+    if (!parsed.password) {
+      openForm({ mode: 'add', prefill: parsed });
+      setTimeout(function () { els.fPassword.focus(); }, 40);
+      return;
+    }
+    const record = store.add({
+      alias: '', host: parsed.host, port: parsed.port,
+      username: parsed.username, password: parsed.password, group: '未分组'
+    });
+    els.search.value = ''; state.query = ''; state.selectedIndex = 0;
+    render();
+    connectRecord(record);
+  }
+
+  function activateIndex(index) {
+    const item = state.items[index];
+    if (!item) return;
+    if (item.type === 'quick') {
+      if (item.existing) connectRecord(item.existing);
+      else quickAdd(item.parsed);
+    } else {
+      connectRecord(item.record);
+    }
+  }
+
+  function deleteRecord(id) {
+    if (state.launchingId === id) return;
+    const removed = store.remove(id);
+    if (!removed) return;
+    const name = removed.alias || removed.host;
+    state.query = ''; els.search.value = ''; state.selectedIndex = 0;
+    render();
+    showToast(
+      '<span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">已删除「' + esc(name) + '」</span>' +
+      '<button type="button" class="toast-btn" data-toast-action="undo">撤销</button>',
+      { undo: function () { store.restore(removed); render(); simpleToast('已撤销删除', 2200); } },
+      6000
+    );
+  }
+
+  function handleAction(action, id) {
+    const record = store.raw().find(function (r) { return r.id === id; });
+    if (!record) return;
+    if (action === 'copy') { copyCommand(RH.buildCommand(record, state.platform)); return; }
+    if (action === 'edit') { openForm({ mode: 'edit', record: record }); return; }
+    if (action === 'delete') { deleteRecord(id); return; }
+    if (action === 'pin') {
+      store.togglePin(id);
+      render();
+      const idx = state.items.findIndex(function (it) { return it.type === 'record' && it.record.id === id; });
+      if (idx >= 0) { state.selectedIndex = idx; paintSelection(); }
+    }
+  }
+
+  els.results.addEventListener('click', function (e) {
+    const actionBtn = e.target.closest('[data-action]');
+    if (actionBtn) {
+      e.stopPropagation();
+      handleAction(actionBtn.dataset.action, actionBtn.dataset.id);
+      return;
+    }
+    const row = e.target.closest('.row[data-index]');
+    if (!row) return;
+    state.selectedIndex = Number(row.dataset.index);
+    activateIndex(state.selectedIndex);
+  });
+  els.results.addEventListener('mouseover', function (e) {
+    const row = e.target.closest('.row[data-index]');
+    if (!row) return;
+    const idx = Number(row.dataset.index);
+    if (idx !== state.selectedIndex) {
+      state.selectedIndex = idx;
+      paintSelection();
+    }
+  });
+
+  els.search.addEventListener('input', function () {
+    state.query = els.search.value;
+    state.selectedIndex = 0;
+    render();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!els.overlay.hidden) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      els.search.focus();
+      els.search.select();
+      return;
+    }
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const t = e.target;
+      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+      if (!typing) { e.preventDefault(); els.search.focus(); return; }
+    }
+    if (e.key === 'Escape') {
+      if (state.query) {
+        e.preventDefault();
+        els.search.value = ''; state.query = ''; state.selectedIndex = 0;
+        render();
+      } else if (document.activeElement === els.search) {
+        els.search.blur();
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!state.items.length) return;
+      e.preventDefault();
+      const len = state.items.length;
+      state.selectedIndex = (state.selectedIndex + (e.key === 'ArrowDown' ? 1 : -1) + len) % len;
+      paintSelection();
+      return;
+    }
+    if (e.key === 'Enter') {
+      const t = e.target;
+      if (t && t.closest && t.closest('button, a, select, textarea')) return;
+      const active = document.activeElement;
+      if (active === els.search || active === document.body || !active) {
+        e.preventDefault();
+        activateIndex(state.selectedIndex);
+      }
+    }
+  });
+
+  els.platBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.platform = store.setPlatform(btn.dataset.platform);
+      render();
+    });
+  });
+
+  els.newBtn.addEventListener('click', function () { openForm({ mode: 'add' }); });
+
+  els.resetBtn.addEventListener('click', function () {
+    if (!resetArmed) {
+      resetArmed = true;
+      els.resetBtn.textContent = '再点一次确认';
+      els.resetBtn.classList.add('armed');
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(function () {
+        resetArmed = false;
+        els.resetBtn.textContent = '重置示例';
+        els.resetBtn.classList.remove('armed');
+      }, 2600);
+      return;
+    }
+    clearTimeout(resetTimer);
+    resetArmed = false;
+    els.resetBtn.textContent = '重置示例';
+    els.resetBtn.classList.remove('armed');
+    store.reset();
+    els.search.value = ''; state.query = ''; state.selectedIndex = 0; state.launchingId = null;
+    render();
+    simpleToast('已恢复初始示例数据', 2600);
+  });
+
+  /* ---------- form ---------- */
+  function setPasswordVisible(show) {
+    els.fPassword.type = show ? 'text' : 'password';
+    els.togglePassword.textContent = show ? '隐藏' : '显示';
+    els.togglePassword.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+  }
+
+  function updateParsePreview() {
+    const raw = els.fAddress.value.trim();
+    const parsed = raw ? RH.parseAddress(raw) : null;
+    els.fAddress.classList.remove('invalid');
+    els.fError.hidden = true;
+    if (!raw || !parsed) {
+      els.parsePreview.hidden = true;
+      els.parsePreview.innerHTML = '';
+      return parsed;
+    }
+    els.parsePreview.hidden = false;
+    els.parsePreview.innerHTML =
+      '<span class="parsed-ok">' + ICONS.check + '已识别</span>' +
+      '<span class="p-chip"><i>用户</i>' + esc(parsed.username || '登录时输入') + '</span>' +
+      '<span class="p-chip"><i>主机</i>' + esc(fmtHost(parsed.host)) + '</span>' +
+      '<span class="p-chip"><i>端口</i>' + esc(parsed.port) + '</span>' +
+      (parsed.password ? '<span class="p-chip accent"><i>密码</i>已包含</span>' : '');
+    return parsed;
+  }
+
+  function openForm(opts) {
+    const mode = opts.mode;
+    formState = { mode: mode, recordId: opts.record ? opts.record.id : null };
+    setPasswordVisible(false);
+    els.fAddress.classList.remove('invalid');
+    els.fError.hidden = true;
+
+    if (mode === 'edit' || mode === 'password') {
+      const r = opts.record;
+      els.dlgEyebrow.textContent = mode === 'password' ? 'COMPLETE CREDENTIALS' : 'EDIT CONNECTION';
+      els.dlgTitle.textContent = mode === 'password' ? '补全后立即连接' : '编辑连接';
+      els.dlgSub.textContent = mode === 'password'
+        ? '「' + (r.alias || r.host) + '」还没有缓存密码，补全后马上打开。'
+        : '修改会立即写回本机缓存。';
+      els.btnPrimaryLabel.textContent = mode === 'password' ? '保存并连接' : '保存修改';
+      els.saveOnly.hidden = true;
+      els.fAddress.value = formatRecordAddress(r);
+      els.fAlias.value = r.alias || '';
+      els.fPassword.value = r.password || '';
+    } else {
+      els.dlgEyebrow.textContent = 'NEW CONNECTION';
+      els.dlgTitle.textContent = '保存一台设备';
+      els.dlgSub.textContent = '粘贴地址即可，账号、端口都会自动识别。';
+      els.btnPrimaryLabel.textContent = '保存并连接';
+      els.saveOnly.hidden = false;
+      if (opts.prefill) {
+        els.fAddress.value = formatParsedAddress(opts.prefill);
+        els.fAlias.value = '';
+        els.fPassword.value = opts.prefill.password || '';
+      } else {
+        els.fAddress.value = '';
+        els.fAlias.value = '';
+        els.fPassword.value = '';
+      }
+    }
+    updateParsePreview();
+    els.overlay.hidden = false;
+    document.body.classList.add('modal-open');
+    els.fAddress.focus();
+    const len = els.fAddress.value.length;
+    try { els.fAddress.setSelectionRange(len, len); } catch (err) { /* noop */ }
+  }
+
+  function closeForm() {
+    els.overlay.hidden = true;
+    document.body.classList.remove('modal-open');
+    formState = null;
+    els.search.focus();
+  }
+
+  function submitForm(connectAfter) {
+    if (!formState) return;
+    const mode = formState.mode;
+    const recordId = formState.recordId;
+    const raw = els.fAddress.value.trim();
+    const parsed = raw ? RH.parseAddress(raw) : null;
+    if (!parsed) {
+      els.fAddress.classList.add('invalid');
+      els.fError.textContent = raw
+        ? '无法识别这个地址，试试 demo@192.0.2.47 或 192.0.2.47:3389'
+        : '请先粘贴一个设备地址';
+      els.fError.hidden = false;
+      els.fAddress.focus();
+      return;
+    }
+    const password = els.fPassword.value || parsed.password || '';
+    const aliasInput = els.fAlias.value.trim();
+
+    if (mode === 'edit' || mode === 'password') {
+      const updated = store.update(recordId, {
+        alias: aliasInput || parsed.host, host: parsed.host, port: parsed.port,
+        username: parsed.username, password: password
+      });
+      closeForm();
+      render();
+      if (!updated) return;
+      if (mode === 'password') connectRecord(updated);
+      else simpleToast('修改已保存', 2400);
+      return;
+    }
+
+    const record = store.add({
+      alias: aliasInput, host: parsed.host, port: parsed.port,
+      username: parsed.username, password: password, group: '未分组'
+    });
+    els.search.value = ''; state.query = ''; state.selectedIndex = 0;
+    closeForm();
+    render();
+    if (connectAfter) connectRecord(record);
+    else simpleToast('已保存到本机', 2600);
+  }
+
+  els.form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    submitForm(true);
+  });
+  els.saveOnly.addEventListener('click', function () { submitForm(false); });
+  els.fAddress.addEventListener('input', function () { updateParsePreview(); });
+  els.togglePassword.addEventListener('click', function () {
+    setPasswordVisible(els.fPassword.type === 'password');
+  });
+  els.dlgClose.addEventListener('click', closeForm);
+  els.btnCancel.addEventListener('click', closeForm);
+  els.overlay.addEventListener('mousedown', function (e) { if (e.target === els.overlay) closeForm(); });
+  els.overlay.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeForm(); return; }
+    if (e.key === 'Tab') {
+      const focusables = Array.from(els.dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select, textarea, [href]')).filter(function (el) { return el.offsetParent !== null; });
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

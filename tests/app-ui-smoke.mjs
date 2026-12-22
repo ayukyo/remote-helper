@@ -1,0 +1,500 @@
+// Real-workspace UI regression: drives the production app/ui files in headless Edge
+// over the DevTools Protocol (pipe transport, no ports or npm dependencies).
+// The native WebView bridge is replaced with an in-page mock of the backend's JSON contract,
+// so this checks UI state transitions and rendered results without opening RDP.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const edge = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+if (!existsSync(edge)) { console.error('SKIP: browser not found at ' + edge + ' (set EDGE_PATH)'); process.exit(0); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const base = pathToFileURL(path.join(root, 'app', 'ui')).href;
+const TOKEN = 'test-token-4f9a';
+
+// Injected before app.js runs. Keeps only the public record fields the real API returns.
+function mockServer(expectedToken) {
+  const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
+  const store = {
+    nextId: 1, trash: {}, calls: [], failNext: null, roundTripDelay: 20,
+    records: [
+      { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true, hasPassword: true, lastConnectedAt: now - 8 * minute, createdAt: now - 9 * day },
+      { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
+      { id: 'seed-win-build', alias: 'Windows 构建机', host: '192.0.2.12', port: 3389, username: 'builder', group: '构建机', pinned: false, hasPassword: true, lastConnectedAt: now - 26 * hour, createdAt: now - 12 * day },
+      { id: 'seed-agx-eval', alias: 'Orin AGX · 评估', host: '192.0.2.31', port: 3389, username: 'evaluator', group: '开发板', pinned: false, hasPassword: false, lastConnectedAt: now - 3 * day, createdAt: now - 4 * day },
+      { id: 'seed-usb-direct', alias: 'USB 直连备份机', host: '203.0.113.1', port: 3389, username: 'demo', group: '直连', pinned: false, hasPassword: true, lastConnectedAt: null, createdAt: now - day }
+    ]
+  };
+  window.__mock = store;
+  const clone = v => JSON.parse(JSON.stringify(v));
+  const reply = (status, payload) => new Promise(resolve => setTimeout(() => resolve({ ok: status >= 200 && status < 300, status, text: () => Promise.resolve(JSON.stringify(payload)) }), store.roundTripDelay));
+  const fail = (status, code, message) => reply(status, { ok: false, error: { code: code, message: message } });
+  window.fetch = async function (requestUrl, options) {
+    const method = (options && options.method) || 'GET';
+    const headers = (options && options.headers) || {};
+    const rawUrl = String(requestUrl);
+    let url = rawUrl;
+    try {
+      const parsed = new URL(rawUrl, 'https://remote-helper.local/');
+      if (parsed.origin !== 'https://api.remote-helper.local') return fail(404, 'WRONG_API_ORIGIN', 'API 必须使用受信任的虚拟源。');
+      url = parsed.pathname;
+    } catch (e) { return fail(404, 'WRONG_API_ORIGIN', 'API 地址无效。'); }
+    let body = null;
+    try { body = options && options.body ? JSON.parse(options.body) : null; } catch (e) { body = null; }
+    store.calls.push({ method, url, requestUrl: rawUrl, body: clone(body), token: headers['X-Remote-Helper-Token'] || '', credentials: options && options.credentials, cache: options && options.cache });
+    if (headers['X-Remote-Helper-Token'] !== expectedToken) return fail(401, 'UNAUTHORIZED', '会话令牌无效，请重新运行 RemoteHelper.exe。');
+    if (store.failNext && store.failNext.method === method && new RegExp(store.failNext.pattern).test(String(url))) {
+      const f = store.failNext; store.failNext = null;
+      return fail(f.status || 500, f.code || 'ERROR', f.message || '模拟错误');
+    }
+    if (method === 'GET' && url === '/api/bootstrap') return reply(200, { ok: true, records: clone(store.records) });
+    if (method === 'POST' && url === '/api/records') {
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, username: body.username || '', group: body.group || '未分组', pinned: false, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
+      store.records.push(record);
+      return reply(200, { ok: true, record: clone(record) });
+    }
+    let m = /^\/api\/records\/([^/]+)\/connect$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (store.failConnect) return fail(500, 'LAUNCH_FAILED', 'Windows 远程桌面启动失败（模拟）。');
+      record.lastConnectedAt = Date.now();
+      record.useCount = (record.useCount || 0) + 1;
+      const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
+      return reply(200, { ok: true, record: clone(record), command: 'mstsc /v:' + host + ':' + record.port });
+    }
+    m = /^\/api\/records\/([^/]+)\/restore$/.exec(url);
+    if (method === 'POST' && m) {
+      const id = decodeURIComponent(m[1]);
+      if (!store.trash[id]) return fail(404, 'NOTHING_TO_RESTORE', '这条记录已经无法撤销删除。');
+      const record = store.trash[id]; delete store.trash[id]; store.records.push(record);
+      return reply(200, { ok: true, record: clone(record) });
+    }
+    m = /^\/api\/records\/([^/]+)$/.exec(url);
+    if (method === 'PUT' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      ['alias', 'host', 'port', 'username', 'group', 'pinned'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
+      if (Object.prototype.hasOwnProperty.call(body, 'password')) record.hasPassword = body.password !== '';
+      return reply(200, { ok: true, record: clone(record) });
+    }
+    if (method === 'DELETE' && m) {
+      const id = decodeURIComponent(m[1]);
+      const i = store.records.findIndex(r => r.id === id);
+      if (i === -1) return fail(404, 'NOT_FOUND', '连接不存在');
+      store.trash[id] = store.records.splice(i, 1)[0];
+      return reply(200, { ok: true });
+    }
+    if (method === 'POST' && url === '/api/shutdown') { store.stopped = true; return reply(200, { ok: true }); }
+    return fail(404, 'NOT_FOUND', '未知路由');
+  };
+}
+
+// ── Browser + CDP pipe plumbing ───────────────────────────────────────
+const profile = mkdtempSync(path.join(tmpdir(), 'rh-app-ui-'));
+const env = {};
+for (const [k, v] of Object.entries(process.env)) {
+  if (/^(no_proxy|http_proxy|https_proxy|all_proxy)$/i.test(k)) continue;
+  env[k] = v;
+}
+env.NO_PROXY = '127.0.0.1,localhost';
+let browserLog = '';
+const browser = spawn(edge, ['--headless=new', '--remote-debugging-pipe', '--remote-allow-origins=*', '--user-data-dir=' + profile,
+  '--no-first-run', '--disable-gpu', '--disable-extensions', '--hide-scrollbars', '--window-size=1440,1000', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
+browser.on('error', err => { browserLog += ' [spawn error: ' + err.message + ']'; });
+browser.stderr.on('data', d => { browserLog = (browserLog + d).slice(-6000); });
+const cmdIn = browser.stdio[3];
+const evtOut = browser.stdio[4];
+const pipe = { id: 0, pending: new Map(), problems: [], buffer: '' };
+browser.on('exit', (code, signal) => {
+  for (const p of pipe.pending.values()) p.reject(new Error('browser exited: code=' + code + ' signal=' + signal + ' ' + browserLog.slice(-400)));
+  pipe.pending.clear();
+});
+evtOut.on('data', chunk => {
+  pipe.buffer += chunk.toString('utf8');
+  let idx;
+  while ((idx = pipe.buffer.indexOf('\0')) >= 0) {
+    const raw = pipe.buffer.slice(0, idx); pipe.buffer = pipe.buffer.slice(idx + 1);
+    if (!raw.trim()) continue;
+    let msg; try { msg = JSON.parse(raw); } catch (err) { browserLog += ' [bad CDP frame: ' + raw.slice(0, 120) + ']'; continue; }
+    if (msg.id) { const p = pipe.pending.get(msg.id); if (!p) continue; pipe.pending.delete(msg.id); msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result); continue; }
+    if (msg.method === 'Runtime.exceptionThrown') { const d = msg.params.exceptionDetails; pipe.problems.push('uncaught: ' + (d.exception?.description || d.text)); }
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') { pipe.problems.push('console.error: ' + msg.params.args.map(a => a.value ?? a.description).join(' ')); }
+  }
+});
+function sendPipe(method, params = {}, sessionId) {
+  return new Promise((resolve, reject) => {
+    const id = ++pipe.id; pipe.pending.set(id, { resolve, reject });
+    const msg = { id, method, params }; if (sessionId) msg.sessionId = sessionId;
+    cmdIn.write(JSON.stringify(msg) + '\0');
+  });
+}
+class Page {
+  constructor(targetId, sessionId) { this.targetId = targetId; this.sessionId = sessionId; }
+  send(method, params = {}) { return sendPipe(method, params, this.sessionId); }
+  close() { sendPipe('Target.closeTarget', { targetId: this.targetId }).catch(() => {}); }
+}
+async function ev(c, expression) {
+  const r = await c.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error('evaluate failed: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text) + '\n  while: ' + expression.slice(0, 220));
+  return r.result.value;
+}
+const q = s => JSON.stringify(s);
+const text = (c, sel) => ev(c, `(document.querySelector(${q(sel)})?.textContent || '').trim()`);
+const count = (c, sel) => ev(c, `document.querySelectorAll(${q(sel)}).length`);
+const click = (c, sel) => ev(c, `(() => { const el = document.querySelector(${q(sel)}); if (!el) throw new Error('missing click target: ' + ${q(sel)}); if (el.disabled) throw new Error('click target is disabled: ' + ${q(sel)}); el.click(); return true; })()`);
+const setInput = (c, sel, value) => ev(c, `(() => { const el = document.querySelector(${q(sel)}); if (!el) throw new Error('missing input: ' + ${q(sel)}); el.focus(); el.value = ${q(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); return el.value; })()`);
+const pressOn = (c, sel, key) => ev(c, `(() => { const el = document.querySelector(${q(sel)}); if (!el) throw new Error('missing key target: ' + ${q(sel)}); el.dispatchEvent(new KeyboardEvent('keydown', { key: ${q(key)}, bubbles: true, cancelable: true })); return true; })()`);
+const calls = c => ev(c, 'window.__mock.calls');
+const mockRecords = c => ev(c, 'window.__mock.records');
+async function waitMs(c, ms) {
+  await ev(c, `new Promise(r => setTimeout(r, ${Number(ms)}))`);
+}
+async function waitFor(c, expr, label, timeout = 5000) {
+  const start = Date.now(); let last;
+  while (Date.now() - start < timeout) {
+    try { last = await ev(c, `Boolean(${expr})`); if (last) return; } catch (e) { last = e.message; }
+    await sleep(50);
+  }
+  throw new Error('timeout waiting for ' + (label || expr) + ' (last=' + last + ')\nproblems: ' + pipe.problems.join('\n'));
+}
+async function openPage(options = {}) {
+  const { token = TOKEN, hash = true, mock = true } = options;
+  const { targetId } = await sendPipe('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await sendPipe('Target.attachToTarget', { targetId, flatten: true });
+  const c = new Page(targetId, sessionId);
+  await c.send('Runtime.enable'); await c.send('Page.enable');
+  if (mock) await c.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockServer.toString() + ')(' + JSON.stringify(TOKEN) + ');' });
+  await c.send('Page.navigate', { url: base + '/index.html' + (hash && token ? '#token=' + encodeURIComponent(token) : '') });
+  let ready = false;
+  for (let i = 0; i < 80; i++) { await sleep(100); try { if (await ev(c, 'document.readyState') === 'complete') { ready = true; break; } } catch {} }
+  if (!ready) throw new Error('page did not load: ' + base + '/index.html log: ' + browserLog.slice(-500));
+  await waitMs(c, 120);
+  return c;
+}
+
+const results = [];
+async function scenario(name, fn) {
+  const problemsBefore = pipe.problems.length;
+  let c = null;
+  try {
+    await fn(async opts => { c = await openPage(opts); return c; });
+    const fresh = pipe.problems.slice(problemsBefore);
+    if (fresh.length) throw new Error('browser reported problems:\n' + fresh.join('\n'));
+    results.push({ name, ok: true });
+    console.log('PASS ' + name);
+  } catch (err) {
+    results.push({ name, ok: false, error: err });
+    console.log('FAIL ' + name + '\n  ' + String(err && err.stack || err).split('\n').slice(0, 6).join('\n  '));
+  } finally {
+    if (c) c.close();
+  }
+}
+
+async function main() {
+  await scenario('启动：令牌认证、卡片/导航/统计来自后台，hash 已清理', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, '5 cards');
+    assert.equal(await ev(c, 'location.hash'), '');
+    assert.equal(await ev(c, "sessionStorage.getItem('remote-helper.session.token')"), null, '令牌不写入 sessionStorage');
+    assert.equal(await ev(c, 'document.documentElement.innerHTML.includes(' + q(TOKEN) + ')'), false, '令牌不出现在页面 DOM');
+    assert.equal(await text(c, '#stat-total'), '5');
+    assert.equal(await text(c, '#stat-pinned'), '2');
+    assert.equal(await text(c, '#list-title'), '全部设备');
+    assert.equal(await count(c, '#nav .nav-item'), 6, '全部+置顶+四个已用分组');
+    const call = (await calls(c))[0];
+    assert.deepEqual(call, { method: 'GET', url: '/api/bootstrap', requestUrl: 'https://api.remote-helper.local/api/bootstrap', body: null, token: TOKEN, credentials: 'omit', cache: 'no-store' });
+    assert.equal(await ev(c, "document.body.innerHTML.includes('demo-only-1')"), false, '公共数据中不应有原型明文密码');
+    assert.equal(await count(c, '.seg button'), 1, '平台只保留 Windows 路径');
+    assert.match(await text(c, '.seg button'), /Windows/);
+    assert.equal(await text(c, '#reset-btn'), '退出应用');
+    assert.equal(await ev(c, "typeof localStorage.getItem"), 'function');
+    assert.equal(await ev(c, "Object.keys(localStorage).filter(k => k.startsWith('remote-helper')).length"), 0, '业务数据不写 localStorage');
+    assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
+  });
+
+  await scenario('新增：粘贴地址同步字段，保存后连接，卡片增加且无明文密码', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.equal(await text(c, '#dlg-title'), '添加一台设备');
+    assert.equal(await text(c, '#primary-label'), '保存并连接');
+    await setInput(c, '#f-address', 'demo@192.0.2.47:3400');
+    assert.equal(await ev(c, "document.querySelector('#f-user').value"), 'demo');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '3400');
+    assert.match(await text(c, '#parse-row'), /demo[\s\S]*192\.0\.2\.47[\s\S]*3400/);
+    await setInput(c, '#f-alias', '现场演示机');
+    await setInput(c, '#f-password', 'demo-secret-42');
+    await ev(c, "document.querySelector('#f-clear-password').click()");
+    await click(c, '#peek');
+    assert.equal(await ev(c, "document.querySelector('#f-password').type"), 'text');
+    await click(c, '#peek');
+    assert.equal(await ev(c, "document.querySelector('#f-password').type"), 'password');
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 6`, 'card added');
+    await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'launch toast');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed');
+    const log = await calls(c);
+    assert.deepEqual(log.map(x => x.method + ' ' + x.url), ['GET /api/bootstrap', 'POST /api/records', 'POST /api/records/new-1/connect']);
+    const created = log[1].body;
+    assert.equal(created.host, '192.0.2.47');
+    assert.equal(created.port, 3400);
+    assert.equal(created.username, 'demo');
+    assert.equal(created.alias, '现场演示机');
+    assert.equal(created.password, 'demo-secret-42');
+    assert.equal(created.group, '未分组');
+    assert.equal((await mockRecords(c))[5].hasPassword, true);
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /已启动 Windows 远程桌面[\s\S]*现场演示机[\s\S]*192\.0\.2\.47:3400/);
+    assert.equal(await ev(c, "document.body.innerText.includes('demo-secret-42')"), false, '页面不显示密码');
+    assert.equal(await ev(c, "document.querySelector('#grid').innerText.includes('demo-secret-42')"), false);
+    assert.equal(await text(c, '.card[data-id="new-1"] .card-cred, .card[data-id="new-1"] .cred'), '已存密码');
+    assert.equal(await text(c, '#stat-total'), '6');
+  });
+
+  await scenario('新增校验：非法地址与端口在客户端被拦下，不发写入请求', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#new-btn');
+    await setInput(c, '#f-address', 'not an address');
+    await click(c, '#primary-btn');
+    assert.equal(await ev(c, "document.querySelector('#address-err').classList.contains('show')"), true);
+    assert.equal(await ev(c, "document.querySelector('#overlay').classList.contains('open')"), true);
+    assert.equal((await calls(c)).length, 1, '校验失败不应请求 API');
+    await setInput(c, '#f-address', '192.0.2.47');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '3389', '省略端口自动填默认 3389');
+    await setInput(c, '#f-port', '70000');
+    await click(c, '#primary-btn');
+    assert.match(await text(c, '#form-err'), /1–65535/);
+    assert.equal((await calls(c)).length, 1);
+    await click(c, '#cancel-btn');
+    assert.equal(await ev(c, "document.querySelector('#overlay').classList.contains('open')"), false);
+  });
+
+  await scenario('编辑：留空密码保持原密码，勾选清除才发送空密码', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '[data-action="edit"][data-id="seed-orin-nx"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.equal(await text(c, '#dlg-title'), '编辑连接');
+    assert.equal(await ev(c, "document.querySelector('#f-password').value"), '', '编辑不回显密码');
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), 'demo@192.0.2.47:3389');
+    assert.equal(await ev(c, "document.querySelector('#clear-pw-row').classList.contains('show')"), true);
+    assert.equal(await text(c, '#pw-hint'), '已加密保存');
+    await setInput(c, '#f-alias', 'Orin NX · 新工位');
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed after save');
+    let log = await calls(c);
+    const firstPut = log.find(x => x.method === 'PUT');
+    assert.ok(firstPut, '应发出 PUT');
+    assert.equal(Object.prototype.hasOwnProperty.call(firstPut.body, 'password'), false, '留空不发 password');
+    assert.equal(firstPut.body.alias, 'Orin NX · 新工位');
+    assert.equal(firstPut.body.host, '192.0.2.47');
+    assert.equal((await mockRecords(c)).find(r => r.id === 'seed-orin-nx').hasPassword, true);
+    assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 新工位');
+    assert.equal(await text(c, '.toast:not([data-kind]) .toast-title'), '修改已保存');
+
+    await waitMs(c, 80);
+    await click(c, '[data-action="edit"][data-id="seed-orin-nx"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open again');
+    await ev(c, "document.querySelector('#f-clear-password').click()");
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed after clear');
+    log = await calls(c);
+    const puts = log.filter(x => x.method === 'PUT');
+    assert.equal(puts.length, 2);
+    assert.equal(puts[1].body.password, '', '勾选清除才发送空密码');
+    assert.equal((await mockRecords(c)).find(r => r.id === 'seed-orin-nx').hasPassword, false);
+    assert.match(await text(c, '.card[data-id="seed-orin-nx"] .cred'), /连接时输入/);
+  });
+
+  await scenario('连接：真实点击按钮触发本机 API；失败不计数并向用户提示', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const before = await mockRecords(c);
+    const agxBefore = before.find(r => r.id === 'seed-agx-eval');
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="connect"]');
+    await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'launch toast');
+    let log = await calls(c);
+    assert.equal(log.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 1);
+    assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-sub').textContent"), 'Orin AGX · 评估 · 192.0.2.31:3389');
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /未保存密码，请在 Windows 安全提示中输入凭据/);
+    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-title'), '已启动 Windows 远程桌面');
+    const after = await mockRecords(c);
+    assert.ok(after.find(r => r.id === 'seed-agx-eval').lastConnectedAt > (agxBefore.lastConnectedAt || 0), '成功后才更新时间');
+
+    await ev(c, "window.__mock.failConnect = true");
+    const buildBefore = (await mockRecords(c)).find(r => r.id === 'seed-win-build');
+    await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => !t.dataset.kind && t.innerText.includes('连接失败'))`, 'failure toast');
+    const failToast = await ev(c, `(() => { const t = Array.from(document.querySelectorAll('.toast')).find(t => !t.dataset.kind && t.innerText.includes('连接失败')); return t ? t.innerText : ''; })()`);
+    assert.match(failToast, /Windows 远程桌面启动失败（模拟）/);
+    const btn = '.card[data-id="seed-win-build"] [data-action="connect"]';
+    assert.equal(await ev(c, `document.querySelector(${q(btn)}).disabled`), false, '失败后按钮恢复可点');
+    assert.match(await text(c, btn), /连接/);
+    await waitMs(c, 80);
+    const buildAfter = (await mockRecords(c)).find(r => r.id === 'seed-win-build');
+    assert.equal(buildAfter.lastConnectedAt, buildBefore.lastConnectedAt, '失败不计数');
+    await ev(c, "window.__mock.failConnect = false");
+  });
+
+  await scenario('置顶与分组筛选、搜索、快捷键', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '.card[data-id="seed-win-build"] [data-action="pin"]');
+    await waitFor(c, `document.querySelector('#stat-pinned').textContent === '3'`, 'pinned count updated');
+    assert.equal(await ev(c, "document.querySelector('.card[data-id=\"seed-win-build\"] button[data-action=\"pin\"]').getAttribute('aria-pressed')"), 'true');
+    await setInput(c, '#search', '构建');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 1`, 'one search result');
+    assert.equal(await text(c, '#list-title'), '搜索结果');
+    assert.equal(await text(c, '#list-count'), '1');
+    await click(c, '#clear-btn');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'search cleared');
+    await click(c, '#nav .nav-item[data-type="pinned"]');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 3`, 'pinned filter');
+    assert.equal(await text(c, '#list-title'), '置顶常用');
+    assert.equal(await text(c, '#list-count'), '3');
+    await click(c, '#nav .nav-item[data-type="group"][data-value="开发板"]');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 2`, 'group filter');
+    assert.equal(await text(c, '#list-title'), '开发板');
+    await pressOn(c, 'body', 'Escape');
+    // Ctrl+K from the page focuses search; a slash does too.
+    await ev(c, "document.body.focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }))");
+    assert.equal(await ev(c, 'document.activeElement.id'), 'search');
+    await ev(c, "document.querySelector('#search').blur(); document.body.focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))");
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'N opens dialog');
+    await ev(c, "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'Escape closes dialog');
+  });
+
+  await scenario('粘贴即识别：已有设备回车直连；新设备带密码直接保存并连接', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await setInput(c, '#search', 'demo@192.0.2.47');
+    await waitFor(c, `document.querySelector('#quick-action') !== null`, 'quick action');
+    assert.match(await text(c, '#quick-action'), /已有记录[\s\S]*Orin NX · 工位[\s\S]*直接打开并连接/);
+    await pressOn(c, '#search', 'Enter');
+    await waitFor(c, `window.__mock.calls.some(x => x.method === 'POST' && x.url === '/api/records/seed-orin-nx/connect')`, 'existing connected');
+    await waitFor(c, `document.querySelector('#search').value === ''`, 'search cleared after quick action');
+    const log = await calls(c);
+    assert.equal(log.some(x => x.method === 'POST' && x.url === '/api/records'), false, '已有记录不重复新增');
+    assert.equal(await count(c, '#grid .card'), 5);
+
+    await setInput(c, '#search', '198.51.100.8:3390');
+    await waitFor(c, `document.querySelector('#quick-action') !== null`, 'new quick action');
+    assert.match(await text(c, '#quick-action'), /新设备[\s\S]*198\.51\.100\.8:3390[\s\S]*识别成功/);
+    await pressOn(c, '#search', 'Enter');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'prefilled dialog');
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), '198.51.100.8:3390');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '3390');
+    await click(c, '#cancel-btn');
+
+    await setInput(c, '#search', 'ob:Pass-99@198.51.100.9:3401');
+    await waitFor(c, `document.querySelector('#quick-action') !== null`, 'new quick action with password');
+    assert.match(await text(c, '#quick-action'), /新设备[\s\S]*ob → 198\.51\.100\.9:3401[\s\S]*保存到本机并连接/);
+    await pressOn(c, '#search', 'Enter');
+    await waitFor(c, `window.__mock.records.some(r => r.host === '198.51.100.9')`, 'record created from quick');
+    await waitFor(c, `window.__mock.calls.some(x => x.method === 'POST' && /\\/api\\/records\\/new-1\\/connect$/.test(x.url))`, 'quick-created connected');
+    const created = (await mockRecords(c)).find(r => r.host === '198.51.100.9');
+    assert.equal(created.username, 'ob');
+    assert.equal(created.port, 3401);
+    assert.equal(created.hasPassword, true);
+    const post = (await calls(c)).find(x => x.method === 'POST' && x.url === '/api/records');
+    assert.equal(post.body.password, 'Pass-99');
+    assert.equal(await ev(c, "document.body.innerText.includes('Pass-99')"), false);
+  });
+
+  await scenario('删除后撤销：记录回到列表并恢复选中；再次删除则撤销失效', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '.card[data-id="seed-usb-direct"] [data-action="delete"]');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 4`, 'card removed');
+    await waitFor(c, `document.querySelector('[data-undo]') !== null`, 'undo toast');
+    assert.match(await text(c, '[data-undo]'), /撤销/);
+    assert.equal(await text(c, '#stat-total'), '4');
+    await click(c, '[data-undo]');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'record restored');
+    await waitFor(c, `document.querySelector('[data-undo]') === null`, 'undo toast dismissed');
+    assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-usb-direct', '恢复后选中被撤销项');
+    assert.equal(await text(c, '#stat-total'), '5');
+    let log = await calls(c);
+    assert.deepEqual(log.filter(x => x.method === 'DELETE' || x.url.endsWith('/restore')).map(x => x.method + ' ' + x.url),
+      ['DELETE /api/records/seed-usb-direct', 'POST /api/records/seed-usb-direct/restore']);
+  });
+
+  await scenario('服务端错误：DELETE 失败保留卡片并显示可操作提示', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await ev(c, "window.__mock.failNext = { method: 'DELETE', pattern: 'seed-agx-eval$', status: 500, code: 'STORE_WRITE_FAILED', message: '无法写入连接库（模拟）。' }");
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="delete"]');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('删除失败'))`, 'delete failure toast');
+    const msg = await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('删除失败')).innerText`);
+    assert.match(msg, /无法写入连接库（模拟）/);
+    assert.equal(await count(c, '#grid .card'), 5, '失败的删除不丢卡片');
+    assert.equal(await text(c, '#stat-total'), '5');
+    assert.equal(await ev(c, "document.querySelector('.card[data-id=\"seed-agx-eval\"]') !== null"), true);
+  });
+
+  await scenario('会话保护：无令牌或令牌被拒时给出修复提示，不展示数据', async open => {
+    let c = await open({ token: '', hash: false });
+    await waitFor(c, `document.querySelector('#fatal-dialog') !== null`, 'fatal dialog without token');
+    assert.equal(await text(c, '#fatal-title'), '未找到应用会话令牌');
+    assert.match(await text(c, '#fatal-dialog'), /RemoteHelper\.exe/);
+    assert.equal(await ev(c, 'window.__mock.calls.length'), 0, '无令牌不调用后台');
+    c.close();
+    c = await open({ token: 'wrong-token' });
+    await waitFor(c, `document.querySelector('#fatal-dialog') !== null`, 'fatal dialog unauthorized');
+    assert.equal(await text(c, '#fatal-title'), '无法读取本机连接');
+    assert.match(await text(c, '#fatal-dialog'), /会话令牌无效/);
+    assert.equal(await count(c, '#grid .card'), 0, '认证失败不显示任何数据');
+    assert.equal(await ev(c, "document.querySelector('#form').style.display"), 'none');
+  });
+
+  await scenario('退出应用：二次确认触发 API，随后页面显示已退出状态', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#reset-btn');
+    assert.equal(await text(c, '#reset-btn'), '再次点击退出应用');
+    assert.equal((await calls(c)).length, 1, '第一次点击不立即停止');
+    await click(c, '#reset-btn');
+    await waitFor(c, `window.__mock.stopped === true`, 'shutdown call');
+    await waitFor(c, `document.body.innerText.includes('Remote Helper 已退出')`, 'stopped screen');
+    assert.match(await ev(c, 'document.body.innerText'), /需要再次连接时，重新运行 RemoteHelper\.exe/);
+    assert.equal((await calls(c)).some(x => x.url === '/api/shutdown' && x.method === 'POST'), true);
+  });
+
+  // Screenshot of the actual production workspace (with mock data only, no passwords).
+  let shot = null;
+  try {
+    shot = await openPage();
+    await waitFor(shot, `document.querySelectorAll('#grid .card').length === 5`, 'shot cards');
+    await waitMs(shot, 450);
+    const png = await shot.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    const docs = path.join(root, 'docs');
+    if (!existsSync(docs)) mkdirSync(docs, { recursive: true });
+    writeFileSync(path.join(docs, 'workspace-real.png'), Buffer.from(png.data, 'base64'));
+    console.log('Saved docs/workspace-real.png');
+  } catch (err) {
+    console.log('WARN screenshot failed: ' + String(err).split('\n')[0]);
+  } finally {
+    if (shot) shot.close();
+  }
+}
+
+try {
+  await main();
+} finally {
+  for (const p of [...pipe.pending.values()]) p.reject(new Error('test finished'));
+  pipe.pending.clear();
+  browser.kill();
+  await new Promise(r => setTimeout(r, 400));
+  try { rmSync(profile, { recursive: true, force: true }); } catch {}
+}
+
+const failed = results.filter(r => !r.ok);
+console.log(`\nProduction UI smoke: ${results.length - failed.length}/${results.length} checks passed`);
+if (failed.length) process.exit(1);

@@ -1,0 +1,777 @@
+/* Remote Helper · Windows 原生桌面工作台 */
+(function () {
+  'use strict';
+  const RH = window.RemoteHelper;
+  const esc = RH.escapeHTML;
+  const $ = id => document.getElementById(id);
+  // 启动令牌只在 URL 片段里；仅读入当前页面内存并从地址栏移除，不写入任何浏览器存储。
+  let token = '';
+  (function readToken() {
+    try {
+      const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+      token = params.get('token') || '';
+      if (token) history.replaceState(null, '', location.pathname + location.search);
+    } catch (e) { token = ''; }
+  })();
+
+  const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
+  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, form: null, ready: false, busy: false, fatal: false };
+  const els = {
+    nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
+    quickSlot: $('quick-slot'), statTotal: $('stat-total'), statPinned: $('stat-pinned'),
+    overlay: $('overlay'), form: $('form'), dlgTitle: $('dlg-title'), dlgSub: $('dlg-sub'), dlgEyebrow: $('dlg-eyebrow'),
+    fAddress: $('f-address'), fAlias: $('f-alias'), fPort: $('f-port'), fUser: $('f-user'), fPassword: $('f-password'),
+    parseRow: $('parse-row'), addressErr: $('address-err'), pwHint: $('pw-hint'), peek: $('peek'),
+    formErr: $('form-err'), primaryLabel: $('primary-label'), saveOnly: $('save-only'), toastLayer: $('toast-layer'),
+    primaryBtn: $('primary-btn'), cancelBtn: $('cancel-btn'), dlgClose: $('dlg-close'),
+    clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password')
+  };
+
+  // 应用界面由只读虚拟目录提供；后台 API 位于独立的虚拟源，不监听 TCP 端口。
+  const API_BASE = 'https://api.remote-helper.local';
+
+  async function api(method, path, body) {
+    if (!token) {
+      const e = new Error('缺少会话令牌，请关闭窗口后重新运行 RemoteHelper.exe。');
+      e.code = 'NO_TOKEN';
+      throw e;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    const options = {
+      method: method,
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { 'X-Remote-Helper-Token': token, 'Accept': 'application/json' },
+      signal: controller.signal
+    };
+    if (body !== undefined) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(API_BASE + path, options);
+    } catch (cause) {
+      clearTimeout(timer);
+      const aborted = cause && cause.name === 'AbortError';
+      const e = new Error(aborted ? '应用后台响应超时，请稍后重试。' : '无法连接到应用后台，请关闭窗口后重新运行 RemoteHelper.exe。');
+      e.code = aborted ? 'TIMEOUT' : 'NETWORK';
+      throw e;
+    }
+    clearTimeout(timer);
+    let text = '';
+    try { text = await response.text(); } catch (e) { /* 下面按空响应处理 */ }
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { /* 下面按非 JSON 响应处理 */ }
+    if (!response.ok || !data || data.ok === false) {
+      const message = (data && data.error && data.error.message) || ('应用后台返回错误（HTTP ' + response.status + '）。');
+      const e = new Error(message);
+      e.code = (data && data.error && data.error.code) || ('HTTP_' + response.status);
+      e.status = response.status;
+      throw e;
+    }
+    return data;
+  }
+
+  function replaceRecord(record) {
+    const index = state.records.findIndex(r => r.id === record.id);
+    if (index === -1) state.records.push(record); else state.records[index] = record;
+  }
+  function getRecord(id) { return state.records.find(r => r.id === id) || null; }
+  function sortedRecords() { return RH.sortRecords(state.records); }
+  function hostForDisplay(host) { return String(host).includes(':') ? '[' + host + ']' : String(host); }
+
+  // ── 图标（与原型共用线性图标语言）────────────────────
+  const PATHS = {
+    pin: '<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16h14v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/>',
+    pinSmall: '<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16h14v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
+    edit: '<path d="M4 20h4.2l10-10a2.1 2.1 0 0 0 0-3l-1.2-1.2a2.1 2.1 0 0 0-3 0l-10 10V20Z"/><path d="m13.4 6.4 4.2 4.2"/>',
+    trash: '<path d="M4 7h16M9.5 7V4.8A.8.8 0 0 1 10.3 4h3.4a.8.8 0 0 1 .8.8V7M6.5 7l.9 12.2a1 1 0 0 0 1 .8h7.2a1 1 0 0 0 1-.8L17.5 7"/><path d="M10 11v5M14 11v5"/>',
+    arrow: '<path d="M5 12h13"/><path d="m13 6 6 6-6 6"/>',
+    lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.7 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.7-3.8-9S9.4 5.6 12 3Z"/>',
+    check: '<path d="m5 12.5 4.6 4.6L19 7.5"/>',
+    layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
+    monitor: '<rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17v4"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>'
+  };
+  const icon = (name, size = 16, stroke = 2) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + stroke + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[name] + '</svg>';
+
+  // ── 分组与筛选 ───────────────────────────────────────
+  function groupsInUse(list) { return RH.GROUPS.filter(g => list.some(r => r.group === g)); }
+  function getFiltered() {
+    let list = sortedRecords();
+    if (state.filter.type === 'pinned') list = list.filter(r => r.pinned);
+    else if (state.filter.type === 'group') list = list.filter(r => r.group === state.filter.value);
+    if (state.query.trim()) list = list.filter(r => RH.matchesQuery(r, state.query));
+    return list;
+  }
+  function filterName() {
+    if (state.filter.type === 'pinned') return '置顶常用';
+    if (state.filter.type === 'group') return state.filter.value;
+    return state.query.trim() ? '搜索结果' : '全部设备';
+  }
+  function getQuick() {
+    const raw = state.query.trim();
+    if (!raw) return null;
+    const parsed = RH.parseAddress(raw);
+    if (!parsed) return null;
+    return { parsed: parsed, existing: RH.findExisting(sortedRecords(), parsed) };
+  }
+  function visibleList() { return getQuick() ? sortedRecords() : getFiltered(); }
+
+  function renderNav() {
+    const all = sortedRecords();
+    const counts = {};
+    all.forEach(r => { counts[r.group] = (counts[r.group] || 0) + 1; });
+    const item = (type, value, label, count, extra) => {
+      const active = state.filter.type === type && (type !== 'group' || state.filter.value === value);
+      return '<button type="button" class="nav-item' + (active ? ' active' : '') + '" data-type="' + type + '"' + (value ? ' data-value="' + esc(value) + '"' : '') + '>' + extra + '<span>' + esc(label) + '</span><span class="count">' + count + '</span></button>';
+    };
+    let html = item('all', '', '全部设备', all.length, icon('layers', 16));
+    html += item('pinned', '', '置顶常用', all.filter(r => r.pinned).length, '<span style="display:grid;place-items:center;width:16px">' + icon('pinSmall', 15) + '</span>');
+    html += '<div class="nav-divider"></div>';
+    groupsInUse(all).forEach(g => {
+      html += item('group', g, g, counts[g], '<span class="group-dot" style="background:' + GROUP_COLORS[(RH.GROUPS.indexOf(g) + 2) % GROUP_COLORS.length] + '"></span>');
+    });
+    els.nav.innerHTML = html;
+  }
+
+  // ── 卡片 ─────────────────────────────────────────────
+  function cardHtml(r, entering) {
+    const c = RH.hueIndex(r) % 6;
+    const hasCred = !!r.hasPassword;
+    const active = r.id === state.selectedId;
+    const launching = r.id === state.launchingId;
+    const port = r.port === RH.DEFAULT_PORT ? '' : ':' + r.port;
+    return '<article role="listitem" tabindex="-1" class="card' + (active ? ' active' : '') + (r.pinned ? ' pinned' : '') + (entering ? ' entering' : '') + '" data-id="' + esc(r.id) + '" aria-label="' + esc(r.alias) + '，' + esc(r.host) + '">' +
+      '<div class="card-top">' +
+        '<div class="tile c' + c + '" aria-hidden="true">' + esc(RH.monogram(r)) + '</div>' +
+        '<div class="card-id"><div class="card-alias">' + esc(r.alias) + '</div><div class="tag-row"><span class="tag' + (r.group === '开发板' ? ' blue' : '') + '">' + esc(r.group) + '</span>' + (r.pinned ? '<span class="tag"><span style="font-size:10px;vertical-align:1px">◆</span> 置顶</span>' : '') + '</div></div>' +
+        '<div class="card-actions">' +
+          '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
+          '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
+          '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(r.id) + '" title="编辑" aria-label="编辑 ' + esc(r.alias) + '">' + icon('edit', 14) + '</button>' +
+          '<button type="button" class="icon-btn danger" data-action="delete" data-id="' + esc(r.id) + '" title="删除" aria-label="删除 ' + esc(r.alias) + '">' + icon('trash', 14) + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card-addr">' + icon('globe', 14) + '<span>' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span></div>' +
+      '<div class="card-meta"><span class="u">' + esc(r.username || 'Administrator') + '</span><span class="dot"></span><span>Windows 远程桌面</span></div>' +
+      '<div class="card-foot">' +
+        '<div class="foot-meta">' +
+          '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'edit', 11) + (hasCred ? '已存密码' : '连接时输入') + '</span>' +
+          '<span class="when">' + esc(RH.relativeTime(r.lastConnectedAt)) + '</span>' +
+        '</div>' +
+        '<button type="button" class="connect-btn" data-action="connect" data-id="' + esc(r.id) + '"' + (launching ? ' disabled' : '') + '>' + (launching ? '<span class="spin"></span>启动中' : '连接' + icon('arrow', 14, 2.3)) + '</button>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function render(opts) {
+    if (!state.ready) return;
+    const all = sortedRecords();
+    const quick = getQuick();
+    const filtered = quick ? all : getFiltered();
+    els.statTotal.textContent = all.length;
+    els.statPinned.textContent = all.filter(r => r.pinned).length;
+    els.listTitle.textContent = quick ? '全部设备' : filterName();
+    els.listCount.textContent = filtered.length;
+    els.search.value = state.query;
+    els.clearBtn.style.display = state.query ? 'grid' : 'none';
+    if (quick) {
+      const p = quick.parsed;
+      const who = esc(p.username || 'Administrator') + ' → ' + esc(p.host) + ':' + p.port;
+      if (quick.existing) {
+        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag gray">已有记录</span><span class="qtext">找到 <b>' + esc(quick.existing.alias) + '</b> · 直接打开并连接</span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
+      } else if (p.password) {
+        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag">新设备</span><span class="qtext mono">' + who + ' <span style="font-family:var(--sans)">· 保存到本机并连接</span></span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
+      } else {
+        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag">新设备</span><span class="qtext mono">' + who + ' <span style="font-family:var(--sans)">· 识别成功，回车保存；密码可选</span></span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
+      }
+    } else {
+      els.quickSlot.innerHTML = '';
+    }
+    if (state.selectedId && !filtered.some(r => r.id === state.selectedId)) state.selectedId = null;
+    if (filtered.length && !state.selectedId) {
+      const first = filtered.find(r => r.id === opts?.focusId) || filtered[0];
+      state.selectedId = first.id;
+    }
+    if (!filtered.length) {
+      const isSearch = state.query.trim();
+      els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon(isSearch ? 'globe' : 'layers', 24, 1.8) + '</div><b>' + (isSearch ? '没有找到匹配的设备' : '这里还空着') + '</b><span>' + (isSearch ? '换个关键词试试，或者直接粘贴一个设备地址保存为新连接。' : '粘贴一个地址，或者点「新建连接」把第一台设备记下来。') + '</span>' + (isSearch ? '<button type="button" data-action="clear-search">清空搜索</button>' : '<button type="button" data-action="new">新建连接</button>') + '</div>';
+    } else {
+      els.grid.innerHTML = filtered.map(r => cardHtml(r, r.id === opts?.focusId)).join('') +
+        '<button type="button" class="add-tile" data-action="new" aria-label="添加一台设备"><span class="plus"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><b>再记一台设备</b><span>粘贴地址，下次一点就连</span></button>';
+    }
+    renderNav();
+  }
+
+  function renderUnavailable(title, detail) {
+    els.statTotal.textContent = '0';
+    els.statPinned.textContent = '0';
+    els.listTitle.textContent = '未连接';
+    els.listCount.textContent = '0';
+    els.quickSlot.innerHTML = '';
+    els.nav.innerHTML = '';
+    els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon('globe', 24, 1.8) + '</div><b>' + esc(title) + '</b><span>' + esc(detail) + '</span></div>';
+  }
+
+  function select(id, scroll) {
+    if (!id) return;
+    state.selectedId = id;
+    els.grid.querySelectorAll('.card').forEach(c => c.classList.toggle('active', c.dataset.id === id));
+    if (scroll) {
+      const el = els.grid.querySelector('.card[data-id="' + CSS.escape(id) + '"]');
+      if (el) el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // ── 通知 ─────────────────────────────────────────────
+  function dismissToast(el) {
+    if (!el || !el.isConnected) return;
+    el.classList.add('out');
+    setTimeout(() => { if (el.isConnected) el.remove(); }, 190);
+  }
+  function simpleToast(html, ms) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = html;
+    els.toastLayer.appendChild(el);
+    setTimeout(() => dismissToast(el), ms || 2600);
+    return el;
+  }
+  function showError(err, title) {
+    if (err && (err.code === 'UNAUTHORIZED' || err.code === 'NO_TOKEN')) {
+      showFatal('连接会话已失效', err.message);
+      return;
+    }
+    const message = err && err.message ? err.message : '发生未知错误，请重试。';
+    simpleToast('<div class="toast-row"><div class="toast-ico danger">' + icon('close', 15, 2.2) + '</div><div class="toast-body"><div class="toast-title">' + esc(title || '操作失败') + '</div><div class="toast-sub">' + esc(message) + '</div></div><button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>', 7000);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    return Promise.resolve(fallbackCopy(text));
+  }
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    } catch (e) { /* ignore */ }
+  }
+  function toastCopied(text) {
+    simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">已复制</div><div class="toast-sub">' + esc(text) + '</div></div></div>', 2200);
+  }
+
+  function showFatal(title, detail) {
+    state.fatal = true;
+    state.ready = false;
+    renderUnavailable('工作台不可用', detail);
+    els.form.style.display = 'none';
+    const old = document.getElementById('fatal-dialog');
+    if (old) old.remove();
+    const box = document.createElement('div');
+    box.className = 'dialog';
+    box.id = 'fatal-dialog';
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', 'fatal-title');
+    box.innerHTML = '<div class="dlg-top"><div><div class="dlg-eyebrow">REMOTE HELPER</div><h3 id="fatal-title">' + esc(title) + '</h3></div></div>' +
+      '<p class="fatal-note">' + esc(detail) + '</p>' +
+      '<div class="dlg-foot"><span></span><div class="right"><button type="button" class="btn primary" id="fatal-reload">重新加载</button></div></div>';
+    els.overlay.appendChild(box);
+    els.overlay.classList.add('open');
+    els.overlay.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    const btn = document.getElementById('fatal-reload');
+    if (btn) btn.addEventListener('click', () => location.reload());
+    if (btn) btn.focus();
+  }
+
+  // ── 连接：由应用后台调用 Windows 凭据管理器和 mstsc ───
+  function launchToastHtml(record, command) {
+    const hint = record.hasPassword ? '' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>';
+    return '<div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
+      '<div class="toast-body"><div class="toast-title">已启动 Windows 远程桌面</div>' +
+      '<div class="toast-sub">' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
+      '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button>' +
+      '<div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div>';
+  }
+  function showLaunchToast(record, command) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.dataset.kind = 'launch';
+    el.innerHTML = '<div class="toast-row">' + launchToastHtml(record, command) + '</div>';
+    els.toastLayer.appendChild(el);
+    setTimeout(() => dismissToast(el), 9000);
+    return el;
+  }
+
+  async function connectRecord(record) {
+    if (!record || state.launchingId || state.fatal) return;
+    state.launchingId = record.id;
+    state.selectedId = record.id;
+    render();
+    try {
+      const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/connect', {});
+      replaceRecord(data.record);
+      state.launchingId = null;
+      render();
+      showLaunchToast(data.record, data.command || ('mstsc /v:' + hostForDisplay(record.host) + ':' + record.port));
+    } catch (err) {
+      state.launchingId = null;
+      if (state.ready) render();
+      showError(err, '连接失败');
+    }
+  }
+
+  // ── 粘贴地址的快捷动作 ───────────────────────────────
+  async function handleQuick() {
+    const quick = getQuick();
+    if (!quick) return false;
+    const parsed = quick.parsed;
+    if (quick.existing) {
+      state.query = '';
+      els.search.value = '';
+      state.selectedId = quick.existing.id;
+      if (state.filter.type === 'pinned' || (state.filter.type === 'group' && state.filter.value !== quick.existing.group)) state.filter = { type: 'all' };
+      render();
+      await connectRecord(getRecord(quick.existing.id) || quick.existing);
+      return true;
+    }
+    if (state.busy) return true;
+    if (parsed.password) {
+      state.busy = true;
+      let created = null;
+      try {
+        const data = await api('POST', '/api/records', { alias: parsed.host, host: parsed.host, port: parsed.port, username: parsed.username, password: parsed.password, group: '未分组' });
+        created = data.record;
+        replaceRecord(created);
+        state.query = '';
+        els.search.value = '';
+        state.filter = { type: 'all' };
+        state.selectedId = created.id;
+        render({ focusId: created.id });
+      } catch (err) {
+        showError(err, '保存失败');
+      } finally {
+        state.busy = false;
+      }
+      if (created && state.ready) await connectRecord(created);
+      return true;
+    }
+    openForm({ mode: 'add', prefill: parsed });
+    return true;
+  }
+
+  // ── 卡片动作 ─────────────────────────────────────────
+  async function togglePin(id) {
+    if (state.busy || state.fatal) return;
+    const record = getRecord(id);
+    if (!record) return;
+    state.busy = true;
+    try {
+      const data = await api('PUT', '/api/records/' + encodeURIComponent(id), { pinned: !record.pinned });
+      replaceRecord(data.record);
+      render();
+      const nowPinned = !!data.record.pinned;
+      simpleToast('<div class="toast-row"><div class="toast-ico ' + (nowPinned ? 'blue' : 'gray') + '">' + icon('pin', 15, 1.9) + '</div><div class="toast-body"><div class="toast-title">' + (nowPinned ? '已置顶' : '已取消置顶') + '</div><div class="toast-sub">' + esc(data.record.alias) + '</div></div></div>', 2000);
+    } catch (err) {
+      showError(err, '置顶失败');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function deleteRecord(id) {
+    if (state.busy || state.fatal) return;
+    const record = getRecord(id);
+    if (!record) return;
+    state.busy = true;
+    const card = els.grid.querySelector('.card[data-id="' + CSS.escape(id) + '"]');
+    if (card) card.classList.add('leaving');
+    await new Promise(resolve => setTimeout(resolve, 170));
+    try {
+      await api('DELETE', '/api/records/' + encodeURIComponent(id));
+      state.records = state.records.filter(r => r.id !== id);
+      if (state.selectedId === id) state.selectedId = null;
+      render();
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.innerHTML = '<div class="toast-row"><div class="toast-ico gray">' + icon('trash', 15, 1.9) + '</div><div class="toast-body"><div class="toast-title">已删除「' + esc(record.alias) + '」</div><div class="toast-sub">记录和已部署的登录凭据已从本机移除</div></div><button type="button" class="undo-btn" data-undo="' + esc(id) + '">撤销</button><button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>';
+      els.toastLayer.appendChild(el);
+      setTimeout(() => dismissToast(el), 6500);
+    } catch (err) {
+      if (state.ready) render();
+      showError(err, '删除失败');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function restoreRecord(id, toastEl) {
+    if (state.busy || state.fatal) return;
+    state.busy = true;
+    try {
+      const data = await api('POST', '/api/records/' + encodeURIComponent(id) + '/restore', {});
+      replaceRecord(data.record);
+      state.selectedId = data.record.id;
+      dismissToast(toastEl);
+      render({ focusId: data.record.id });
+    } catch (err) {
+      if (err.code === 'NOTHING_TO_RESTORE') {
+        dismissToast(toastEl);
+        try {
+          const boot = await api('GET', '/api/bootstrap');
+          state.records = Array.isArray(boot.records) ? boot.records : [];
+          if (state.ready) render();
+        } catch (refreshErr) { /* 原始错误已足够说明问题 */ }
+      }
+      showError(err, '撤销失败');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function onCardAction(action, id) {
+    const record = getRecord(id);
+    if (!record) return;
+    if (action === 'connect') { connectRecord(record); return; }
+    if (action === 'pin') { togglePin(id); return; }
+    if (action === 'copy') {
+      const text = hostForDisplay(record.host) + ':' + record.port;
+      copyText(text);
+      toastCopied(text + '  ' + record.username);
+      return;
+    }
+    if (action === 'edit') { openForm({ mode: 'edit', recordId: id }); return; }
+    if (action === 'delete') deleteRecord(id);
+  }
+
+  // ── 新建 / 编辑弹窗 ──────────────────────────────────
+  function addressFor(record, withUsername) {
+    const host = hostForDisplay(record.host);
+    const user = withUsername !== false && record.username ? record.username + '@' : '';
+    return user + host + ':' + record.port;
+  }
+  function parsePreview(options) {
+    const sync = !!options && options.sync === true;
+    const raw = els.fAddress.value.trim();
+    const parsed = raw ? RH.parseAddress(raw) : null;
+    els.fAddress.classList.remove('invalid');
+    els.addressErr.classList.remove('show');
+    if (!raw) {
+      els.parseRow.innerHTML = '<span class="hint">示例：demo@192.0.2.47；也可把密码一起粘贴为 demo:密码@192.0.2.47。</span>';
+      return null;
+    }
+    if (!parsed) {
+      els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">还没认出来。试试 用户@主机，例如 demo@192.0.2.47</span>';
+      return null;
+    }
+    if (sync) {
+      if (els.fPort.value !== String(parsed.port)) els.fPort.value = String(parsed.port);
+      if (parsed.username) els.fUser.value = parsed.username;
+    }
+    let chips = '<span class="chip"><b>用户</b>' + esc(els.fUser.value || '—') + '</span><span class="chip mono"><b>主机</b>' + esc(parsed.host) + '</span><span class="chip"><b>端口</b>' + parsed.port + '</span>';
+    if (parsed.password) chips += '<span class="chip good">' + icon('check', 11, 2.4) + '密码已包含</span>';
+    els.parseRow.innerHTML = chips;
+    return parsed;
+  }
+
+  function setFormBusy(busy) {
+    els.primaryBtn.disabled = busy;
+    els.saveOnly.disabled = busy;
+    els.cancelBtn.disabled = busy;
+    els.dlgClose.disabled = busy;
+    els.primaryLabel.textContent = busy ? '处理中…' : els.primaryLabel.dataset.idle || '保存';
+  }
+
+  function openForm(opts) {
+    if (!state.ready || state.fatal || state.busy) return;
+    const mode = opts.mode || 'add';
+    const recordId = opts.recordId || null;
+    const rec = recordId ? getRecord(recordId) : null;
+    if (mode === 'edit' && !rec) return;
+    state.form = { mode: mode, recordId: recordId };
+    els.formErr.textContent = '';
+    els.fAddress.classList.remove('invalid');
+    els.fAlias.classList.remove('invalid');
+    els.fPort.classList.remove('invalid');
+    els.fPassword.classList.remove('invalid');
+    els.fPassword.type = 'password';
+    els.peek.textContent = '显示';
+    els.fPassword.value = '';
+    els.clearPw.checked = false;
+    els.clearPwRow.classList.remove('show');
+    if (mode === 'edit' && rec) {
+      els.dlgEyebrow.textContent = 'EDIT CONNECTION';
+      els.dlgTitle.textContent = '编辑连接';
+      els.dlgSub.textContent = '改完保存即可，最近使用记录会保留。';
+      els.fAddress.value = addressFor(rec);
+      els.fAlias.value = rec.alias;
+      els.fPort.value = rec.port;
+      els.fUser.value = rec.username || '';
+      els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '可选';
+      els.fPassword.placeholder = rec.hasPassword ? '留空则保持原密码' : '加密保存在本机';
+      els.clearPwRow.classList.toggle('show', !!rec.hasPassword);
+      els.primaryLabel.dataset.idle = '保存修改';
+      els.saveOnly.style.display = 'none';
+    } else {
+      const pre = opts.prefill;
+      els.dlgEyebrow.textContent = 'NEW CONNECTION';
+      els.dlgTitle.textContent = '添加一台设备';
+      els.dlgSub.textContent = '粘贴地址最省事：用户名、端口，甚至密码都可以直接带上。';
+      els.fAddress.value = pre ? addressFor(pre, true) : '';
+      els.fAlias.value = pre && pre.alias ? pre.alias : '';
+      els.fPort.value = pre ? pre.port : '';
+      els.fUser.value = pre ? (pre.username || '') : '';
+      els.fPassword.value = pre && pre.password ? pre.password : '';
+      els.pwHint.textContent = '可选';
+      els.fPassword.placeholder = '加密保存在本机';
+      els.primaryLabel.dataset.idle = '保存并连接';
+      els.saveOnly.style.display = '';
+    }
+    setFormBusy(false);
+    parsePreview();
+    els.overlay.classList.add('open');
+    els.overlay.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    setTimeout(() => {
+      if (!state.form) return;
+      if (state.form.mode === 'edit') els.fAlias.focus();
+      else els.fAddress.focus();
+    }, 30);
+  }
+
+  function closeForm(force) {
+    if (state.fatal || (state.busy && force !== true)) return;
+    state.form = null;
+    els.overlay.classList.remove('open');
+    els.overlay.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+  }
+
+  async function submitForm(connectAfter) {
+    if (!state.form || state.busy || !state.ready || state.fatal) return;
+    const mode = state.form.mode;
+    const recordId = state.form.recordId;
+    const raw = els.fAddress.value.trim();
+    if (!raw) {
+      els.fAddress.classList.add('invalid');
+      els.addressErr.textContent = '请先粘贴或输入一个设备地址';
+      els.addressErr.classList.add('show');
+      els.fAddress.focus();
+      return;
+    }
+    const parsed = RH.parseAddress(raw);
+    if (!parsed) {
+      els.fAddress.classList.add('invalid');
+      els.addressErr.textContent = '无法识别这个地址，试试 demo@192.0.2.47 或 192.0.2.47:3389';
+      els.addressErr.classList.add('show');
+      els.fAddress.focus();
+      return;
+    }
+    const portRaw = els.fPort.value.trim();
+    let port = parsed.port;
+    if (portRaw !== '') {
+      if (!/^\d{1,5}$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535) {
+        els.fPort.classList.add('invalid');
+        els.formErr.textContent = '端口需要是 1–65535 之间的数字';
+        els.fPort.focus();
+        return;
+      }
+      port = Number(portRaw);
+    }
+    const password = els.fPassword.value || parsed.password || '';
+    const alias = els.fAlias.value.trim();
+    const username = els.fUser.value.trim();
+    const existing = mode === 'edit' ? getRecord(recordId) : null;
+    if (mode === 'edit' && !existing) { closeForm(); return; }
+
+    state.busy = true;
+    els.formErr.textContent = '';
+    setFormBusy(true);
+    let saved = null;
+    try {
+      if (mode === 'edit') {
+        const patch = { alias: alias || parsed.host, host: parsed.host, port: port, username: username };
+        if (password) patch.password = password;
+        else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
+        const data = await api('PUT', '/api/records/' + encodeURIComponent(recordId), patch);
+        saved = data.record;
+        replaceRecord(saved);
+        closeForm(true);
+        render();
+        simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub">' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
+      } else {
+        const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, username: username, password: password, group: '未分组' });
+        saved = data.record;
+        replaceRecord(saved);
+        state.query = '';
+        els.search.value = '';
+        if (state.filter.type !== 'all' && !(state.filter.type === 'group' && state.filter.value === saved.group)) state.filter = { type: 'all' };
+        closeForm(true);
+        render({ focusId: saved.id });
+        if (!connectAfter) {
+          simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">已保存到本机</div><div class="toast-sub">' + esc(saved.alias) + ' 随时可以一键连接</div></div></div>', 2600);
+        }
+      }
+    } catch (err) {
+      if (state.ready) {
+        els.formErr.textContent = err.message;
+        if (err.code === 'UNAUTHORIZED') { state.busy = false; showError(err, '保存失败'); return; }
+      }
+      saved = null;
+    } finally {
+      state.busy = false;
+      setFormBusy(false);
+      if (state.ready) els.primaryLabel.textContent = els.primaryLabel.dataset.idle || '保存';
+      else els.primaryLabel.textContent = '保存修改';
+    }
+    if (connectAfter && saved && state.ready) await connectRecord(saved);
+  }
+
+  // ── 事件绑定 ─────────────────────────────────────────
+  els.grid.addEventListener('click', e => {
+    const actionEl = e.target.closest('[data-action]');
+    if (actionEl) {
+      const action = actionEl.dataset.action;
+      if (action === 'clear-search') { els.search.value = ''; state.query = ''; state.selectedId = null; render(); els.search.focus(); return; }
+      if (action === 'new') { openForm({ mode: 'add' }); return; }
+      onCardAction(action, actionEl.dataset.id);
+      return;
+    }
+    const card = e.target.closest('.card');
+    if (card) select(card.dataset.id, false);
+  });
+  els.grid.addEventListener('dblclick', e => {
+    if (e.target.closest('[data-action]')) return;
+    const card = e.target.closest('.card');
+    if (card) connectRecord(getRecord(card.dataset.id));
+  });
+  els.grid.addEventListener('mouseover', e => {
+    const card = e.target.closest('.card');
+    if (card && card.dataset.id !== state.selectedId) select(card.dataset.id, false);
+  });
+  els.nav.addEventListener('click', e => {
+    const btn = e.target.closest('.nav-item');
+    if (!btn || !state.ready) return;
+    const type = btn.dataset.type;
+    state.filter = type === 'group' ? { type: type, value: btn.dataset.value } : type === 'pinned' ? { type: 'pinned' } : { type: 'all' };
+    state.selectedId = null;
+    render();
+  });
+  els.quickSlot.addEventListener('click', e => { if (e.target.closest('#quick-action')) handleQuick(); });
+  els.search.addEventListener('input', () => { state.query = els.search.value; state.selectedId = null; render(); });
+  els.clearBtn.addEventListener('click', () => { els.search.value = ''; state.query = ''; state.selectedId = null; render(); els.search.focus(); });
+  $('new-btn').addEventListener('click', () => openForm({ mode: 'add' }));
+  $('add-btn').addEventListener('click', () => openForm({ mode: 'add' }));
+  els.fAddress.addEventListener('input', () => parsePreview({ sync: true }));
+  els.peek.addEventListener('click', () => {
+    const show = els.fPassword.type === 'password';
+    els.fPassword.type = show ? 'text' : 'password';
+    els.peek.textContent = show ? '隐藏' : '显示';
+  });
+  els.dlgClose.addEventListener('click', closeForm);
+  els.cancelBtn.addEventListener('click', closeForm);
+  els.overlay.addEventListener('mousedown', e => { if (e.target === els.overlay) closeForm(); });
+  els.form.addEventListener('submit', e => { e.preventDefault(); submitForm(true); });
+  els.saveOnly.addEventListener('click', e => { e.preventDefault(); submitForm(false); });
+
+  els.toastLayer.addEventListener('click', e => {
+    const close = e.target.closest('[data-toast="close"]');
+    if (close) { dismissToast(close.closest('.toast')); return; }
+    const copy = e.target.closest('[data-copy-cmd]');
+    if (copy) { copyText(copy.dataset.copyCmd); copy.textContent = '已复制'; setTimeout(() => { if (copy.isConnected) copy.textContent = '复制命令'; }, 1500); return; }
+    const undo = e.target.closest('[data-undo]');
+    if (undo) restoreRecord(undo.dataset.undo, undo.closest('.toast'));
+  });
+
+  let shutdownArmTimer = null;
+  $('reset-btn').addEventListener('click', async function () {
+    if (!state.ready || state.busy || state.launchingId) return;
+    if (this.dataset.arm !== '1') {
+      this.dataset.arm = '1';
+      this.textContent = '再次点击退出应用';
+      clearTimeout(shutdownArmTimer);
+      shutdownArmTimer = setTimeout(() => { if (this.isConnected && this.dataset.arm === '1') { this.dataset.arm = ''; this.textContent = '退出应用'; } }, 3200);
+      return;
+    }
+    this.dataset.arm = '';
+    clearTimeout(shutdownArmTimer);
+    this.textContent = '正在退出…';
+    try {
+      await api('POST', '/api/shutdown', {});
+      document.body.innerHTML = '<div class="canvas"><div class="dialog" style="margin:auto;width:min(520px,100%)"><div class="dlg-eyebrow">REMOTE HELPER</div><h3>Remote Helper 已退出</h3><p class="fatal-note">保存的连接仍保留在这台电脑；已打开的远程桌面窗口由 Windows 管理，不受影响。<br>需要再次连接时，重新运行 RemoteHelper.exe。</p></div></div>';
+    } catch (err) {
+      this.textContent = '退出应用';
+      showError(err, '退出应用失败');
+    }
+  });
+
+  document.addEventListener('keydown', async e => {
+    if (els.overlay.classList.contains('open')) {
+      if (e.key === 'Escape' && !state.fatal) { e.preventDefault(); closeForm(); }
+      return;
+    }
+    if (!state.ready) return;
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); els.search.focus(); els.search.select(); return; }
+    if (typing) {
+      if (e.key === 'Escape') { els.search.value = ''; state.query = ''; state.selectedId = null; render(); els.search.blur(); }
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        if (await handleQuick()) return;
+        const list = visibleList();
+        if (list.length && state.selectedId) connectRecord(list.find(r => r.id === state.selectedId) || list[0]);
+      }
+      return;
+    }
+    if (e.key === '/') { e.preventDefault(); els.search.focus(); return; }
+    if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openForm({ mode: 'add' }); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const list = visibleList();
+      if (!list.length) return;
+      e.preventDefault();
+      let i = list.findIndex(r => r.id === state.selectedId);
+      i = e.key === 'ArrowDown' ? (i + 1 + list.length) % list.length : (i - 1 + list.length) % list.length;
+      select(list[i].id, true);
+    }
+    if (e.key === 'Enter') {
+      const list = visibleList();
+      const r = list.find(x => x.id === state.selectedId);
+      if (r) { e.preventDefault(); connectRecord(r); }
+    }
+  });
+
+  (function setDate() {
+    const d = new Date();
+    const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    $('date-chip').textContent = (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 · ' + weeks[d.getDay()];
+  })();
+
+  (async function init() {
+    render();
+    if (!token) {
+      const message = '请关闭此窗口，重新运行 RemoteHelper.exe 打开桌面应用。';
+      els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon('globe', 24, 1.8) + '</div><b>正在等待应用会话</b><span>' + esc(message) + '</span></div>';
+      showFatal('未找到应用会话令牌', message);
+      return;
+    }
+    try {
+      const data = await api('GET', '/api/bootstrap');
+      state.records = Array.isArray(data.records) ? data.records : [];
+      state.ready = true;
+      render();
+    } catch (err) {
+      showFatal('无法读取本机连接', err.message);
+    }
+  })();
+})();

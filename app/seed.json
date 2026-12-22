@@ -1,0 +1,10 @@
+[
+  {
+    "alias": "示例工作站",
+    "host": "192.0.2.47",
+    "port": 3389,
+    "username": "demo",
+    "group": "示例",
+    "pinned": true
+  }
+]
