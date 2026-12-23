@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.4.0，默认不会自动准备 Orin NX 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
+> 当前 Linux 客户端版本为 1.5.0，支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
 
 ## 运行条件
 
@@ -50,7 +50,7 @@ python3 tools/build_release.py      # 输出 linux/dist/RemoteHelper-linux-x64.t
 
 ## “自动准备远程桌面”的边界
 
-连接表单中的该选项**默认关闭**，仅在明确勾选时运行。Linux 版只携带并允许常规 Ubuntu GNOME 路径，脚本来自 Windows 实现中的 `detect.sh`、`install.sh`、`configure.sh`、`credentials.sh`、`start.sh`。
+连接表单中的该选项**默认关闭**，仅在明确勾选时运行。Linux 版与 Windows 版使用同一份远端脚本；常规路径使用 `detect.sh`、`install.sh`、`configure.sh`、`credentials.sh`、`start.sh`，固定基线内的 Jetson 无屏路径另使用显示与密钥环准备脚本。提取的脚本须与 Windows 来源一致，并由 `tools/extract_scripts.py --check` 校验。
 
 | 阶段 | 行为 |
 | --- | --- |
@@ -58,11 +58,11 @@ python3 tools/build_release.py      # 输出 linux/dist/RemoteHelper-linux-x64.t
 | 连接前 | 先 TCP 探测目标 3389；已接受连接则跳过 SSH 与所有设备修改。 |
 | SSH 入口 | 端口 22，密码认证；主机密钥采用首次信任并固定，变化即拒绝。 |
 | 常规桌面 | 目标需为 Ubuntu 22.04 / 24.04 且该账号有活跃 GNOME 会话；缺组件时 apt 安装 `gnome-remote-desktop`，启用 RDP、设置 TLS 与登录凭据并重启用户服务。 |
-| Jetson 无屏基线 | 检测到 Jetson、GNOME Remote Desktop 主版本 42、Xorg 正在运行时，在修改或安装前明确拒绝（`HEADLESS_LINUX_CLIENT_UNSUPPORTED`）。Linux 客户端不写虚拟显示、GDM、密钥环恢复组件或 root 凭据副本。 |
+| Jetson 无屏基线 | 仅对固定支持的原厂/受管基线生效：检测到 Jetson、GNOME Remote Desktop 主版本 42、Xorg 正在运行且没有可用显示输出时，在明确勾选自动准备并完成身份/版本/文件校验后，准备用户密钥环、虚拟显示、GDM 重启、RDP 默认登录凭据及 3389。其余 Jetson 无屏或自定义 Xorg 基线仍明确拒绝。 |
 
-**Orin NX / GNOME 42 / Xorg 无屏设备如需自动准备，仍应使用 Windows 版 RemoteHelper 的专用适配，或在设备上按该设备文档手动启用远程桌面；Linux 客户端可普通连接已经就绪的 RDP。** 自动准备会改变目标设备的软件包和桌面凭据设置；常规路径不提供事务回滚，需要用户明确授权并在可恢复的设备上使用。
+**自动准备会改变目标设备的软件包、显示配置、登录密钥环恢复组件和桌面凭据设置；仅在已授权且可恢复的设备上使用。** Jetson 无屏适配会在设备 `/etc/gnome-rdp/` 保留仅 root 可读的凭据副本，并启用开机解锁组件；其影响范围高于普通用户级 RDP 配置。部分写入脚本会保护已有未知配置，并在自身校验失败时清理自己创建的文件或恢复原文件；编排层尚未提供跨阶段的整体事务回滚，若先完成的阶段成功、后续阶段失败，需按错误提示与 `/var/backups/remote-helper/headless-gnome42` 中的受限备份处理，不能替代设备本身的可恢复性。若 3389 已监听，程序按既有规则直接连接或报告就绪，不检查密码或显示环境是否发生了变化。
 
-常规 Ubuntu 自动准备目前由单元测试和替身覆盖编排、错误分类与脚本提取，**没有对真实常规 Ubuntu 设备执行端到端安装回归**。Jetson 无屏自动配置仅由 Windows 版做过实机回归，不应把本 Linux 包的测试当成该设备配置验证。
+常规 Ubuntu 自动准备由单元测试和替身覆盖编排、错误分类与脚本提取，**没有对真实常规 Ubuntu 设备执行端到端 apt 安装回归**。Jetson 无屏增强的 Windows 路径已完成包含重启持久性和 `mstsc.exe` 桌面显示的实机回归；Linux 路径另在 Orin NX Super / Ubuntu 22.04.5 / GNOME Remote Desktop 42.9 / Xorg 上，从受控恢复的原厂无屏基线由真实 `SshProvisioner` 完成全链路，确认虚拟显示 `DP-0 1920x1080`、密钥环恢复、用户 RDP 服务与 3389 就绪，并由 WSL 中 FreeRDP 实际认证成功；再次准备正确跳过。该 Linux 真机回归由后端编排脚本执行，不等同于从 GTK 按钮点击的界面回归，也不代表其他镜像或板卡通过验证。
 
 ## 测试与验证层次
 
@@ -76,9 +76,9 @@ npm run test:ui
 node --test tests/remote-core.test.js
 ```
 
-Linux 单元测试覆盖本机 API 鉴权、记录 CRUD 与撤销、可选密码普通连接、自动准备输入约束（含编辑时打开开关沿用旧密码的校验）、端口就绪跳过 SSH、主机指纹固定、准备任务去重与回调、脚本提取一致性、FreeRDP 有无密码两种参数与立即退出错误、文件保险库防篡改。Windows 前端回归另覆盖共享界面。
+Linux 单元测试覆盖本机 API 鉴权、记录 CRUD 与撤销、可选密码普通连接、自动准备输入约束（含编辑时打开开关沿用旧密码的校验）、端口就绪跳过 SSH、主机指纹固定、准备任务去重与回调、脚本提取一致性、Jetson 无屏基线检测/受管状态/复用与拒绝分支、FreeRDP 有无密码两种参数与立即退出错误、文件保险库防篡改。Windows 前端回归另覆盖共享界面。
 
-WSLg 手工回归覆盖真实 GTK 窗口、添加并保存带密码与不带密码记录、默认与调整后的窗口布局、启动命令提示和主机日志；已保存密码模式由运行中进程确认使用标准输入参数且命令行无密码，无密码分支的进程参数由单元测试确认。另在隔离数据目录装入两台实验设备的测试记录，通过 Linux 原生界面的连接按钮实际登录：一台通过 FreeRDP 窗口打开 GNOME 概览、启动文件管理器并进入主目录，另一台登录后显示远端桌面。凭据来自本机测试数据，未写入仓库、归档或测试截图；这些是单次手工回归，不替代其他发行版、证书提示或桌面环境的验收。系统 Secret Service 分支与真实 Ubuntu GNOME 自动准备不在已执行清单内。
+WSLg 手工回归覆盖真实 GTK 窗口、添加并保存带密码与不带密码记录、默认与调整后的窗口布局、启动命令提示和主机日志；已保存密码模式由运行中进程确认使用标准输入参数且命令行无密码，无密码分支的进程参数由单元测试确认。另在隔离数据目录装入两台实验设备的测试记录，通过 Linux 原生界面的连接按钮实际登录：一台通过 FreeRDP 窗口打开 GNOME 概览、启动文件管理器并进入主目录，另一台登录后显示远端桌面。凭据来自本机测试数据，未写入仓库、归档或测试截图；这些是单次手工回归，不替代其他发行版、证书提示或桌面环境的验收。系统 Secret Service 分支与真实常规 Ubuntu GNOME 自动准备不在已执行清单内；真实 Jetson 无屏自动准备的后端回归见上文。
 
 ## 源码结构
 
@@ -86,6 +86,7 @@ WSLg 手工回归覆盖真实 GTK 窗口、添加并保存带密码与不带密�
 - `remote_helper/backend.py`：记录与准备任务 API；
 - `remote_helper/rdp.py`：FreeRDP 启动器与无密码交互分支；
 - `remote_helper/vault.py`：系统密钥库/私有密钥文件与 AES-GCM；
-- `remote_helper/provisioner.py`：常规 Ubuntu SSH 自动准备，主动拒绝 Jetson GNOME 42 无屏分支；
+- `remote_helper/provisioner.py`：SSH 自动准备编排、进度与失败分类、快照校验及端口就绪跳过；
+- `remote_helper/headless.py`：固定 Jetson GNOME 42 / Xorg 无屏基线的检测解析、受管文件及脚本流程；
 - `remote_helper/scripts/`：由 `tools/extract_scripts.py --check` 校验与 Windows 来源一致的远端脚本；
 - `tools/build_release.py`、`install.sh`、`remote-helper`、`packaging/`：构建、当前用户安装、入口与菜单资源。

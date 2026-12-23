@@ -101,7 +101,7 @@ jobs:
           name: Remote Helper ${{ steps.version.outputs.tag }}
           body: |
             Windows 10 / 11 x64 单文件自包含版本，无需安装 .NET 或 Node。
-            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；默认不自动配置 Orin NX 无屏桌面。
+            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持固定基线内的 Jetson Orin NX 无屏桌面。
 
             - Windows：下载本页 Assets 中的 `RemoteHelper.exe` 后双击运行。
             - Linux：解压 `RemoteHelper-linux-x64.tar.gz` 后可直接运行 `./remote-helper`，或用 `./install.sh` 安装到当前用户目录；依赖与限制见仓库中的 Linux 说明。

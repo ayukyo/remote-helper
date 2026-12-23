@@ -1,8 +1,9 @@
-"""Extract the generic Ubuntu provisioning shell bodies from the Windows source.
+"""Extract the provisioning shell and headless helpers from the Windows source.
 
-The shell is deliberately byte-for-byte the same logic as RemoteProvisioning.cs.
-Headless GNOME 42 automation remains in the Windows client for now; the Linux
-client checks for that condition and fails closed before changing the device.
+Both clients intentionally execute the same remote logic. Generic scripts are
+written as LF-only shell files; the headless scripts are pinned Python string
+constants so UID substitution, hashes and error codes cannot drift between
+clients.
 """
 from pathlib import Path
 import re
@@ -44,3 +45,74 @@ for name, filename in (
     else:
         target.write_text(generated, encoding="utf-8", newline="\n")
         print(filename, len(text))
+
+headless_names = (
+    "XorgConfig", "MonitorsConfig", "KeyringHelper", "KeyringUnitTemplate",
+    "InstallKeyringTemplate", "RestoreKeyringScript", "ConfigureDisplayTemplate",
+    "ConfigureMonitorsTemplate", "WaitForDisplayScript",
+)
+headless_values = {}
+for name in headless_names:
+    match = re.search(rf'internal const string {name} = """\r?\n(.*?)\r?\n""";', headless, re.S)
+    if not match:
+        raise SystemExit("Missing headless constant " + name)
+    headless_values[name] = match.group(1).replace("\r\n", "\n")
+
+generated_lines = [
+    '"""Generated from HeadlessGnome42Scripts.cs. Do not edit manually."""',
+    "",
+    "STOCK_XORG_SHA256 = " + repr(constants["StockXorgSha256"]),
+    "MANAGED_XORG_SHA256 = " + repr(constants["ManagedXorgSha256"]),
+    "MANAGED_MONITORS_SHA256 = " + repr(constants["ManagedMonitorsSha256"]),
+]
+for name in headless_names:
+    generated_lines.append(name + " = " + repr(headless_values[name]))
+generated_lines.extend([
+    "",
+    "",
+    "def _normalize_lf(value):",
+    '    return value.replace("\\r\\n", "\\n")',
+    "",
+    "",
+    "def _uid_text(uid):",
+    "    if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0 or uid > 2147483647:",
+    '        raise ValueError("uid must be between 1 and 2147483647")',
+    "    return str(uid)",
+    "",
+    "",
+    "def build_unit(uid):",
+    "    return _normalize_lf(KeyringUnitTemplate).replace(\"@UID@\", _uid_text(uid))",
+    "",
+    "",
+    "def build_configure_display(uid):",
+    "    return (_normalize_lf(ConfigureDisplayTemplate)",
+    "            .replace(\"@UID@\", _uid_text(uid))",
+    "            .replace(\"@STOCK_XORG_SHA@\", STOCK_XORG_SHA256)",
+    "            .replace(\"@XORG_SHA@\", MANAGED_XORG_SHA256)",
+    "            .replace(\"@MONITORS_SHA@\", MANAGED_MONITORS_SHA256)",
+    "            .replace(\"@XORG_CONFIG@\", _normalize_lf(XorgConfig)))",
+    "",
+    "",
+    "def build_configure_monitors(uid):",
+    "    return (_normalize_lf(ConfigureMonitorsTemplate)",
+    "            .replace(\"@UID@\", _uid_text(uid))",
+    "            .replace(\"@MONITORS_SHA@\", MANAGED_MONITORS_SHA256)",
+    "            .replace(\"@MONITORS_CONFIG@\", _normalize_lf(MonitorsConfig)))",
+    "",
+    "",
+    "def build_install_keyring(uid):",
+    "    text_uid = _uid_text(uid)",
+    "    return (_normalize_lf(InstallKeyringTemplate)",
+    "            .replace(\"@UID@\", text_uid)",
+    "            .replace(\"@UNIT@\", _normalize_lf(KeyringUnitTemplate).replace(\"@UID@\", text_uid))",
+    "            .replace(\"@HELPER@\", _normalize_lf(KeyringHelper)))",
+    "",
+])
+generated_module = "\n".join(generated_lines)
+target = out.parent / "headless.py"
+if check:
+    if not target.is_file() or target.read_text(encoding="utf-8") != generated_module:
+        raise SystemExit("Out of date: headless.py")
+else:
+    target.write_text(generated_module, encoding="utf-8", newline="\n")
+    print("headless.py", len(generated_module))

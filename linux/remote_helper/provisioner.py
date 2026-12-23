@@ -1,9 +1,8 @@
-"""SSH preparation for the regular Ubuntu GNOME desktop path.
+"""SSH preparation for regular Ubuntu desktops and Jetson Orin NX headless baselines.
 
-The shell scripts are extracted verbatim from the Windows implementation.
-Only this generic path is enabled on Linux. In particular, a bare Jetson Orin
-NX / GNOME 42 / Xorg machine is detected and rejected *before* any change;
-the pinned Xorg/keyring/GDM workaround remains a Windows-client feature.
+The shell scripts and headless helpers are extracted from the Windows
+implementation so both clients execute the same pinned remote logic. Unknown
+bare-metal display configurations are rejected before any change.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .backend import BackendError
+from . import headless
 
 
 class ProvisionFailure(Exception):
@@ -229,18 +229,43 @@ class SshProvisioner:
                 job.progress("verify", "远程桌面端口已就绪，无需修改设备")
                 return "远程桌面已就绪，无需修改设备"
             gnome42_on_jetson = found.get("jetson") == "1" and found.get("grd_major") == "42" and found.get("xorg_running") == "1"
-            if gnome42_on_jetson:
-                # This is intentionally refused before installing/configuring
-                # anything. Linux v1 does not ship the pinned headless scripts.
-                raise ProvisionFailure("HEADLESS_LINUX_CLIENT_UNSUPPORTED", "这台 Jetson Orin NX 使用 GNOME 42 / Xorg，无屏自动准备需要在设备上配置虚拟显示、GDM 和开机密钥环恢复。当前 Linux 客户端不会修改这类设备；请先使用 Windows 版 RemoteHelper 完成一次性准备，或在设备上手动开启远程桌面后再普通连接。")
             if installed and found.get("grdctl") != "1":
                 raise ProvisionFailure("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。")
+            uid = 0
+            monitor_count = -1
+            keyring_locked = False
+            unlock_present = False
+            needs_headless_display = False
+            needs_keyring = False
+            if gnome42_on_jetson:
+                uid_text = found.get("uid", "")
+                if not re.fullmatch(r"[0-9]+", uid_text) or not 0 < int(uid_text) <= 2147483647:
+                    raise ProvisionFailure("PREPARE_FAILED", "无法确认 Jetson 上的桌面用户，未做任何修改。")
+                uid = int(uid_text)
+                if found.get("gdm_ready") != "1":
+                    raise ProvisionFailure("HEADLESS_GDM_UNSUPPORTED", "这台 Jetson 未处于自动登录的 Xorg 基线，未做任何修改。请先按设备基线配置该用户的 GDM 自动登录和 Xorg 会话，再重试。")
+                locked = found.get("keyring_locked")
+                if locked not in ("0", "1"):
+                    raise ProvisionFailure("KEYRING_UNAVAILABLE", "无法读取 Jetson 的登录密钥环状态，未做任何修改。请确认桌面已登录且用户会话总线可用后重试。")
+                count_text = found.get("monitor_count", "")
+                if not re.fullmatch(r"[0-9]+", count_text) or int(count_text) > 2147483647:
+                    raise ProvisionFailure("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。")
+                monitor_count = int(count_text)
+                keyring_locked = locked == "1"
+                unlock_present = found.get("unlock_present") == "1"
+                if monitor_count == 0:
+                    xorg_state = found.get("xorg_state", "")
+                    monitors_state = found.get("monitors_xml", "")
+                    if xorg_state not in ("stock", "managed") or monitors_state not in ("absent", "managed"):
+                        raise ProvisionFailure("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。")
+                    needs_headless_display = True
+                needs_keyring = keyring_locked or not unlock_present
 
             channel = client.invoke_shell(width=200, height=50)
             channel.settimeout(0.25)
             if self._shell(channel, "stty -echo", 10) != 0:
                 raise ProvisionFailure("PREPARE_FAILED", "无法为远端凭据输入关闭终端回显，已停止自动准备。")
-            needs_sudo = not installed
+            needs_sudo = not installed or needs_keyring or needs_headless_display
             if needs_sudo and self._shell(channel, "sudo -S -p '' -v", 10, password) != 0:
                 raise ProvisionFailure("SUDO_DENIED", "无法取得设备的 sudo 权限。请检查该用户的 sudo 权限和已保存密码。")
             if not installed:
@@ -249,6 +274,40 @@ class SshProvisioner:
                 rc = self._shell(channel, "sudo -n env DEBIAN_FRONTEND=noninteractive bash " + self._quote(install_path), 600)
                 if rc != 0:
                     raise ProvisionFailure("PACKAGE_INSTALL_FAILED", "GNOME 远程桌面组件安装失败。请确认设备有可用的 Ubuntu 软件源，或稍后重试。")
+            if gnome42_on_jetson:
+                if needs_keyring:
+                    job.progress("keyring", "正在准备并解锁设备登录密钥环…")
+                    keyring_path = self._upload_content(client, temporary, headless.build_install_keyring(uid))
+                    rc = self._shell(channel, "sudo -n bash " + self._quote(keyring_path), 130, password)
+                    if rc != 0:
+                        if rc == 61:
+                            raise ProvisionFailure("KEYRING_EXISTING_UNKNOWN", "设备已有不同的密钥环恢复文件或权限异常，未覆盖它们。请先按设备文档检查已有解锁组件，再重试。")
+                        if rc == 65:
+                            raise ProvisionFailure("KEYRING_UNLOCK_FAILED", "未能解锁设备的登录密钥环，未修改显示配置。请确认保存的设备密码与登录密钥环密码一致；本机已解锁过密钥环时，可先在设备上更改密钥环密码后重试。")
+                        raise ProvisionFailure("KEYRING_INSTALL_FAILED", "未能安装登录密钥环恢复组件，未修改显示配置。请检查设备上 systemd、python3 与 D-Bus 是否正常。")
+                if needs_headless_display:
+                    job.progress("display", "正在配置 Jetson 虚拟显示，准备重启图形会话…")
+                    display_path = self._upload_content(client, temporary, headless.build_configure_display(uid))
+                    rc = self._shell(channel, "sudo -n bash " + self._quote(display_path), 60)
+                    if rc != 0:
+                        raise ProvisionFailure("HEADLESS_DISPLAY_CONFIG_FAILED", "未能安全写入 Jetson 无屏显示基线，未重启图形会话（校验码 " + str(rc) + "）。请检查设备基线或已有自定义显示配置；本程序不会覆盖未知配置。")
+                    monitors_path = self._upload_content(client, temporary, headless.build_configure_monitors(uid))
+                    rc = self._shell(channel, "bash " + self._quote(monitors_path), 20)
+                    if rc != 0:
+                        raise ProvisionFailure("HEADLESS_MONITORS_CONFIG_FAILED", "未能写入 Jetson 虚拟显示的桌面布局，未重启图形会话（校验码 " + str(rc) + "）。请检查用户配置目录权限或已有的自定义显示布局；本程序不会覆盖未知配置。")
+                    job.progress("display", "无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…")
+                    rc = self._shell(channel, "sudo -n systemctl restart gdm3", 60)
+                    if rc != 0:
+                        raise ProvisionFailure("DISPLAY_RESTART_FAILED", "无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。")
+                    wait_path = self._upload_content(client, temporary, headless.WaitForDisplayScript)
+                    rc = self._shell(channel, "bash " + self._quote(wait_path), 65)
+                    if rc != 0:
+                        raise ProvisionFailure("DISPLAY_NOT_READY", "无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。")
+                    job.progress("keyring", "正在为新图形会话恢复登录密钥环…")
+                    restore_path = self._upload_content(client, temporary, headless.RestoreKeyringScript)
+                    rc = self._shell(channel, "sudo -n bash " + self._quote(restore_path), 110)
+                    if rc != 0:
+                        raise ProvisionFailure("KEYRING_RESTORE_FAILED", "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。")
             job.progress("configure", "正在配置远程桌面登录与 TLS…" if installed else "正在启用远程桌面、保护连接并设置登录账户…")
             configure_path = self._upload(client, temporary, "configure.sh")
             if self._shell(channel, "bash " + self._quote(configure_path), 90) != 0:
@@ -263,6 +322,8 @@ class SshProvisioner:
             job.progress("verify", "正在确认远程桌面端口已就绪…")
             for _ in range(30):
                 if self._port_open(host, port, 1.2):
+                    if gnome42_on_jetson:
+                        return "远程桌面及所需的显示与登录环境已准备就绪"
                     return "远程桌面已安装、启用并准备就绪" if not installed else "远程桌面已配置并准备就绪"
                 time.sleep(0.3)
             raise ProvisionFailure("RDP_NOT_READY", "远程桌面服务已启动，但 3389 端口尚未接受连接。请确认设备的 GNOME 桌面仍处于登录状态后重试。")
@@ -305,8 +366,12 @@ class SshProvisioner:
         return code, output
 
     def _upload(self, client: Any, temporary: list[str], filename: str) -> str:
-        path = "/tmp/rh-prepare-" + secrets.token_hex(12) + ".sh"
         data = (self.script_dir / filename).read_bytes().replace(b"\r\n", b"\n")
+        return self._upload_content(client, temporary, data)
+
+    def _upload_content(self, client: Any, temporary: list[str], content: str | bytes) -> str:
+        path = "/tmp/rh-prepare-" + secrets.token_hex(12) + ".sh"
+        data = content.encode("utf-8") if isinstance(content, str) else content
         # Write through the exec channel (base64 decoded remotely): no SFTP
         # subsystem is required and the same temporary-script strategy is used
         # as the .NET client.  The scripts contain no account credentials.

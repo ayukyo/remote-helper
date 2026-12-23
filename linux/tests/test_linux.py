@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from remote_helper.backend import Backend, BackendError
+from remote_helper import headless
+from remote_helper.provisioner import PrepareJob, ProvisionFailure
 from remote_helper.provisioner import SshProvisioner, _HostKeyPolicy
 from remote_helper.rdp import FreeRdpLauncher, LaunchError, display_host
 from remote_helper.vault import SecretVault, VaultUnavailable
@@ -302,6 +305,235 @@ class ProvisionerTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(ROOT / "tools" / "extract_scripts.py"), "--check"],
                                     cwd=str(ROOT), capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+
+class HeadlessProvisionerTests(unittest.TestCase):
+    def test_generated_helpers_match_pinned_baselines(self):
+        def sha(text):
+            return hashlib.sha256((text + "\n").encode("utf-8")).hexdigest()
+
+        self.assertEqual(sha(headless.XorgConfig), headless.MANAGED_XORG_SHA256)
+        self.assertEqual(sha(headless.XorgConfig), "b1720016c39d297e091c531b817bbfbc737a73b94ef5ac234d724707a17bbd32")
+        self.assertNotEqual(sha(headless.XorgConfig), "3280d90b4cdcc39f14566e8810e194a3ffabf4be6a867332655dab29442d0ae3")
+        self.assertEqual(sha(headless.MonitorsConfig), headless.MANAGED_MONITORS_SHA256)
+        display = headless.build_configure_display(1000)
+        self.assertIn(headless.STOCK_XORG_SHA256, display)
+        self.assertIn("*) exit 72 ;;", display)
+        self.assertIn("RH_HEADLESS_XORG", display)
+        self.assertNotIn("@UID@", display)
+        self.assertNotIn("@XORG_CONFIG@", display)
+        layout = headless.build_configure_monitors(1000)
+        self.assertIn('uid="$(id -u)"', layout)
+        self.assertIn('[ "$uid" = 1000 ]', layout)
+        self.assertIn('mv -f -- "$tmp" "$monitors"', layout)
+        self.assertNotIn("sudo", layout)
+        self.assertNotIn("systemctl", layout)
+        install = headless.build_install_keyring(1000)
+        self.assertIn("User=1000", install)
+        self.assertIn('os.environ["CREDENTIALS_DIRECTORY"]', install)
+        self.assertIn("SO_PEERCRED", install)
+        self.assertNotIn("sys.argv", install)
+        self.assertNotIn("@UID@", install)
+        self.assertNotIn("@UNIT@", install)
+        self.assertNotIn("\r", install)
+        for invalid in (0, -1, True, 2147483648):
+            with self.assertRaises(ValueError):
+                headless.build_install_keyring(invalid)
+
+    @staticmethod
+    def _detect(**overrides):
+        fields = {
+            "installed": "0", "rdp_port": "0", "grdctl": "0",
+            "jetson": "1", "grd_major": "42", "xorg_running": "1",
+            "uid": "1000", "gdm_ready": "1", "keyring_locked": "1",
+            "unlock_present": "0", "monitor_count": "0",
+            "xorg_state": "stock", "monitors_xml": "absent",
+        }
+        fields.update(overrides)
+        return "noise\nDETECT " + " ".join(
+            f"{key}={value}" for key, value in fields.items() if value is not None
+        ) + "\n"
+
+    def _run(self, detection, rcs, ready_on_second=True, password="test-only-s3cret"):
+        class FakeChannel:
+            def __init__(self):
+                self.closed = False
+                self.timeout = None
+            def settimeout(self, value):
+                self.timeout = value
+            def close(self):
+                self.closed = True
+
+        class FakeClient:
+            def __init__(self):
+                self.closed = False
+                self.channel = FakeChannel()
+            def set_missing_host_key_policy(self, policy):
+                self.policy = policy
+            def connect(self, **kwargs):
+                self.connect_args = kwargs
+            def invoke_shell(self, **kwargs):
+                return self.channel
+            def close(self):
+                self.closed = True
+
+        client = FakeClient()
+        class AuthenticationException(Exception):
+            pass
+        class SSHException(Exception):
+            pass
+        fake = types.SimpleNamespace(
+            SSHClient=lambda: client, AuthenticationException=AuthenticationException, SSHException=SSHException,
+        )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prov = SshProvisioner(tmp.name)
+        calls = {"uploads": [], "shell": [], "exec": []}
+        rc_values = iter(rcs)
+
+        def upload(target_client, temporary, content):
+            self.assertIs(target_client, client)
+            path = f"/tmp/rh-headless-test-{len(calls['uploads'])}.sh"
+            calls["uploads"].append((path, content))
+            temporary.append(path)
+            return path
+
+        def exec_command(target_client, command, timeout):
+            self.assertIs(target_client, client)
+            calls["exec"].append(command)
+            if command.startswith("bash "):
+                return 0, detection
+            return 0, ""
+
+        def shell(channel, command, timeout, secret_line=None):
+            self.assertIs(channel, client.channel)
+            calls["shell"].append((command, timeout, secret_line))
+            return next(rc_values)
+
+        prov._upload_content = mock.Mock(side_effect=upload)
+        prov._exec = mock.Mock(side_effect=exec_command)
+        prov._shell = mock.Mock(side_effect=shell)
+        probe = iter(([False, True] if ready_on_second else [False] * 31))
+        prov._port_open = mock.Mock(side_effect=lambda *args: next(probe))
+        job = PrepareJob("p-headless", "r-headless")
+        with mock.patch.dict(sys.modules, {"paramiko": fake}):
+            try:
+                result = prov._prepare(job, "192.0.2.50", 3389, "nvidia", password)
+                error = None
+            except ProvisionFailure as exc:
+                result = None
+                error = exc
+        return prov, job, result, error, calls, client
+
+    def test_headless_first_prepare_orders_scripts_and_protects_password(self):
+        password = "only-in-secret-input-9f41"
+        prov, job, result, error, calls, client = self._run(self._detect(), [0] * 12, password=password)
+        self.assertIsNone(error)
+        self.assertEqual(result, "远程桌面及所需的显示与登录环境已准备就绪")
+        self.assertEqual((job.stage, job.message), ("verify", "正在确认远程桌面端口已就绪…"))
+        uploads = calls["uploads"]
+        self.assertEqual(len(uploads), 10)
+        contents = [item[1] for item in uploads]
+        self.assertTrue(contents[2].endswith(headless.build_install_keyring(1000)))
+        self.assertTrue(contents[3].endswith(headless.build_configure_display(1000)))
+        self.assertTrue(contents[4].endswith(headless.build_configure_monitors(1000)))
+        self.assertTrue(contents[5].endswith(headless.WaitForDisplayScript))
+        self.assertTrue(contents[6].endswith(headless.RestoreKeyringScript))
+        shells = calls["shell"]
+        self.assertEqual(shells[0], ("stty -echo", 10, None))
+        self.assertEqual(shells[1], ("sudo -S -p '' -v", 10, password))
+        self.assertTrue(shells[2][0].startswith("sudo -n env DEBIAN_FRONTEND=noninteractive bash "))
+        self.assertEqual(shells[3][0], "sudo -n bash " + prov._quote(uploads[2][0]))
+        self.assertEqual((shells[3][1], shells[3][2]), (130, password))
+        self.assertEqual(shells[4][0], "sudo -n bash " + prov._quote(uploads[3][0]))
+        self.assertEqual(shells[4][1:], (60, None))
+        self.assertEqual(shells[5][0], "bash " + prov._quote(uploads[4][0]))
+        self.assertEqual(shells[5][1:], (20, None))
+        self.assertEqual(shells[6], ("sudo -n systemctl restart gdm3", 60, None))
+        self.assertEqual(shells[7][0], "bash " + prov._quote(uploads[5][0]))
+        self.assertEqual((shells[7][1], shells[7][2]), (65, None))
+        self.assertEqual(shells[8][0], "sudo -n bash " + prov._quote(uploads[6][0]))
+        self.assertEqual((shells[8][1], shells[8][2]), (110, None))
+        self.assertEqual(shells[10][0], "bash " + prov._quote(uploads[8][0]) + " 'nvidia'")
+        self.assertEqual((shells[10][1], shells[10][2]), (30, password))
+        self.assertEqual([call[1:] for call in shells if call[2] is not None],
+                         [(10, password), (130, password), (30, password)])
+        for command, _timeout, _secret in shells:
+            self.assertNotIn(password, command)
+        for _path, content in uploads:
+            data = content.encode("utf-8") if isinstance(content, str) else content
+            self.assertNotIn(password.encode("utf-8"), data)
+        self.assertEqual(calls["exec"][-1], "rm -f " + " ".join(prov._quote(path) for path, _ in uploads))
+        self.assertTrue(client.closed and client.channel.closed)
+
+    def test_headless_reuses_known_display_and_skips_display_scripts(self):
+        detection = self._detect(
+            installed="1", grdctl="1", keyring_locked="0", unlock_present="1", monitor_count="1",
+        )
+        _prov, _job, result, error, calls, _client = self._run(detection, [0, 0, 0, 0])
+        self.assertIsNone(error)
+        self.assertIn("显示与登录环境", result)
+        # Port is closed, but the known display and keyring need no privileged work.
+        shells = calls["shell"]
+        self.assertEqual(shells[0][0], "stty -echo")
+        self.assertEqual(shells[1][0], "bash '/tmp/rh-headless-test-1.sh'")
+        self.assertEqual(len(calls["uploads"]), 4)
+        contents = [content for _path, content in calls["uploads"]]
+        self.assertTrue(all(b"RH_HEADLESS" not in content and b"LoadCredential=" not in content for content in contents))
+
+    def test_headless_revalidation_errors_happen_before_shell_or_changes(self):
+        cases = [
+            ({"installed": "1", "grdctl": "0"}, "RDP_CONFIGURE_FAILED"),
+            ({"uid": "0"}, "PREPARE_FAILED"),
+            ({"uid": None}, "PREPARE_FAILED"),
+            ({"uid": "1000x"}, "PREPARE_FAILED"),
+            ({"gdm_ready": "0"}, "HEADLESS_GDM_UNSUPPORTED"),
+            ({"keyring_locked": None}, "KEYRING_UNAVAILABLE"),
+            ({"keyring_locked": "2"}, "KEYRING_UNAVAILABLE"),
+            ({"monitor_count": None}, "HEADLESS_DISPLAY_PROBE_FAILED"),
+            ({"monitor_count": "none"}, "HEADLESS_DISPLAY_PROBE_FAILED"),
+            ({"monitor_count": "0", "xorg_state": "custom"}, "HEADLESS_DISPLAY_UNSUPPORTED"),
+            ({"monitor_count": "0", "monitors_xml": "custom"}, "HEADLESS_DISPLAY_UNSUPPORTED"),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(expected=expected, overrides=overrides):
+                _prov, _job, result, error, calls, client = self._run(self._detect(**overrides), [])
+                self.assertIsNone(result)
+                self.assertEqual(error.code, expected)
+                self.assertEqual([path for path, _content in calls["uploads"]], ["/tmp/rh-headless-test-0.sh"])
+                self.assertIsInstance(calls["uploads"][0][1], bytes)
+                self.assertEqual(calls["shell"], [])
+                self.assertTrue(calls["exec"][-1].startswith("rm -f "))
+                self.assertTrue(client.closed)
+
+    def test_keyring_failure_codes_do_not_continue_to_display(self):
+        for rc, expected in ((61, "KEYRING_EXISTING_UNKNOWN"), (65, "KEYRING_UNLOCK_FAILED"), (60, "KEYRING_INSTALL_FAILED")):
+            with self.subTest(rc=rc):
+                _prov, _job, result, error, calls, client = self._run(self._detect(), [0, 0, 0, rc])
+                self.assertIsNone(result)
+                self.assertEqual(error.code, expected)
+                self.assertEqual(len(calls["uploads"]), 3)
+                self.assertEqual(len(calls["shell"]), 4)
+                self.assertTrue(client.closed)
+
+    def test_display_validation_failure_code_is_preserved_and_stops(self):
+        _prov, _job, result, error, calls, client = self._run(self._detect(), [0, 0, 0, 0, 72])
+        self.assertIsNone(result)
+        self.assertEqual(error.code, "HEADLESS_DISPLAY_CONFIG_FAILED")
+        self.assertIn("校验码 72", str(error))
+        self.assertEqual(len(calls["uploads"]), 4)
+        self.assertEqual(len(calls["shell"]), 5)
+        self.assertTrue(client.closed)
+
+    def test_regular_gnome_path_does_not_require_sudo(self):
+        detection = self._detect(
+            installed="1", grdctl="1", jetson="0", xorg_running="0", rdp_port="0",
+        )
+        _prov, _job, result, error, calls, _client = self._run(detection, [0, 0, 0, 0])
+        self.assertIsNone(error)
+        self.assertEqual(result, "远程桌面已配置并准备就绪")
+        self.assertEqual(len(calls["uploads"]), 4)
+        self.assertEqual([call[0].split()[0] for call in calls["shell"]], ["stty", "bash", "bash", "bash"])
 
 
 if __name__ == "__main__":

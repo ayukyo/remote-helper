@@ -44,9 +44,9 @@
     const placeholder = els.fUser.getAttribute('placeholder');
     if (placeholder === '默认 Administrator') els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
     const auto = $('auto-prepare-copy');
-    if (auto) auto.textContent = '通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389），需要设备已有可用的登录桌面。Linux 客户端仅自动配置常规桌面；Jetson Orin NX 无屏 / GNOME 42 基线请在 Windows 版完成一次性准备，或在设备上手动开启后普通连接。';
+    if (auto) auto.textContent = '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。';
     const privacy = $('privacy-copy');
-    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b>保存后由' + esc(nativePlatform.vault) + '以 AES-256-GCM 加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP，仅在常规 Ubuntu 桌面路径启用。不保存密码仍可普通连接。';
+    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b>保存后由' + esc(nativePlatform.vault) + '以 AES-256-GCM 加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
   }
   const els = {
     nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
@@ -297,7 +297,6 @@
       if (code === 'RDP_NOT_READY') return '设备的远程桌面服务还没有在 3389 端口就绪。请确认桌面已登录、防火墙放行 3389 后重试。';
       if (code === 'PREPARE_TIMEOUT') return '准备操作等待超时，设备可能仍在完成安装。请稍后再试，不要同时反复操作设备。';
       if (code === 'PREPARE_IN_PROGRESS') return '这台设备已经有一个准备任务在进行，请等待它结束，不要重复启动。';
-      if (code === 'HEADLESS_LINUX_CLIENT_UNSUPPORTED') return 'Linux 客户端仅自动准备常规 Ubuntu GNOME 桌面，不会改动 Orin NX 的 Xorg、GDM 或密钥环。可先在 Windows 版完成一次性无屏准备，或手动开启后使用普通连接。';
       if (code === 'SSH_UNAVAILABLE') return '请安装发行版提供的 python3-paramiko 后重新启动客户端；也可以关闭自动准备，直接连接已开启远程桌面的设备。';
       if (code === 'UNSUPPORTED_DEVICE' || code === 'UNSUPPORTED_DESKTOP' || code === 'UNSUPPORTED_SYSTEM') return '自动准备仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面。也可以手动开启远程桌面后，用普通连接。';
       if (code === 'HEADLESS_GDM_UNSUPPORTED') return 'Jetson 无屏适配要求该 Ubuntu 账号已设置 GDM 自动登录并使用 Xorg。请先按设备基线核对登录设置，再重试。';
