@@ -1,21 +1,29 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 namespace RemoteHelper;
 
 /// <summary>
-/// 原生桌面窗口。页面来自 WebView2 的本地文件夹虚拟映射，独立 API 虚拟源的跨源请求由
-/// WebResourceRequested 在进程内应答；全程不打开 TCP 端口，也不依赖系统默认浏览器或本机回环网络。
+/// 原生桌面窗口。页面与种子已嵌入程序集，界面和独立 API 虚拟源的请求都由
+/// WebResourceRequested 在进程内应答；不依赖旁文件、TCP 端口、系统默认浏览器或本机回环网络。
 /// </summary>
 public sealed class HostForm : Form
 {
     private readonly Backend _backend;
     private readonly string _token;
     private readonly WebView2 _webView;
+    private readonly System.Windows.Forms.Timer _bootTimer;
+    private readonly Stopwatch _bootClock = Stopwatch.StartNew();
     private CoreWebView2Environment? _environment;
+    private bool _pageReady;
+    private bool _firstPaintLogged;
+    private float _spinnerAngle;
 
     public HostForm(Backend backend, string token)
     {
@@ -29,16 +37,126 @@ public sealed class HostForm : Form
         Size initialWindowSize = WindowSizing.ComputeInitialSize(Screen.PrimaryScreen?.Bounds.Size ?? new Size(1920, 1080));
         MinimumSize = WindowSizing.ComputeMinimumSize(initialWindowSize);
         Size = initialWindowSize;
-        BackColor = Color.FromArgb(16, 18, 22);
-        _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(16, 18, 22) };
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        UpdateStyles();
+        BackColor = Color.FromArgb(245, 241, 232);
+        _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(245, 241, 232), Visible = false };
         Controls.Add(_webView);
+        _bootTimer = new System.Windows.Forms.Timer { Interval = 45 };
+        _bootTimer.Tick += (_, _) =>
+        {
+            _spinnerAngle = (_spinnerAngle + 12f) % 360f;
+            if (!_pageReady) Invalidate();
+        };
         Shown += async (_, _) =>
         {
             Screen screen = Screen.FromControl(this);
-            _backend.Log($"WINDOW screen={screen.Bounds.Width}x{screen.Bounds.Height} window={Width}x{Height} client={ClientSize.Width}x{ClientSize.Height}");
+            _bootTimer.Start();
+            _backend.Log($"WINDOW screen={screen.Bounds.Width}x{screen.Bounds.Height} window={Width}x{Height} client={ClientSize.Width}x{ClientSize.Height} splash-ms={_bootClock.ElapsedMilliseconds}");
             await InitializeWebViewAsync();
         };
-        FormClosed += (_, _) => { try { _webView.Dispose(); } catch { } };
+        FormClosed += (_, _) =>
+        {
+            _bootTimer.Stop();
+            _bootTimer.Dispose();
+            try { _webView.Dispose(); } catch { }
+        };
+    }
+
+    private static GraphicsPath RoundedRect(RectangleF bounds, float radius)
+    {
+        float d = radius * 2f;
+        var path = new GraphicsPath();
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    /// <summary>
+    /// WebView2 冷启动期间由原生 GDI+ 先绘制品牌启动画面，避免暴露深色空窗口或首绘空档。
+    /// 该路径不访问网络，也不读取或显示任何连接凭据。
+    /// </summary>
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (_pageReady || _webView.Visible)
+        {
+            base.OnPaint(e);
+            return;
+        }
+        if (!_firstPaintLogged)
+        {
+            _firstPaintLogged = true;
+            _backend.Log("SPLASH painted ms=" + _bootClock.ElapsedMilliseconds);
+        }
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        Rectangle bounds = ClientRectangle;
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        float w = bounds.Width, h = bounds.Height;
+        float s = DeviceDpi / 96f;
+        float cx = w / 2f, cy = h / 2f;
+
+        using (var background = new LinearGradientBrush(bounds, Color.FromArgb(249, 246, 238), Color.FromArgb(235, 233, 225), 122f))
+            g.FillRectangle(background, bounds);
+        using (var blueGlow = new SolidBrush(Color.FromArgb(15, 36, 86, 240)))
+            g.FillEllipse(blueGlow, w - 470f * s, -270f * s, 720f * s, 720f * s);
+        using (var warmGlow = new SolidBrush(Color.FromArgb(25, 242, 190, 114)))
+            g.FillEllipse(warmGlow, -300f * s, h - 330f * s, 620f * s, 620f * s);
+
+        float logoSize = 62f * s;
+        var logoBox = new RectangleF(cx - logoSize / 2f, cy - 102f * s, logoSize, logoSize);
+        using (GraphicsPath softShadow = RoundedRect(new RectangleF(logoBox.X - 7f * s, logoBox.Y + 11f * s, logoBox.Width + 14f * s, logoBox.Height + 2f * s), 23f * s))
+        using (var shadowBrush = new SolidBrush(Color.FromArgb(23, 36, 86, 240)))
+            g.FillPath(shadowBrush, softShadow);
+        using (GraphicsPath logoPath = RoundedRect(logoBox, 19f * s))
+        using (var logoFill = new LinearGradientBrush(logoBox, Color.FromArgb(47, 101, 255), Color.FromArgb(29, 68, 220), 60f))
+            g.FillPath(logoFill, logoPath);
+
+        using (var arrow = new Pen(Color.White, 2.8f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+        {
+            float left = logoBox.X + 15f * s, midY = logoBox.Y + logoBox.Height / 2f;
+            float right = logoBox.Right - 15f * s;
+            float wing = logoBox.Width * 0.205f;
+            g.DrawLine(arrow, left, midY, right, midY);
+            g.DrawLines(arrow, new[]
+            {
+                new PointF(right - wing, midY - wing),
+                new PointF(right, midY),
+                new PointF(right - wing, midY + wing),
+            });
+        }
+
+        using var centered = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        using (var titleFont = new Font("Microsoft YaHei UI", 26f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var titleBrush = new SolidBrush(Color.FromArgb(24, 34, 48)))
+            g.DrawString("Remote Helper", titleFont, titleBrush, new PointF(cx, cy - 7f * s), centered);
+        using (var subFont = new Font("Microsoft YaHei UI", 13.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var subBrush = new SolidBrush(Color.FromArgb(111, 123, 137)))
+            g.DrawString("本地远程桌面工作台", subFont, subBrush, new PointF(cx, cy + 26f * s), centered);
+
+        const string loadingText = "正在准备本机工作台…";
+        using var loadingFont = new Font("Microsoft YaHei UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        SizeF textSize = g.MeasureString(loadingText, loadingFont, PointF.Empty, StringFormat.GenericTypographic);
+        float spinnerSize = 17f * s, gap = 9f * s, progressY = cy + 77f * s;
+        float totalWidth = spinnerSize + gap + textSize.Width;
+        float startX = cx - totalWidth / 2f;
+        var spinnerRect = new RectangleF(startX, progressY - spinnerSize / 2f, spinnerSize, spinnerSize);
+        using (var track = new Pen(Color.FromArgb(35, 36, 86, 240), 2.3f * s))
+        using (var moving = new Pen(Color.FromArgb(36, 86, 240), 2.3f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            g.DrawEllipse(track, spinnerRect);
+            g.DrawArc(moving, spinnerRect, _spinnerAngle, 95f);
+        }
+        using (var loadingBrush = new SolidBrush(Color.FromArgb(96, 109, 125)))
+            g.DrawString(loadingText, loadingFont, loadingBrush, new PointF(startX + spinnerSize + gap, progressY - textSize.Height / 2f), StringFormat.GenericTypographic);
+
+        using (var footFont = new Font("Microsoft YaHei UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var footBrush = new SolidBrush(Color.FromArgb(139, 146, 155)))
+            g.DrawString("本地运行  ·  凭据加密保存在这台 Windows", footFont, footBrush, new PointF(cx, h - 48f * s), centered);
     }
 
     public static string CreateToken()
@@ -60,9 +178,8 @@ public sealed class HostForm : Form
     {
         try
         {
-            string uiDir = Path.Combine(AppContext.BaseDirectory, "ui");
-            if (!File.Exists(Path.Combine(uiDir, "index.html")))
-                throw new FileNotFoundException("找不到界面资源，请重新解压完整的 RemoteHelper 压缩包。", Path.Combine(uiDir, "index.html"));
+            if (!EmbeddedAssets.HasUi)
+                throw new InvalidOperationException("程序内嵌的界面资源不完整，请重新下载完整的 RemoteHelper.exe。");
 
             string userData = Path.Combine(_backend.DataDir, "WebView2");
             Directory.CreateDirectory(userData);
@@ -90,15 +207,22 @@ public sealed class HostForm : Form
                 if (!e.IsSuccess) _backend.Log("NAVIGATION FAILED status=" + e.WebErrorStatus);
             };
 
-            core.SetVirtualHostNameToFolderMapping(Backend.VirtualHost, uiDir, CoreWebView2HostResourceAccessKind.Allow);
-            // 已被虚拟目录映射的源不会再进入资源拦截事件，因此 API 必须使用独立、未映射的源。
+            // 界面与 API 使用不同的虚拟源，全部在进程内应答，不把任何本地文件夹暴露给 WebView。
+            core.AddWebResourceRequestedFilter(
+                "https://" + Backend.VirtualHost + "/*",
+                CoreWebView2WebResourceContext.All,
+                CoreWebView2WebResourceRequestSourceKinds.All);
             core.AddWebResourceRequestedFilter(
                 "https://" + Backend.ApiHost + "/*",
                 CoreWebView2WebResourceContext.All,
                 CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += OnWebResourceRequested;
+            var domLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            core.DOMContentLoaded += (_, _) => domLoaded.TrySetResult(true);
             core.Navigate("https://" + Backend.VirtualHost + "/index.html#token=" + _token);
             _backend.Log("HOST READY pid=" + Environment.ProcessId + " mode=webview2-inproc");
+            await domLoaded.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            await RevealPageAsync(core);
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or COMException)
         {
@@ -114,10 +238,47 @@ public sealed class HostForm : Form
         }
     }
 
+    private async Task RevealPageAsync(CoreWebView2 core)
+    {
+        bool marked = false;
+        var wait = Stopwatch.StartNew();
+        while (wait.ElapsedMilliseconds < 15000)
+        {
+            try
+            {
+                string value = await core.ExecuteScriptAsync("document.documentElement.dataset.rhReady === '1'");
+                marked = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (COMException) { }
+            if (marked) break;
+            await Task.Delay(35);
+        }
+        _backend.Log($"UI READY marked={marked.ToString().ToLowerInvariant()} wait-ms={wait.ElapsedMilliseconds}");
+        // 隐藏的 WebView 可能被合成器节流，生成首帧预览在实机上曾等待两分钟以上。
+        // 页面已经准备好数据和重绘，直接揭示窗口，让可见页面自己的渲染循环接管首帧。
+        _bootTimer.Stop();
+        _pageReady = true;
+        _webView.Visible = true;
+        _webView.BringToFront();
+        Invalidate();
+        _backend.Log($"UI SHOWN ms={_bootClock.ElapsedMilliseconds}");
+    }
+
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
         CoreWebView2Environment? environment = _environment;
         if (environment is null) return;
+        try
+        {
+            var resourceUri = new Uri(e.Request.Uri);
+            if (string.Equals(resourceUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(resourceUri.Host, Backend.VirtualHost, StringComparison.OrdinalIgnoreCase))
+            {
+                ServeEmbeddedUi(e, environment, resourceUri, e.Request.Method.ToUpperInvariant());
+                return;
+            }
+        }
+        catch (UriFormatException) { }
         ApiResponse result = MakeError(404, "NOT_FOUND", "资源不存在。");
         string? requestOrigin = Header(e.Request.Headers, "Origin");
         string method = e.Request.Method.ToUpperInvariant();
@@ -193,6 +354,31 @@ public sealed class HostForm : Form
         }
     }
 
+    private void ServeEmbeddedUi(CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Environment environment, Uri uri, string method)
+    {
+        if (method != "GET")
+        {
+            var empty = new MemoryStream(Array.Empty<byte>(), writable: false);
+            e.Response = environment.CreateWebResourceResponse(empty, 405, "Method Not Allowed",
+                "Allow: GET\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: text/plain; charset=utf-8\r\n");
+            return;
+        }
+        if (!EmbeddedAssets.TryGetUi(uri.AbsolutePath, out byte[] payload, out string contentType))
+        {
+            if (uri.AbsolutePath != "/favicon.ico")
+                _backend.Log("UI RESOURCE missing path=" + uri.AbsolutePath);
+            byte[] missing = Encoding.UTF8.GetBytes("Not Found");
+            var notFound = new MemoryStream(missing, writable: false);
+            e.Response = environment.CreateWebResourceResponse(notFound, 404, "Not Found",
+                "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: text/plain; charset=utf-8\r\n");
+            return;
+        }
+        var stream = new MemoryStream(payload, writable: false);
+        string headers = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n" +
+            "Content-Type: " + contentType + "\r\n";
+        e.Response = environment.CreateWebResourceResponse(stream, 200, "OK", headers);
+    }
+
     private static ApiResponse MakeError(int status, string code, string message)
     {
         string body = System.Text.Json.JsonSerializer.Serialize(new { ok = false, error = new { code, message } });
@@ -203,6 +389,7 @@ public sealed class HostForm : Form
     {
         200 => "OK",
         201 => "Created",
+        202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",

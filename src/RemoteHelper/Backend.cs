@@ -30,6 +30,8 @@ internal sealed class Record
     [JsonPropertyName("passwordProtected")] public string? PasswordProtected { get; set; }
     [JsonPropertyName("credentialDeployed")] public bool CredentialDeployed { get; set; }
     [JsonPropertyName("credentialTarget")] public string? CredentialTarget { get; set; }
+    [JsonPropertyName("autoPrepare")] public bool AutoPrepare { get; set; }
+    [JsonPropertyName("sshHostKey")] public string? SshHostKey { get; set; }
 
     public Record Clone() => (Record)MemberwiseClone();
 }
@@ -38,6 +40,24 @@ internal sealed class VaultState
 {
     [JsonPropertyName("version")] public int Version { get; set; } = 1;
     [JsonPropertyName("records")] public List<Record> Records { get; set; } = new();
+}
+
+internal sealed class PrepareJob
+{
+    public string Id { get; init; } = "";
+    public string RecordId { get; init; } = "";
+    public string Host { get; init; } = "";
+    public int Port { get; init; }
+    public string Status { get; set; } = "running";
+    public string Stage { get; set; } = "detect";
+    public string Message { get; set; } = "正在通过 SSH 检查系统与远程桌面状态…";
+    public string? ErrorCode { get; set; }
+    public string? ErrorMessage { get; set; }
+    public bool Changed { get; set; }
+    public bool Installed { get; set; }
+    public bool AlreadyReady { get; set; }
+    public Dictionary<string, object?>? Launch { get; set; }
+    public long UpdatedAt { get; set; }
 }
 
 public sealed class ApiResponse
@@ -52,8 +72,8 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.1.1";
-    /// <summary>只读界面所在的虚拟源；它由文件夹映射提供，不参与 API 请求拦截。</summary>
+    public const string AppVersion = "1.3.0";
+    /// <summary>只读界面所在的虚拟源；由进程内资源拦截提供内嵌页面，不访问本地文件夹。</summary>
     public const string VirtualHost = "remote-helper.local";
     /// <summary>API 使用独立的未映射虚拟源，跨源请求由 WebResourceRequested 在进程内应答。</summary>
     public const string ApiHost = "api.remote-helper.local";
@@ -62,6 +82,7 @@ public sealed class Backend
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("RemoteHelper.Credential.v1");
     private static readonly Regex HostPattern = new(@"^[A-Za-z0-9._:\-]+$", RegexOptions.CultureInvariant);
     private static readonly Regex RecordRoute = new(@"^/api/records/([^/]+)(?:/(restore|connect))?$", RegexOptions.CultureInvariant);
+    private static readonly Regex PrepareRoute = new(@"^/api/prepares/([^/]+)$", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions FileJson = new()
     {
         WriteIndented = true,
@@ -75,12 +96,16 @@ public sealed class Backend
     };
 
     private readonly object _gate = new();
+    private readonly object _prepareGate = new();
     private readonly object _logGate = new();
     private readonly string _token;
     private readonly Action<string, string, string> _credentialWriter;
     private readonly Func<string, int> _launcher;
     private readonly Action<string> _credentialCleaner;
+    private readonly Func<string, int, CancellationToken, Task<bool>> _tcpProbe;
+    private readonly IRemotePreparer _preparer;
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
     private readonly VaultState _state;
 
     public string DataDir { get; }
@@ -92,16 +117,20 @@ public sealed class Backend
         string? seedPath = null,
         Action<string, string, string>? credentialWriter = null,
         Func<string, int>? launcher = null,
-        Action<string>? credentialCleaner = null)
+        Action<string>? credentialCleaner = null,
+        Func<string, int, CancellationToken, Task<bool>>? tcpProbe = null,
+        IRemotePreparer? preparer = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
         _credentialWriter = credentialWriter ?? NativeCred.WriteGeneric;
         _launcher = launcher ?? StartMstsc;
         _credentialCleaner = credentialCleaner ?? NativeCred.DeleteGeneric;
+        _tcpProbe = tcpProbe ?? RemotePortProbe.IsOpenAsync;
+        _preparer = preparer ?? new RemoteProvisioner();
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
-        _state = LoadState(seedPath ?? Path.Combine(AppContext.BaseDirectory, "seed.json"));
+        _state = LoadState(seedPath);
     }
 
     public void Log(string message)
@@ -116,7 +145,7 @@ public sealed class Backend
         catch { /* 日志不可写不能阻断连接 */ }
     }
 
-    private VaultState LoadState(string seedPath)
+    private VaultState LoadState(string? seedPath)
     {
         string path = Path.Combine(DataDir, "records.json");
         var state = new VaultState();
@@ -132,18 +161,28 @@ public sealed class Backend
             return state;
         }
 
-        if (File.Exists(seedPath))
+        if (seedPath is null)
+        {
+            using var doc = JsonDocument.Parse(EmbeddedAssets.ReadText("seed.json"));
+            AppendSeedRecords(state, doc);
+        }
+        else if (File.Exists(seedPath))
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(seedPath, Encoding.UTF8));
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidDataException("seed.json 必须是数组。");
-            foreach (JsonElement item in doc.RootElement.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求内容不是有效的 JSON。");
-                state.Records.Add(NewRecordFromData(item, NowMs(), null));
-            }
+            AppendSeedRecords(state, doc);
         }
         SaveState(state);
         return state;
+    }
+
+    private void AppendSeedRecords(VaultState state, JsonDocument doc)
+    {
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidDataException("seed.json 必须是数组。");
+        foreach (JsonElement item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求内容不是有效的 JSON。");
+            state.Records.Add(NewRecordFromData(item, NowMs(), null));
+        }
     }
 
     private static void NormalizeLoaded(Record r)
@@ -248,6 +287,23 @@ public sealed class Backend
         }
     }
 
+    private static void AssertAutoPrepare(Record record, bool hasPassword)
+    {
+        if (!record.AutoPrepare) return;
+        if (string.IsNullOrWhiteSpace(record.Username))
+            throw new ArgumentException("开启自动准备前，请填写设备登录用户名。");
+        if (!hasPassword)
+            throw new ArgumentException("开启自动准备需要保存设备登录密码，用于 SSH 安装和配置远程桌面。");
+        if (record.Port != 3389)
+            throw new ArgumentException("自动准备目前仅支持默认的 RDP 端口 3389。");
+    }
+
+    private static void AssertAutoPreparePassword(Record record, string plain)
+    {
+        if (record.AutoPrepare && plain.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+            throw new ArgumentException("自动准备暂不支持包含换行符或空字符的密码。");
+    }
+
     private Record NewRecordFromData(JsonElement data, long now, string? id)
     {
         string password = GetString(data, "password", "");
@@ -279,9 +335,12 @@ public sealed class Backend
             PasswordProtected = null,
             CredentialDeployed = false,
             CredentialTarget = null,
+            AutoPrepare = GetBool(data, "autoPrepare", false),
         };
         AssertRecordFields(record);
+        AssertAutoPreparePassword(record, password);
         if (password.Length > 0) record.PasswordProtected = ProtectSecret(password);
+        AssertAutoPrepare(record, !string.IsNullOrEmpty(record.PasswordProtected));
         return record;
     }
 
@@ -304,6 +363,7 @@ public sealed class Backend
 
     private Record UpdateRecord(string id, JsonElement patch)
     {
+        if (HasActivePrepare(id)) throw new ArgumentException("该连接正在准备远程桌面，请等待完成后再修改。");
         Record original = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
         Record candidate = original.Clone();
         foreach (string field in new[] { "alias", "host", "port", "username", "group" })
@@ -319,6 +379,7 @@ public sealed class Backend
             }
         }
         if (patch.TryGetProperty("pinned", out _)) candidate.Pinned = GetBool(patch, "pinned", false);
+        if (patch.TryGetProperty("autoPrepare", out _)) candidate.AutoPrepare = GetBool(patch, "autoPrepare", false);
         candidate.Alias = candidate.Alias.Trim();
         candidate.Host = candidate.Host.Trim();
         candidate.Username = candidate.Username.Trim();
@@ -330,6 +391,7 @@ public sealed class Backend
         if (patch.TryGetProperty("password", out _))
         {
             string plain = GetString(patch, "password", "");
+            AssertAutoPreparePassword(candidate, plain);
             string? newProtected = plain.Length > 0 ? ProtectSecret(plain) : null;
             if (!string.Equals(newProtected, original.PasswordProtected, StringComparison.Ordinal))
             {
@@ -338,7 +400,9 @@ public sealed class Backend
             }
         }
         AssertRecordFields(candidate);
+        AssertAutoPrepare(candidate, !string.IsNullOrEmpty(candidate.PasswordProtected));
         bool endpointChanged = !string.Equals(candidate.Host, original.Host, StringComparison.Ordinal) || candidate.Port != original.Port;
+        if (!string.Equals(candidate.Host, original.Host, StringComparison.Ordinal)) candidate.SshHostKey = null;
         if (original.CredentialDeployed && (passwordChanged || endpointChanged))
         {
             TryCleanup(_credentialCleaner, original.CredentialTarget);
@@ -353,6 +417,7 @@ public sealed class Backend
 
     private Record RemoveRecord(string id)
     {
+        if (HasActivePrepare(id)) throw new ArgumentException("该连接正在准备远程桌面，请等待完成后再删除。");
         Record? record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
         if (record.CredentialDeployed)
         {
@@ -438,11 +503,215 @@ public sealed class Backend
         return record;
     }
 
+    private static bool IsTerminal(PrepareJob job) => job.Status is "succeeded" or "failed";
+
+    private bool HasActivePrepare(string recordId)
+    {
+        lock (_prepareGate)
+        {
+            return _prepares.Values.Any(j => string.Equals(j.RecordId, recordId, StringComparison.Ordinal) && !IsTerminal(j));
+        }
+    }
+
+    private bool AcceptHostKey(string recordId, string expectedHost, string fingerprint)
+    {
+        lock (_gate)
+        {
+            Record? record = Find(recordId);
+            if (record is null || !string.Equals(record.Host, expectedHost, StringComparison.Ordinal)) return false;
+            if (string.IsNullOrEmpty(record.SshHostKey))
+            {
+                record.SshHostKey = fingerprint;
+                SaveState(_state);
+                Log("SSH host key recorded for record=" + recordId + " fingerprint=SHA256:" + fingerprint);
+                return true;
+            }
+            bool same = FixedEquals(record.SshHostKey, fingerprint);
+            if (!same) Log("SSH host key mismatch for record=" + recordId + "; connection rejected");
+            return same;
+        }
+    }
+
+    private PrepareJob StartPrepareJob(Record record)
+    {
+        lock (_prepareGate)
+        {
+            PrepareJob? active = _prepares.Values
+                .Where(j => string.Equals(j.RecordId, record.Id, StringComparison.Ordinal) && !IsTerminal(j))
+                .OrderByDescending(j => j.UpdatedAt).FirstOrDefault();
+            if (active is not null) return active;
+
+            List<PrepareJob> finished = _prepares.Values.Where(IsTerminal).OrderBy(j => j.UpdatedAt).ToList();
+            while (_prepares.Count >= 32 && finished.Count > 0)
+            {
+                _prepares.Remove(finished[0].Id);
+                finished.RemoveAt(0);
+            }
+            var job = new PrepareJob
+            {
+                Id = "p-" + Guid.NewGuid().ToString("N"), RecordId = record.Id, Host = record.Host, Port = record.Port, UpdatedAt = NowMs(),
+            };
+            _prepares[job.Id] = job;
+            _ = Task.Run(() => RunPrepareJob(job));
+            return job;
+        }
+    }
+
+    private void UpdatePrepareProgress(PrepareJob job, string stage, string message)
+    {
+        lock (_prepareGate)
+        {
+            if (IsTerminal(job)) return;
+            job.Stage = stage;
+            job.Message = message;
+            job.UpdatedAt = NowMs();
+        }
+    }
+
+    private void CompletePrepare(PrepareJob job, PrepareOutcome outcome, Dictionary<string, object?>? launch)
+    {
+        lock (_prepareGate)
+        {
+            if (IsTerminal(job)) return;
+            job.Status = "succeeded";
+            job.Stage = outcome.Stage;
+            job.Message = outcome.Message;
+            job.Changed = outcome.Changed;
+            job.Installed = outcome.Installed;
+            job.AlreadyReady = outcome.AlreadyReady;
+            job.Launch = launch;
+            job.UpdatedAt = NowMs();
+        }
+    }
+
+    private void FailPrepare(PrepareJob job, string code, string message, string? stage = null)
+    {
+        lock (_prepareGate)
+        {
+            if (IsTerminal(job)) return;
+            job.Status = "failed";
+            if (!string.IsNullOrEmpty(stage)) job.Stage = stage;
+            job.ErrorCode = code;
+            job.ErrorMessage = message;
+            job.UpdatedAt = NowMs();
+        }
+    }
+
+    private async Task RunPrepareJob(PrepareJob job)
+    {
+        string? password = null;
+        try
+        {
+            PrepareOutcome outcome;
+            bool alreadyOpen = await _tcpProbe(job.Host, job.Port, CancellationToken.None).ConfigureAwait(false);
+            if (alreadyOpen)
+            {
+                outcome = new PrepareOutcome("verify", "远程桌面已就绪，无需修改设备", true, false, false, false, false);
+            }
+            else
+            {
+                PrepareRequest request;
+                lock (_gate)
+                {
+                    Record record = Find(job.RecordId) ?? throw new ProvisionException("RECORD_CHANGED", "这条连接已不存在，未准备远程桌面。");
+                    if (!record.AutoPrepare || !string.Equals(record.Host, job.Host, StringComparison.Ordinal) || record.Port != job.Port || string.IsNullOrEmpty(record.PasswordProtected) || string.IsNullOrWhiteSpace(record.Username))
+                        throw new ProvisionException("RECORD_CHANGED", "连接信息已发生变化，未准备远程桌面。请重新保存并连接。");
+                    password = UnprotectSecret(record.PasswordProtected);
+                    request = new PrepareRequest(record.Host, record.Port, record.Username, password, record.SshHostKey);
+                }
+                outcome = await _preparer.PrepareAsync(
+                    request,
+                    (stage, message) => UpdatePrepareProgress(job, stage, message),
+                    fingerprint => AcceptHostKey(job.RecordId, job.Host, fingerprint),
+                    CancellationToken.None).ConfigureAwait(false);
+                request = null!;
+            }
+
+            UpdatePrepareProgress(job, outcome.Stage, outcome.Message);
+            Dictionary<string, object?> launch;
+            lock (_gate)
+            {
+                Record record = Find(job.RecordId) ?? throw new ProvisionException("RECORD_CHANGED", "这条连接已不存在，未启动远程桌面。");
+                if (!record.AutoPrepare || !string.Equals(record.Host, job.Host, StringComparison.Ordinal) || record.Port != job.Port)
+                    throw new ProvisionException("RECORD_CHANGED", "连接信息已发生变化，未启动远程桌面。");
+                Record connected = ConnectRecord(record.Id);
+                string remote = FormatRemoteTarget(connected.Host, connected.Port);
+                launch = new Dictionary<string, object?>
+                {
+                    ["record"] = PublicRecord(connected),
+                    ["command"] = "mstsc /v:" + remote,
+                    ["target"] = remote,
+                };
+                Log("PREPARE succeeded job=" + job.Id + " record=" + job.RecordId + " target=" + remote +
+                    " alreadyReady=" + outcome.AlreadyReady.ToString() + " changed=" + outcome.Changed.ToString());
+            }
+            CompletePrepare(job, outcome, launch);
+        }
+        catch (ProvisionException ex)
+        {
+            FailPrepare(job, ex.Code, ex.Message);
+            Log("PREPARE failed job=" + job.Id + " code=" + ex.Code + " stage=" + job.Stage);
+        }
+        catch (CredentialUnavailableException ex)
+        {
+            FailPrepare(job, "CREDENTIAL_UNAVAILABLE", ex.Message);
+            Log("PREPARE failed job=" + job.Id + " code=CREDENTIAL_UNAVAILABLE");
+        }
+        catch (Exception ex)
+        {
+            string code;
+            string message;
+            string? stage = null;
+            if (ex is KeyNotFoundException)
+            {
+                code = "RECORD_CHANGED";
+                message = "这条连接已不存在，未启动远程桌面。";
+            }
+            else if (ex is FileNotFoundException or Win32Exception || ex.Message.Contains("mstsc", StringComparison.Ordinal) || ex.Message.Contains("远程桌面", StringComparison.Ordinal))
+            {
+                code = "LAUNCH_FAILED";
+                stage = "launch";
+                message = ex is FileNotFoundException or Win32Exception ? ex.Message : "Windows 远程桌面启动失败。";
+            }
+            else
+            {
+                code = "PREPARE_FAILED";
+                message = "准备或启动远程桌面时发生内部错误，请稍后重试。";
+            }
+            FailPrepare(job, code, message, stage);
+            Log("PREPARE failed job=" + job.Id + " code=" + code + " type=" + ex.GetType().Name);
+        }
+        finally
+        {
+            password = null;
+        }
+    }
+
+    private Dictionary<string, object?> PublicPrepareJob(PrepareJob job)
+    {
+        lock (_prepareGate)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["id"] = job.Id,
+                ["recordId"] = job.RecordId,
+                ["status"] = job.Status,
+                ["stage"] = job.Stage,
+                ["message"] = job.Message,
+                ["changed"] = job.Changed,
+                ["installed"] = job.Installed,
+                ["alreadyReady"] = job.AlreadyReady,
+                ["error"] = job.ErrorCode is null ? null : new Dictionary<string, object?> { ["code"] = job.ErrorCode, ["message"] = job.ErrorMessage },
+                ["launch"] = job.Launch,
+            };
+        }
+    }
+
     private static Dictionary<string, object?> PublicRecord(Record r) => new()
     {
         ["id"] = r.Id, ["alias"] = r.Alias, ["host"] = r.Host, ["port"] = r.Port, ["username"] = r.Username,
         ["group"] = r.Group, ["pinned"] = r.Pinned, ["lastConnectedAt"] = r.LastConnectedAt, ["useCount"] = r.UseCount,
-        ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected),
+        ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected), ["autoPrepare"] = r.AutoPrepare,
     };
 
     private static ApiResponse Json(int status, object payload) => new() { Status = status, Body = JsonSerializer.Serialize(payload, ApiJson) };
@@ -545,6 +814,17 @@ public sealed class Backend
             return new ApiResponse { Status = 200, Body = JsonSerializer.Serialize(new { ok = true }, ApiJson), Shutdown = true };
         }
 
+        Match prepare = PrepareRoute.Match(path);
+        if (prepare.Success)
+        {
+            string jobId = Uri.UnescapeDataString(prepare.Groups[1].Value);
+            if (method != "GET") return Error(405, "METHOD_NOT_ALLOWED", "不支持这个请求方法。");
+            PrepareJob? job;
+            lock (_prepareGate) _prepares.TryGetValue(jobId, out job);
+            if (job is null) return Error(404, "NOT_FOUND", "找不到这次环境准备任务。");
+            return Json(200, new { ok = true, job = PublicPrepareJob(job) });
+        }
+
         Match match = RecordRoute.Match(path);
         if (match.Success)
         {
@@ -573,6 +853,14 @@ public sealed class Backend
             if (method == "POST" && action == "connect")
             {
                 using JsonDocument _ = ParseBody(body);
+                Record record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
+                if (record.AutoPrepare)
+                {
+                    AssertAutoPrepare(record, !string.IsNullOrEmpty(record.PasswordProtected));
+                    PrepareJob job = StartPrepareJob(record);
+                    Log("POST /api/records/" + id + "/connect -> 202 job=" + job.Id);
+                    return Json(202, new { ok = true, preparing = true, jobId = job.Id, record = PublicRecord(record) });
+                }
                 Record connected = ConnectRecord(id);
                 string remote = FormatRemoteTarget(connected.Host, connected.Port);
                 Log("POST /api/records/" + id + "/connect -> 200 target=" + remote);

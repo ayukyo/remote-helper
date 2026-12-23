@@ -20,7 +20,7 @@ const TOKEN = 'test-token-4f9a';
 function mockServer(expectedToken) {
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, trash: {}, calls: [], failNext: null, roundTripDelay: 20,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], failNext: null, roundTripDelay: 20,
     records: [
       { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true, hasPassword: true, lastConnectedAt: now - 8 * minute, createdAt: now - 9 * day },
       { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
@@ -53,7 +53,7 @@ function mockServer(expectedToken) {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, { ok: true, records: clone(store.records) });
     if (method === 'POST' && url === '/api/records') {
-      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, username: body.username || '', group: body.group || '未分组', pinned: false, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -62,10 +62,32 @@ function mockServer(expectedToken) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
       if (store.failConnect) return fail(500, 'LAUNCH_FAILED', 'Windows 远程桌面启动失败（模拟）。');
+      if (record.autoPrepare) {
+        const job = { id: 'prepare-' + (store.nextJob++), recordId: record.id, status: 'preparing', message: '正在连接设备并检查环境…', polls: 0 };
+        store.jobs[job.id] = job;
+        return reply(202, { ok: true, preparing: true, jobId: job.id, record: clone(record) });
+      }
       record.lastConnectedAt = Date.now();
       record.useCount = (record.useCount || 0) + 1;
       const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
       return reply(200, { ok: true, record: clone(record), command: 'mstsc /v:' + host + ':' + record.port });
+    }
+    m = /^\/api\/prepares\/([^/]+)$/.exec(url);
+    if (method === 'GET' && m) {
+      const job = store.jobs[decodeURIComponent(m[1])];
+      if (!job) return fail(404, 'NOT_FOUND', '没有找到这次环境准备任务');
+      const record = store.records.find(r => r.id === job.recordId);
+      if (!record) return fail(404, 'NOT_FOUND', '连接记录不存在');
+      job.polls++;
+      if (store.failPrepare) {
+        return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'failed', message: '环境准备失败', error: clone(store.failPrepare) } });
+      }
+      if (job.polls < 2) return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'preparing', message: '正在检查并配置远程桌面…' } });
+      if (store.failConnectOnLaunch) return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'failed', message: '远程桌面启动失败', error: { code: 'LAUNCH_FAILED', message: '环境已就绪，但 Windows 远程桌面启动失败（模拟）。' } } });
+      record.lastConnectedAt = Date.now();
+      record.useCount = (record.useCount || 0) + 1;
+      const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
+      return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'succeeded', message: '远程桌面已就绪', launch: { ok: true, record: clone(record), command: 'mstsc /v:' + host + ':' + record.port } } });
     }
     m = /^\/api\/records\/([^/]+)\/restore$/.exec(url);
     if (method === 'POST' && m) {
@@ -78,7 +100,7 @@ function mockServer(expectedToken) {
     if (method === 'PUT' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
-      ['alias', 'host', 'port', 'username', 'group', 'pinned'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
+      ['alias', 'host', 'port', 'username', 'group', 'pinned', 'autoPrepare'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
       if (Object.prototype.hasOwnProperty.call(body, 'password')) record.hasPassword = body.password !== '';
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -248,6 +270,7 @@ async function main() {
     assert.equal(created.alias, '现场演示机');
     assert.equal(created.password, 'demo-secret-42');
     assert.equal(created.group, '未分组');
+    assert.equal(created.autoPrepare, false, '默认不开启自动准备');
     assert.equal((await mockRecords(c))[5].hasPassword, true);
     assert.match(await text(c, '.toast[data-kind="launch"]'), /已启动 Windows 远程桌面[\s\S]*现场演示机[\s\S]*192\.0\.2\.47:3400/);
     assert.equal(await ev(c, "document.body.innerText.includes('demo-secret-42')"), false, '页面不显示密码');
@@ -294,6 +317,7 @@ async function main() {
     assert.equal(Object.prototype.hasOwnProperty.call(firstPut.body, 'password'), false, '留空不发 password');
     assert.equal(firstPut.body.alias, 'Orin NX · 新工位');
     assert.equal(firstPut.body.host, '192.0.2.47');
+    assert.equal(firstPut.body.autoPrepare, false);
     assert.equal((await mockRecords(c)).find(r => r.id === 'seed-orin-nx').hasPassword, true);
     assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 新工位');
     assert.equal(await text(c, '.toast:not([data-kind]) .toast-title'), '修改已保存');
@@ -312,7 +336,86 @@ async function main() {
     assert.match(await text(c, '.card[data-id="seed-orin-nx"] .cred'), /连接时输入/);
   });
 
-  await scenario('连接：真实点击按钮触发本机 API；失败不计数并向用户提示', async open => {
+  await scenario('自动准备：保存选项，先校验凭据与端口，再轮询到 RDP 启动成功', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#new-btn');
+    await setInput(c, '#f-address', 'ob@192.0.2.50');
+    await ev(c, "document.querySelector('#f-auto-prepare').click()");
+    assert.equal(await ev(c, "document.querySelector('#f-auto-prepare').checked"), true);
+    await click(c, '#primary-btn');
+    assert.match(await text(c, '#form-err'), /需要保存设备密码/);
+    assert.equal(await ev(c, "document.querySelector('#overlay').classList.contains('open')"), true);
+    assert.equal((await calls(c)).length, 1, '缺密码时不应保存或连接');
+
+    await setInput(c, '#f-password', 'prepare-secret');
+    await setInput(c, '#f-port', '3390');
+    await click(c, '#primary-btn');
+    assert.match(await text(c, '#form-err'), /仅支持默认 RDP 端口 3389/);
+    assert.equal((await calls(c)).length, 1, '端口不是 3389 时不应保存');
+
+    await setInput(c, '#f-port', '3389');
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelector('.toast[data-kind="prepare"]') !== null`, 'prepare progress toast');
+    assert.match(await text(c, '.toast[data-kind="prepare"]'), /正在准备远程桌面环境[\s\S]*192\.0\.2\.50:3389/);
+    assert.equal(await ev(c, "document.querySelector('#overlay').classList.contains('open')"), false, '保存成功后关闭表单');
+    assert.equal(await ev(c, "document.querySelector('.card[data-id=\"new-1\"] [data-action=\"connect\"]').disabled"), true, '准备期间禁用重复连接');
+    assert.match(await text(c, '.card[data-id="new-1"] [data-action="connect"]'), /准备中/);
+    await waitFor(c, `document.querySelector('.toast[data-kind="prepare"]') === null`, 'prepare toast dismissed', 7000);
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast[data-kind="launch"]')).some(t => t.innerText.includes('192.0.2.50:3389'))`, 'launch toast after preparation', 7000);
+    const log = await calls(c);
+    const post = log.find(x => x.method === 'POST' && x.url === '/api/records');
+    assert.equal(post.body.autoPrepare, true);
+    assert.equal(post.body.password, 'prepare-secret');
+    assert.equal(post.body.port, 3389);
+    const connect = log.find(x => x.method === 'POST' && x.url === '/api/records/new-1/connect');
+    assert.deepEqual(connect.body, {});
+    assert.ok(log.filter(x => x.method === 'GET' && x.url.startsWith('/api/prepares/')).length >= 2, '应轮询准备任务');
+    assert.equal(log.some(x => x.method === 'POST' && x.url === '/api/shutdown'), false);
+    const created = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.equal(created.autoPrepare, true);
+    assert.ok(created.lastConnectedAt > 0, '准备并启动成功后更新时间');
+    assert.equal(await count(c, '.card[data-id="new-1"] .tag-row .tag'), 2, '分组与自动准备标签共存');
+    assert.match(await text(c, '.card[data-id="new-1"] .tag-row'), /未分组[\s\S]*自动准备/);
+    assert.equal(await ev(c, "document.querySelector('.card[data-id=\"new-1\"] [data-action=\"connect\"]').disabled"), false);
+    assert.equal(await ev(c, "document.body.innerText.includes('prepare-secret')"), false);
+  });
+
+  await scenario('自动准备失败：保留已保存设置，弹窗展示原因与处理建议，不启动 RDP', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '[data-action="edit"][data-id="seed-win-build"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit dialog');
+    await ev(c, "document.querySelector('#f-auto-prepare').click()");
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'settings saved');
+    const put = (await calls(c)).find(x => x.method === 'PUT');
+    assert.equal(put.body.autoPrepare, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(put.body, 'password'), false, '编辑时保留原密码');
+
+    const before = (await mockRecords(c)).find(r => r.id === 'seed-win-build');
+    await ev(c, "window.__mock.failPrepare = { code: 'SSH_AUTH_FAILED', message: 'SSH 登录被设备拒绝（模拟）。' }");
+    const btn = '.card[data-id="seed-win-build"] [data-action="connect"]';
+    await click(c, btn);
+    await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'prepare failure dialog', 6000);
+    assert.equal(await text(c, '#failure-title'), '环境准备失败');
+    assert.match(await text(c, '#failure-context'), /Windows 构建机[\s\S]*builder[\s\S]*192\.0\.2\.12:3389/);
+    assert.equal(await text(c, '#failure-reason'), 'SSH 登录被设备拒绝（模拟）。');
+    assert.match(await text(c, '#failure-hint'), /检查设备用户名、密码|SSH 登录/);
+    assert.match(await text(c, '#failure-code'), /SSH_AUTH_FAILED/);
+    await waitFor(c, `document.querySelector('.toast[data-kind="prepare"]') === null`, 'progress toast dismissed');
+    assert.equal(await ev(c, `document.querySelector(${q(btn)}).disabled`), false);
+    assert.match(await text(c, btn), /连接/);
+    const after = (await mockRecords(c)).find(r => r.id === 'seed-win-build');
+    assert.equal(after.lastConnectedAt, before.lastConnectedAt, '准备失败不应计为连接成功');
+    assert.equal(after.autoPrepare, true, '失败不清除用户保存的自动准备设置');
+    assert.equal((await calls(c)).filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 1);
+    await click(c, '#failure-close');
+    await waitFor(c, `!document.querySelector('#failure-layer').classList.contains('open')`, 'close failure dialog');
+    await waitFor(c, `document.activeElement.matches(${q(btn)})`, 'focus returned to connect');
+  });
+
+  await scenario('连接：成功才计数；失败用清晰的弹窗显示原因，可关闭或重试', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     const before = await mockRecords(c);
@@ -330,16 +433,41 @@ async function main() {
     await ev(c, "window.__mock.failConnect = true");
     const buildBefore = (await mockRecords(c)).find(r => r.id === 'seed-win-build');
     await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
-    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => !t.dataset.kind && t.innerText.includes('连接失败'))`, 'failure toast');
-    const failToast = await ev(c, `(() => { const t = Array.from(document.querySelectorAll('.toast')).find(t => !t.dataset.kind && t.innerText.includes('连接失败')); return t ? t.innerText : ''; })()`);
-    assert.match(failToast, /Windows 远程桌面启动失败（模拟）/);
+    await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'failure dialog');
+    assert.equal(await text(c, '#failure-title'), '连接失败');
+    assert.match(await text(c, '#failure-context'), /Windows 构建机[\s\S]*builder[\s\S]*192\.0\.2\.12:3389/);
+    assert.match(await text(c, '#failure-reason'), /Windows 远程桌面启动失败（模拟）/);
+    assert.match(await text(c, '#failure-code'), /LAUNCH_FAILED/);
+    assert.match(await text(c, '#failure-hint'), /mstsc\.exe/);
+    assert.equal(await ev(c, "document.querySelector('#failure-layer').getAttribute('aria-hidden')"), 'false');
+    assert.equal(await ev(c, "document.body.style.overflow"), 'hidden');
+    await waitFor(c, `document.activeElement.id === 'failure-retry'`, 'failure dialog focuses a recovery action');
+    assert.equal(await ev(c, "document.body.innerText.includes('builder') && document.querySelector('#failure-layer').innerText.includes('Windows 远程桌面启动失败')"), true);
     const btn = '.card[data-id="seed-win-build"] [data-action="connect"]';
     assert.equal(await ev(c, `document.querySelector(${q(btn)}).disabled`), false, '失败后按钮恢复可点');
     assert.match(await text(c, btn), /连接/);
     await waitMs(c, 80);
     const buildAfter = (await mockRecords(c)).find(r => r.id === 'seed-win-build');
     assert.equal(buildAfter.lastConnectedAt, buildBefore.lastConnectedAt, '失败不计数');
+    // Escape closes the modal and returns focus to the card's connect button.
+    await pressOn(c, 'body', 'Escape');
+    await waitFor(c, `!document.querySelector('#failure-layer').classList.contains('open')`, 'Escape closes failure dialog');
+    assert.equal(await ev(c, "document.querySelector('#failure-layer').getAttribute('aria-hidden')"), 'true');
+    assert.equal(await ev(c, "document.body.style.overflow"), '');
+    await waitFor(c, `document.activeElement.matches('.card[data-id="seed-win-build"] [data-action="connect"]')`, 'focus returned after closing');
+    assert.equal((await calls(c)).filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 2, '关闭弹窗不自动重连');
+
+    // Retry while still failing produces a fresh visible reason, without losing the record.
+    await click(c, btn);
+    await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'second failure dialog');
+    assert.equal(await text(c, '#failure-reason'), 'Windows 远程桌面启动失败（模拟）。');
+    assert.equal((await calls(c)).filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 3, '第二次失败只重试了一次');
     await ev(c, "window.__mock.failConnect = false");
+    await click(c, '#failure-retry');
+    await waitFor(c, `!document.querySelector('#failure-layer').classList.contains('open')`, 'retry closes failure dialog');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast[data-kind="launch"]')).some(t => t.innerText.includes('Windows 构建机'))`, 'retry launched successfully');
+    assert.equal((await calls(c)).filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 4, '成功的重试只新增一个连接请求');
+    assert.ok((await mockRecords(c)).find(r => r.id === 'seed-win-build').lastConnectedAt >= (buildBefore.lastConnectedAt || 0));
   });
 
   await scenario('置顶与分组筛选、搜索、快捷键', async open => {
@@ -467,6 +595,48 @@ async function main() {
     assert.equal((await calls(c)).some(x => x.url === '/api/shutdown' && x.method === 'POST'), true);
   });
 
+  await scenario('紧凑窗口：表单操作栏始终可见、可滚动查看说明，失败弹窗不溢出', async open => {
+    const c = await open();
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'compact cards');
+    assert.equal(await ev(c, 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, '工作台无横向滚动');
+    await click(c, '#new-btn');
+    await setInput(c, '#f-address', 'demo@192.0.2.47');
+    await setInput(c, '#f-alias', '示例工作站 · 自动准备');
+    await setInput(c, '#f-password', 'synthetic-demo-password');
+    await ev(c, "document.querySelector('#f-auto-prepare').click()");
+    const top = await ev(c, `(() => {
+      const d = document.querySelector('.dialog'), foot = d.querySelector('.dlg-foot'), button = document.querySelector('#primary-btn');
+      const dr = d.getBoundingClientRect(), fr = foot.getBoundingClientRect(), br = button.getBoundingClientRect();
+      return { dialogTop: dr.top, dialogBottom: dr.bottom, dialogScrolls: d.scrollHeight > d.clientHeight, footTop: fr.top, footBottom: fr.bottom, buttonTop: br.top, buttonBottom: br.bottom, buttonHit: button.contains(document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2)), noX: d.scrollWidth <= d.clientWidth };
+    })()`);
+    assert.equal(top.dialogScrolls, true, '此视口下内容需要内部滚动');
+    assert.equal(top.noX, true, '表单无横向溢出');
+    assert.ok(top.dialogTop >= 0 && top.dialogBottom <= 520, '表单不超出窗口');
+    assert.ok(top.footTop >= 0 && top.footBottom <= 520, '底部操作栏完整显示');
+    assert.ok(top.buttonTop >= 0 && top.buttonBottom <= 520 && top.buttonHit, '保存并连接按钮可见且可点击');
+    const bottom = await ev(c, `(() => {
+      const d = document.querySelector('.dialog'); d.scrollTop = d.scrollHeight;
+      const note = d.querySelector('.privacy').getBoundingClientRect(), foot = d.querySelector('.dlg-foot').getBoundingClientRect();
+      return { noteBottom: note.bottom, footTop: foot.top, scrollTop: d.scrollTop };
+    })()`);
+    assert.ok(bottom.scrollTop > 0, '可滚动查看完整说明');
+    assert.ok(bottom.noteBottom <= bottom.footTop + 1, '滚到底部后说明可完整露出且不被操作栏遮挡');
+    await pressOn(c, 'body', 'Escape');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'compact form closed');
+
+    await ev(c, "window.__mock.failConnect = true");
+    await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
+    await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'compact failure dialog');
+    const fail = await ev(c, `(() => {
+      const d = document.querySelector('.failure-dialog'), r = d.getBoundingClientRect(), b = document.querySelector('#failure-retry').getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, inside: r.top >= 0 && r.bottom <= 520, retry: b.top >= 0 && b.bottom <= 520 && document.querySelector('#failure-retry').contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)), noX: d.scrollWidth <= d.clientWidth };
+    })()`);
+    assert.equal(fail.inside, true, '失败弹窗完整位于窗口内');
+    assert.equal(fail.retry, true, '重新尝试按钮可见且可点击');
+    assert.equal(fail.noX, true, '失败弹窗无横向溢出');
+  });
+
   // Screenshot of the actual production workspace (with mock data only, no passwords).
   let shot = null;
   try {
@@ -482,6 +652,38 @@ async function main() {
     console.log('WARN screenshot failed: ' + String(err).split('\n')[0]);
   } finally {
     if (shot) shot.close();
+  }
+
+  // Visual regression shots for the compact window, long-content form and failure dialog.
+  async function capture(name, width, height, prepare) {
+    const c = await openPage();
+    await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, name + ' cards');
+    await prepare(c);
+    await waitMs(c, 260);
+    const layout = await ev(c, `({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, sh: document.documentElement.scrollHeight, ch: document.documentElement.clientHeight })`);
+    const png = await c.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    writeFileSync(path.join(root, 'docs', name + '.png'), Buffer.from(png.data, 'base64'));
+    console.log('Saved docs/' + name + '.png ' + width + 'x' + height + ' layout=' + JSON.stringify(layout));
+    c.close();
+  }
+  try {
+    await capture('workspace-compact', 760, 520, async c => {});
+    await capture('form-compact', 760, 520, async c => {
+      await click(c, '#new-btn');
+      await setInput(c, '#f-address', 'demo@192.0.2.47');
+      await setInput(c, '#f-alias', '示例工作站 · 自动准备');
+      await setInput(c, '#f-password', 'synthetic-demo-password');
+      await ev(c, "document.querySelector('#f-auto-prepare').click()");
+    });
+    await capture('failure-compact', 760, 520, async c => {
+      await ev(c, "window.__mock.failConnect = true");
+      await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
+      await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'failure shot');
+      await waitFor(c, `document.activeElement.id === 'failure-retry'`, 'failure review focus');
+    });
+  } catch (err) {
+    console.log('WARN visual captures failed: ' + String(err).split('\n')[0]);
   }
 }
 

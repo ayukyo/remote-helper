@@ -8,10 +8,10 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>RemoteHelper</AssemblyName>
     <RootNamespace>RemoteHelper</RootNamespace>
-    <Version>1.1.1</Version>
-    <AssemblyVersion>1.1.1.0</AssemblyVersion>
-    <FileVersion>1.1.1.0</FileVersion>
-    <InformationalVersion>1.1.1</InformationalVersion>
+    <Version>1.3.0</Version>
+    <AssemblyVersion>1.3.0.0</AssemblyVersion>
+    <FileVersion>1.3.0.0</FileVersion>
+    <InformationalVersion>1.3.0</InformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -28,12 +28,13 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="..\..\app\ui\index.html" Link="ui\index.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="..\..\app\ui\app.js" Link="ui\app.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="..\..\app\ui\remote-core.js" Link="ui\remote-core.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="..\..\app\seed.json" Link="seed.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\..\app\ui\index.html" LogicalName="RemoteHelper.Assets.ui.index.html" />
+    <EmbeddedResource Include="..\..\app\ui\app.js" LogicalName="RemoteHelper.Assets.ui.app.js" />
+    <EmbeddedResource Include="..\..\app\ui\remote-core.js" LogicalName="RemoteHelper.Assets.ui.remote-core.js" />
+    <EmbeddedResource Include="..\..\app\seed.json" LogicalName="RemoteHelper.Assets.seed.json" />
   </ItemGroup>
 </Project>

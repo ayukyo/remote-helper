@@ -15,7 +15,7 @@
   })();
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
-  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, form: null, ready: false, busy: false, fatal: false };
+  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, form: null, ready: false, busy: false, fatal: false };
   const els = {
     nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
     quickSlot: $('quick-slot'), statTotal: $('stat-total'), statPinned: $('stat-pinned'),
@@ -24,7 +24,10 @@
     parseRow: $('parse-row'), addressErr: $('address-err'), pwHint: $('pw-hint'), peek: $('peek'),
     formErr: $('form-err'), primaryLabel: $('primary-label'), saveOnly: $('save-only'), toastLayer: $('toast-layer'),
     primaryBtn: $('primary-btn'), cancelBtn: $('cancel-btn'), dlgClose: $('dlg-close'),
-    clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password')
+    clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password'), fAutoPrepare: $('f-auto-prepare'),
+    failureLayer: $('failure-layer'), failureTitle: $('failure-title'), failureContext: $('failure-context'),
+    failureReason: $('failure-reason'), failureHint: $('failure-hint'), failureCode: $('failure-code'),
+    failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry')
   };
 
   // 应用界面由只读虚拟目录提供；后台 API 位于独立的虚拟源，不监听 TCP 端口。
@@ -149,7 +152,7 @@
     return '<article role="listitem" tabindex="-1" class="card' + (active ? ' active' : '') + (r.pinned ? ' pinned' : '') + (entering ? ' entering' : '') + '" data-id="' + esc(r.id) + '" aria-label="' + esc(r.alias) + '，' + esc(r.host) + '">' +
       '<div class="card-top">' +
         '<div class="tile c' + c + '" aria-hidden="true">' + esc(RH.monogram(r)) + '</div>' +
-        '<div class="card-id"><div class="card-alias">' + esc(r.alias) + '</div><div class="tag-row"><span class="tag' + (r.group === '开发板' ? ' blue' : '') + '">' + esc(r.group) + '</span>' + (r.pinned ? '<span class="tag"><span style="font-size:10px;vertical-align:1px">◆</span> 置顶</span>' : '') + '</div></div>' +
+        '<div class="card-id"><div class="card-alias">' + esc(r.alias) + '</div><div class="tag-row"><span class="tag' + (r.group === '开发板' ? ' blue' : '') + '">' + esc(r.group) + '</span>' + (r.pinned ? '<span class="tag"><span style="font-size:10px;vertical-align:1px">◆</span> 置顶</span>' : '') + (r.autoPrepare ? '<span class="tag blue" title="缺少远程桌面时自动经 SSH 准备">自动准备</span>' : '') + '</div></div>' +
         '<div class="card-actions">' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
@@ -164,7 +167,7 @@
           '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'edit', 11) + (hasCred ? '已存密码' : '连接时输入') + '</span>' +
           '<span class="when">' + esc(RH.relativeTime(r.lastConnectedAt)) + '</span>' +
         '</div>' +
-        '<button type="button" class="connect-btn" data-action="connect" data-id="' + esc(r.id) + '"' + (launching ? ' disabled' : '') + '>' + (launching ? '<span class="spin"></span>启动中' : '连接' + icon('arrow', 14, 2.3)) + '</button>' +
+        '<button type="button" class="connect-btn" data-action="connect" data-id="' + esc(r.id) + '"' + (launching ? ' disabled' : '') + '>' + (launching ? '<span class="spin"></span>' + (r.id === state.preparingId ? '准备中' : '启动中') : '连接' + icon('arrow', 14, 2.3)) + '</button>' +
       '</div>' +
     '</article>';
   }
@@ -251,6 +254,55 @@
     simpleToast('<div class="toast-row"><div class="toast-ico danger">' + icon('close', 15, 2.2) + '</div><div class="toast-body"><div class="toast-title">' + esc(title || '操作失败') + '</div><div class="toast-sub">' + esc(message) + '</div></div><button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>', 7000);
   }
 
+  const failure = { recordId: null };
+  function failureHint(code, title) {
+    if (title === '环境准备失败') {
+      if (code === 'SSH_AUTH_FAILED') return '请检查设备用户名、密码，以及设备是否允许该用户通过 SSH 登录。';
+      if (code === 'SSH_UNREACHABLE') return '请检查设备是否开机、IP 是否正确、是否在同一网络，以及 SSH（22）是否可达。';
+      if (code === 'SSH_HOST_KEY_CHANGED') return '设备指纹与首次记录不同。请先确认设备是否重装或更换；为安全起见本次没有继续连接。';
+      if (code === 'UNSUPPORTED_RDP_PORT') return '自动准备仅使用默认 RDP 端口 3389。请恢复该端口，或关闭自动准备后连接。';
+      if (code === 'MISSING_PASSWORD') return '自动准备需要保存设备密码。请编辑连接并补充密码后重试。';
+      if (code === 'RDP_NOT_READY') return '设备的远程桌面服务还没有在 3389 端口就绪。请确认桌面已登录、防火墙放行 3389 后重试。';
+      if (code === 'PREPARE_TIMEOUT') return '准备操作等待超时，设备可能仍在完成安装。请稍后再试，不要同时反复操作设备。';
+      if (code === 'UNSUPPORTED_DEVICE' || code === 'UNSUPPORTED_DESKTOP' || code === 'UNSUPPORTED_SYSTEM') return '自动准备仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面。也可以手动开启远程桌面后，用普通连接。';
+      return '请根据失败原因处理设备后重试；本次没有自动打开远程桌面。';
+    }
+    if (code === 'CREDENTIAL_UNAVAILABLE') return '请确认当前 Windows 用户可以保存凭据，然后重试；也可以清除已保存的密码，改由 Windows 安全提示输入。';
+    if (code === 'LAUNCH_FAILED') return '请确认这台电脑可以正常运行 Windows 远程桌面（mstsc.exe），然后重试。';
+    return '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。';
+  }
+  function showConnectionFailure(err, title, record) {
+    if (err && (err.code === 'UNAUTHORIZED' || err.code === 'NO_TOKEN')) {
+      showFatal('连接会话已失效', err.message);
+      return;
+    }
+    const code = (err && err.code) || 'UNKNOWN';
+    const message = (err && err.message) || '发生未知错误，请重试。';
+    failure.recordId = record ? record.id : null;
+    els.failureTitle.textContent = title || '连接失败';
+    els.failureContext.textContent = record ? record.alias + '  ·  ' + (record.username || 'Administrator') + ' @ ' + hostForDisplay(record.host) + ':' + record.port : '';
+    els.failureReason.textContent = message;
+    els.failureHint.textContent = failureHint(code, title);
+    els.failureCode.textContent = '错误代码  ' + code;
+    els.failureCopy.textContent = '复制原因';
+    els.failureLayer.classList.add('open');
+    els.failureLayer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    setTimeout(() => { if (els.failureLayer.classList.contains('open')) els.failureRetry.focus(); }, 30);
+  }
+  function closeConnectionFailure(restoreFocus) {
+    if (!els.failureLayer.classList.contains('open')) return;
+    const recordId = failure.recordId;
+    els.failureLayer.classList.remove('open');
+    els.failureLayer.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = els.overlay.classList.contains('open') ? 'hidden' : '';
+    failure.recordId = null;
+    if (restoreFocus && recordId && state.ready) {
+      const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(recordId) + '"] [data-action="connect"]');
+      if (btn) btn.focus();
+    }
+  }
+
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
     return Promise.resolve(fallbackCopy(text));
@@ -314,21 +366,76 @@
     return el;
   }
 
+  function showPrepareToast(record) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.dataset.kind = 'prepare';
+    el.innerHTML = '<div class="toast-row"><div class="toast-ico blue"><span class="spin"></span></div><div class="toast-body">' +
+      '<div class="toast-title">正在准备远程桌面环境</div>' +
+      '<div class="toast-sub">' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' +
+      '<div class="toast-progress">正在连接设备并检查环境…</div></div></div>';
+    els.toastLayer.appendChild(el);
+    return el;
+  }
+  function updatePrepareToast(el, message) {
+    if (!el || !el.isConnected || !message) return;
+    const line = el.querySelector('.toast-progress');
+    if (line && line.textContent !== message) line.textContent = message;
+  }
+  function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
   async function connectRecord(record) {
     if (!record || state.launchingId || state.fatal) return;
     state.launchingId = record.id;
+    state.preparingId = record.autoPrepare ? record.id : null;
     state.selectedId = record.id;
     render();
+    let errorTitle = '连接失败';
     try {
       const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/connect', {});
-      replaceRecord(data.record);
-      state.launchingId = null;
-      render();
-      showLaunchToast(data.record, data.command || ('mstsc /v:' + hostForDisplay(record.host) + ':' + record.port));
+      if (data.preparing) {
+        errorTitle = '环境准备失败';
+        const preparingToast = showPrepareToast(record);
+        try {
+          let job = null;
+          for (;;) {
+            const status = await api('GET', '/api/prepares/' + encodeURIComponent(data.jobId));
+            job = status.job;
+            if (!job) throw new Error('没有找到这次环境准备任务，请重试。');
+            if (job.status === 'succeeded') break;
+            if (job.status === 'failed') {
+              const failure = new Error((job.error && job.error.message) || '设备环境准备失败，请稍后重试。');
+              failure.code = (job.error && job.error.code) || 'PREPARE_FAILED';
+              throw failure;
+            }
+            updatePrepareToast(preparingToast, job.message);
+            await wait(700);
+          }
+          updatePrepareToast(preparingToast, job.message);
+          dismissToast(preparingToast);
+          if (!job.launch || !job.launch.record) throw new Error('后台准备已完成，但没有返回远程桌面启动结果，请重试。');
+          const launched = job.launch.record;
+          replaceRecord(launched);
+          state.launchingId = null;
+          state.preparingId = null;
+          render();
+          showLaunchToast(launched, job.launch.command || ('mstsc /v:' + hostForDisplay(launched.host) + ':' + launched.port));
+        } catch (err) {
+          dismissToast(preparingToast);
+          throw err;
+        }
+      } else {
+        replaceRecord(data.record);
+        state.launchingId = null;
+        state.preparingId = null;
+        render();
+        showLaunchToast(data.record, data.command || ('mstsc /v:' + hostForDisplay(record.host) + ':' + record.port));
+      }
     } catch (err) {
       state.launchingId = null;
+      state.preparingId = null;
       if (state.ready) render();
-      showError(err, '连接失败');
+      showConnectionFailure(err, errorTitle, record);
     }
   }
 
@@ -510,6 +617,7 @@
     els.fPassword.value = '';
     els.clearPw.checked = false;
     els.clearPwRow.classList.remove('show');
+    els.fAutoPrepare.checked = false;
     if (mode === 'edit' && rec) {
       els.dlgEyebrow.textContent = 'EDIT CONNECTION';
       els.dlgTitle.textContent = '编辑连接';
@@ -521,6 +629,7 @@
       els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '可选';
       els.fPassword.placeholder = rec.hasPassword ? '留空则保持原密码' : '加密保存在本机';
       els.clearPwRow.classList.toggle('show', !!rec.hasPassword);
+      els.fAutoPrepare.checked = !!rec.autoPrepare;
       els.primaryLabel.dataset.idle = '保存修改';
       els.saveOnly.style.display = 'none';
     } else {
@@ -555,7 +664,7 @@
     state.form = null;
     els.overlay.classList.remove('open');
     els.overlay.setAttribute('aria-hidden', 'true');
-    document.body.style.overflow = '';
+    document.body.style.overflow = els.failureLayer.classList.contains('open') ? 'hidden' : '';
   }
 
   async function submitForm(connectAfter) {
@@ -592,8 +701,27 @@
     const password = els.fPassword.value || parsed.password || '';
     const alias = els.fAlias.value.trim();
     const username = els.fUser.value.trim();
+    const autoPrepare = els.fAutoPrepare.checked;
     const existing = mode === 'edit' ? getRecord(recordId) : null;
     if (mode === 'edit' && !existing) { closeForm(); return; }
+    if (autoPrepare) {
+      const hasPasswordAfter = !!password || (mode === 'edit' && !!existing && existing.hasPassword && !els.clearPw.checked);
+      if (!username) {
+        els.formErr.textContent = '自动准备需要通过 SSH 登录设备，请先填写用户名';
+        els.fUser.focus();
+        return;
+      }
+      if (!hasPasswordAfter) {
+        els.formErr.textContent = '自动准备需要保存设备密码，请填写密码后重试';
+        els.fPassword.focus();
+        return;
+      }
+      if (port !== 3389) {
+        els.formErr.textContent = '自动准备仅支持默认 RDP 端口 3389。请改用 3389，或关闭自动准备后连接';
+        els.fPort.focus();
+        return;
+      }
+    }
 
     state.busy = true;
     els.formErr.textContent = '';
@@ -601,7 +729,7 @@
     let saved = null;
     try {
       if (mode === 'edit') {
-        const patch = { alias: alias || parsed.host, host: parsed.host, port: port, username: username };
+        const patch = { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare };
         if (password) patch.password = password;
         else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
         const data = await api('PUT', '/api/records/' + encodeURIComponent(recordId), patch);
@@ -611,7 +739,7 @@
         render();
         simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub">' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
       } else {
-        const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, username: username, password: password, group: '未分组' });
+        const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, username: username, password: password, group: '未分组', autoPrepare: autoPrepare });
         saved = data.record;
         replaceRecord(saved);
         state.query = '';
@@ -684,6 +812,21 @@
   els.overlay.addEventListener('mousedown', e => { if (e.target === els.overlay) closeForm(); });
   els.form.addEventListener('submit', e => { e.preventDefault(); submitForm(true); });
   els.saveOnly.addEventListener('click', e => { e.preventDefault(); submitForm(false); });
+  els.failureClose.addEventListener('click', () => closeConnectionFailure(true));
+  els.failureLayer.addEventListener('mousedown', e => { if (e.target === els.failureLayer) closeConnectionFailure(true); });
+  els.failureRetry.addEventListener('click', () => {
+    const id = failure.recordId;
+    const record = id ? getRecord(id) : null;
+    closeConnectionFailure(false);
+    if (record) connectRecord(record);
+    else showError(new Error('这条连接记录已不存在，请刷新后重新选择设备。'), '无法重试');
+  });
+  els.failureCopy.addEventListener('click', async () => {
+    const details = [els.failureTitle.textContent, els.failureContext.textContent, '失败原因：' + els.failureReason.textContent, '处理建议：' + els.failureHint.textContent, els.failureCode.textContent].filter(Boolean).join('\n');
+    await copyText(details);
+    els.failureCopy.textContent = '已复制';
+    setTimeout(() => { els.failureCopy.textContent = '复制原因'; }, 1600);
+  });
 
   els.toastLayer.addEventListener('click', e => {
     const close = e.target.closest('[data-toast="close"]');
@@ -717,6 +860,10 @@
   });
 
   document.addEventListener('keydown', async e => {
+    if (els.failureLayer.classList.contains('open')) {
+      if (e.key === 'Escape') { e.preventDefault(); closeConnectionFailure(true); }
+      return;
+    }
     if (els.overlay.classList.contains('open')) {
       if (e.key === 'Escape' && !state.fatal) { e.preventDefault(); closeForm(); }
       return;
@@ -758,11 +905,13 @@
   })();
 
   (async function init() {
+    function markReady() { document.documentElement.dataset.rhReady = '1'; }
     render();
     if (!token) {
       const message = '请关闭此窗口，重新运行 RemoteHelper.exe 打开桌面应用。';
       els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon('globe', 24, 1.8) + '</div><b>正在等待应用会话</b><span>' + esc(message) + '</span></div>';
       showFatal('未找到应用会话令牌', message);
+      markReady();
       return;
     }
     try {
@@ -770,8 +919,10 @@
       state.records = Array.isArray(data.records) ? data.records : [];
       state.ready = true;
       render();
+      markReady();
     } catch (err) {
       showFatal('无法读取本机连接', err.message);
+      markReady();
     }
   })();
 })();

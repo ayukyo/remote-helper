@@ -207,6 +207,7 @@
   .toast-title { font-size: 13px; font-weight: 680; color: #18212c; display: flex; align-items: center; gap: 6px; }
   .toast-title .demo { font-size: 10px; font-weight: 600; color: #6b7683; background: #f1f0eb; border-radius: 5px; padding: 0 5px; line-height: 16px; letter-spacing: .02em; }
   .toast-sub { font-size: 11.5px; color: #7a8490; margin-top: 1px; }
+  .toast-progress { font-size: 11.5px; color: #566579; margin-top: 5px; line-height: 1.55; }
   .toast-close { width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent; color: #8a939e; display: grid; place-items: center; cursor: pointer; align-self: flex-start; }
   .toast-close:hover { background: #f1f2f4; color: var(--ink); }
   .toast-cmd { display: flex; align-items: center; gap: 8px; margin-top: 10px; background: #f6f7f9; border: 1px solid #edeff2; border-radius: 10px; padding: 7px 8px 7px 11px; }
@@ -267,9 +268,31 @@
   .clear-pw { display: none; align-items: center; gap: 6px; margin: -3px 0 12px; font-size: 11.5px; color: #6f7985; cursor: pointer; user-select: none; }
   .clear-pw.show { display: flex; }
   .clear-pw input { accent-color: var(--blue); margin: 0; }
+  .auto-prepare { display: flex; align-items: flex-start; gap: 9px; margin-top: 12px; padding: 10px 11px; border: 1px solid #e4e9f2; border-radius: 11px; background: #f8faff; cursor: pointer; }
+  .auto-prepare input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--blue); flex: none; cursor: pointer; }
+  .auto-prepare-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .auto-prepare b { font-size: 12.5px; font-weight: 660; color: #3f4d60; }
+  .auto-prepare small { font-size: 11px; line-height: 1.6; color: #7b8797; }
+  .auto-prepare + .privacy { margin-top: 10px; }
   .fatal-note { font-size: 13px; line-height: 1.75; color: #5f6b78; margin: 2px 0 6px; word-break: break-word; }
   .dlg-foot .right { display: flex; gap: 8px; }
+  .dialog > .dlg-foot { position: sticky; bottom: -22px; z-index: 2; margin: 16px -26px -22px; padding: 14px 26px 22px; border-radius: 0 0 24px 24px; background: #fff; box-shadow: 0 -12px 18px -18px rgba(20, 30, 50, .35); }
   .dlg-err { font-size: 11.5px; color: #cf3b22; margin-top: 10px; min-height: 0; }
+  .failure-layer { position: fixed; inset: 0; z-index: 95; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(20, 28, 42, .48); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  .failure-layer.open { display: flex; animation: fade .18s ease; }
+  .failure-dialog { width: min(500px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 26px 26px 22px; border-radius: 24px; background: #fff; box-shadow: 0 40px 90px -30px rgba(10,20,40,.6), 0 0 0 1px rgba(23,32,42,.05); animation: pop .22s cubic-bezier(.2,.8,.2,1) both; }
+  .failure-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 17px; }
+  .failure-icon { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 14px; border: 1px solid #ffd9cc; background: #fff0ea; color: #c54125; }
+  .failure-head .dlg-eyebrow { margin-bottom: 4px; color: #b25137; font-size: 10.5px; }
+  .failure-dialog h3 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.025em; color: #131c26; }
+  .failure-context { margin: 6px 0 0; font: 500 12px/1.65 var(--mono); color: #717d8b; overflow-wrap: anywhere; }
+  .failure-reason { padding: 12px 14px; border: 1px solid #f7ded2; border-left: 3px solid #e1603e; border-radius: 12px; background: #fff8f4; }
+  .failure-reason span { display: block; margin-bottom: 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; color: #b25a44; }
+  .failure-reason p { margin: 0; font-size: 13.5px; line-height: 1.7; color: #302a28; overflow-wrap: anywhere; }
+  .failure-hint { margin: 13px 2px 0; font-size: 12.5px; line-height: 1.7; color: #5d6976; }
+  .failure-code { margin-top: 9px; font: 500 10px/1.5 var(--mono); letter-spacing: .05em; color: #929ba5; overflow-wrap: anywhere; }
+  .failure-dialog .dlg-foot { flex-wrap: wrap; margin-top: 20px; }
+  .failure-dialog .dlg-foot .right { margin-left: auto; }
 
   @media (max-width: 1120px) {
     .canvas { padding: 14px; }
@@ -293,6 +316,8 @@
     .toast { max-width: none; }
     .main-foot .keys { display: none; }
     .fields-row { grid-template-columns: 1fr 104px; }
+    .failure-layer { padding: 14px; }
+    .failure-dialog { padding: 22px 20px 18px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; } }
 </style>
@@ -386,7 +411,7 @@
 
     <div class="field">
       <label for="f-address">设备地址 <small>必填</small></label>
-      <div class="input-wrap">
+      <div class="input-wrap with-icon">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.7 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.7-3.8-9S9.4 5.6 12 3Z"/></svg>
         <input id="f-address" type="text" spellcheck="false" autocomplete="off" placeholder="demo@192.0.2.47 或 demo:密码@192.0.2.47">
       </div>
@@ -418,7 +443,11 @@
     </div>
 
     <label class="clear-pw" id="clear-pw-row" for="f-clear-password"><input type="checkbox" id="f-clear-password"><span>清除已保存的密码</span></label>
-      <div class="privacy"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><span><b>密码不会写进前端页面。</b>保存后使用 Windows DPAPI（仅当前登录用户）加密在本机；连接时由应用后台在进程内写入 Windows 凭据管理器。不保存密码也可以连接，届时由 Windows 安全提示向你索取。</span></div>
+    <label class="auto-prepare" for="f-auto-prepare">
+      <input type="checkbox" id="f-auto-prepare">
+      <span class="auto-prepare-copy"><b>自动准备远程桌面（可选）</b><small>设备缺少远程桌面时，通过 SSH 22 使用已保存的账号密码准备。仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面和 RDP 端口 3389；缺包时安装并开启 TLS，不改显示或登录方式，可能需要几分钟。</small></span>
+    </label>
+      <div class="privacy"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><span><b>密码不会写进前端页面。</b>保存后使用 Windows DPAPI（仅当前登录用户）加密在本机；连接时由应用后台写入 Windows 凭据管理器。开启自动准备时，也会用该账号密码通过 SSH 登录设备，不会把密码写入设备。不保存密码仍可普通连接，由 Windows 安全提示向你索取。</span></div>
     <div class="dlg-err" id="form-err" role="alert"></div>
 
     <div class="dlg-foot">
@@ -429,6 +458,22 @@
       </div>
     </div>
   </form>
+</div>
+
+<div class="failure-layer" id="failure-layer" aria-hidden="true">
+  <div class="failure-dialog" role="alertdialog" aria-modal="true" aria-labelledby="failure-title" aria-describedby="failure-reason">
+    <div class="failure-head">
+      <div class="failure-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4.6 2.9 17.3a1.9 1.9 0 0 0 1.6 2.9h15a1.9 1.9 0 0 0 1.6-2.9L13.7 4.6a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5"/><path d="M12 17h.01"/></svg></div>
+      <div><div class="dlg-eyebrow">REMOTE HELPER · NOTICE</div><h3 id="failure-title">连接失败</h3><p class="failure-context" id="failure-context"></p></div>
+    </div>
+    <div class="failure-reason"><span>失败原因</span><p id="failure-reason"></p></div>
+    <p class="failure-hint" id="failure-hint"></p>
+    <div class="failure-code" id="failure-code"></div>
+    <div class="dlg-foot">
+      <button type="button" class="btn subtle" id="failure-copy">复制原因</button>
+      <div class="right"><button type="button" class="btn" id="failure-close">关闭</button><button type="button" class="btn primary" id="failure-retry">重新尝试</button></div>
+    </div>
+  </div>
 </div>
 
 <script src="remote-core.js"></script>

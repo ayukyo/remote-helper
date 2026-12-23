@@ -8,7 +8,7 @@ if exist "%RH_EXE%" goto run
 where dotnet >nul 2>nul
 if errorlevel 1 (
   echo RemoteHelper is not built yet and the .NET 10 SDK was not found.
-  echo Download and extract RemoteHelper-win-x64.zip from GitHub Actions, then run RemoteHelper.exe directly.
+  echo Download the RemoteHelper-win-x64 artifact from GitHub Actions, extract it, then run the single RemoteHelper.exe directly.
   pause
   exit /b 1
 )

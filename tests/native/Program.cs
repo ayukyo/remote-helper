@@ -47,6 +47,27 @@ internal static class Program
 
     private static string Id(ApiResponse response) => Body(response).GetProperty("record").GetProperty("id").GetString() ?? "";
 
+    private static JsonElement WaitForJob(Backend backend, string jobId, int timeoutMs = 8000)
+    {
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (true)
+        {
+            ApiResponse response = Req(backend, "GET", "/api/prepares/" + jobId);
+            Check(response.Status == 200, "准备任务可以查询", response.Body);
+            JsonElement job = Body(response).GetProperty("job");
+            if (job.GetProperty("status").GetString() is "succeeded" or "failed") return job;
+            if (DateTime.UtcNow >= deadline) throw new Exception("等待准备任务超时：" + response.Body);
+            Thread.Sleep(20);
+        }
+    }
+
+    private static string ConnectAuto(Backend backend, string id, int expectedStatus = 202)
+    {
+        ApiResponse response = Req(backend, "POST", "/api/records/" + id + "/connect", "{}");
+        Check(response.Status == expectedStatus, "自动准备连接返回 " + expectedStatus, response.Body);
+        return Body(response).GetProperty("jobId").GetString() ?? throw new Exception("响应缺少 jobId");
+    }
+
     [STAThread]
     private static int Main()
     {
@@ -81,6 +102,24 @@ internal static class Program
             Check(boot.GetProperty("ok").GetBoolean() && boot.GetProperty("app").GetString() == "remote-helper", "bootstrap ok");
             var r = boot.GetProperty("records")[0];
             Check(r.GetProperty("hasPassword").GetBoolean() && !r.TryGetProperty("passwordProtected", out _), "返回记录仅含 hasPassword");
+        });
+
+        Run("内嵌界面与种子自包含：无需旁文件或数据目录中的资源即可启动", () =>
+        {
+            Check(EmbeddedAssets.HasUi, "三个正式界面资源已嵌入程序集");
+            Check(EmbeddedAssets.TryGetUi("/", out byte[] root, out string rootType) && rootType.StartsWith("text/html") && Encoding.UTF8.GetString(root).Contains("<html", StringComparison.OrdinalIgnoreCase), "根路径返回内嵌 HTML");
+            Check(EmbeddedAssets.TryGetUi("/index.html", out byte[] index, out string contentType) && index.AsSpan().SequenceEqual(root) && contentType == "text/html; charset=utf-8", "index.html 可直接读取");
+            Check(EmbeddedAssets.TryGetUi("/app.js", out byte[] app, out string appType) && app.Length > 1000 && appType == "text/javascript; charset=utf-8", "app.js 已内嵌");
+            Check(EmbeddedAssets.TryGetUi("/remote-core.js", out byte[] core, out string coreType) && core.Length > 1000 && coreType == "text/javascript; charset=utf-8", "remote-core.js 已内嵌");
+            Check(!EmbeddedAssets.TryGetUi("/../seed.json", out _, out _) && !EmbeddedAssets.TryGetUi("/ui/index.html", out _, out _) && !EmbeddedAssets.TryGetUi("/missing.js", out _, out _), "仅允许固定的三个界面资源");
+
+            string dir = NewDir();
+            var backend = new Backend(dir, Token);
+            var boot = Body(Req(backend, "GET", "/api/bootstrap"));
+            var records = boot.GetProperty("records");
+            Check(records.GetArrayLength() == 1 && records[0].GetProperty("alias").GetString() == "示例工作站" && records[0].GetProperty("host").GetString() == "192.0.2.47", "无 seedPath 时从程序集读取默认示例");
+            Check(!File.Exists(Path.Combine(dir, "seed.json")) && !Directory.Exists(Path.Combine(dir, "ui")), "数据目录不落地 seed.json 或 ui 文件夹");
+            Check(File.Exists(Path.Combine(dir, "records.json")), "首次启动仍正常写入本机记录");
         });
 
         Run("健康检查公开；非法 Host/Origin/令牌均被拒绝", () =>
@@ -244,6 +283,173 @@ internal static class Program
             Check(res.Status == 200 && res.Shutdown && Body(res).GetProperty("ok").GetBoolean(), "shutdown");
         });
 
+        Run("自动准备仅接受完整凭据与默认 RDP 端口，失败校验不落盘", () =>
+        {
+            string dir = NewDir();
+            var fake = new ScriptedPreparer();
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (_, _, _) => { }, _ => 1, _ => { },
+                tcpProbe: (_, _, _) => Task.FromResult(false), preparer: fake);
+
+            Check(Add(backend, "{\"host\":\"192.0.2.47\",\"username\":\"demo\",\"autoPrepare\":true}").Status == 400, "无密码不能开启自动准备");
+            Check(Add(backend, "{\"host\":\"192.0.2.47\",\"username\":\"\",\"password\":\"pw\",\"autoPrepare\":true}").Status == 400, "无用户名不能开启自动准备");
+            Check(Add(backend, "{\"host\":\"192.0.2.47\",\"username\":\"demo\",\"password\":\"pw\",\"port\":3390,\"autoPrepare\":true}").Status == 400, "非 3389 不能开启自动准备");
+            Check(Add(backend, JsonSerializer.Serialize(new { host = "192.0.2.47", username = "demo", password = "line1\nline2", autoPrepare = true })).Status == 400, "含换行的密码不能开启自动准备");
+
+            string secret = "Prepare-Native#47";
+            var created = Add(backend, JsonSerializer.Serialize(new { alias = "Orin", host = "192.0.2.47", username = "demo", password = secret, autoPrepare = true }));
+            Check(created.Status == 201 && Body(created).GetProperty("record").GetProperty("autoPrepare").GetBoolean() && !created.Body.Contains(secret), "有效记录保存自动准备选项");
+            string id = Id(created);
+            string recordPath = Path.Combine(dir, "records.json");
+            string before = File.ReadAllText(recordPath);
+            Check(Req(backend, "PUT", "/api/records/" + id, "{\"password\":\"\"}").Status == 400, "保留自动准备时不能清空密码");
+            Check(Req(backend, "PUT", "/api/records/" + id, "{\"username\":\"\"}").Status == 400, "保留自动准备时不能清空用户名");
+            Check(Req(backend, "PUT", "/api/records/" + id, "{\"port\":3390}").Status == 400, "保留自动准备时不能改端口");
+            Check(File.ReadAllText(recordPath) == before, "被拒绝的更新不落盘");
+            var plain = Req(backend, "PUT", "/api/records/" + id, "{\"password\":\"\",\"autoPrepare\":false}");
+            Check(plain.Status == 200 && !Body(plain).GetProperty("record").GetProperty("autoPrepare").GetBoolean() && !Body(plain).GetProperty("record").GetProperty("hasPassword").GetBoolean(), "关闭自动准备后可清空密码变回普通连接");
+            Check(fake.Calls == 0, "保存和编辑不会开始 SSH 准备");
+        });
+
+        Run("自动准备异步推进：去重、运行中锁定、成功才启动并计数，记录并固定 SSH 指纹", () =>
+        {
+            string dir = NewDir();
+            var writes = new List<(string target, string user, string password)>();
+            var launches = new List<string>();
+            string secret = "Prepare-Native#48";
+            var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fake = new ScriptedPreparer();
+            fake.Handler = async (request, progress, trust, _) =>
+            {
+                Check(request.Host == "192.0.2.47" && request.RdpPort == 3389 && request.Username == "demo" && request.Password == secret && request.PinnedHostKey is null, "首次准备收到完整的连接信息");
+                Check(trust("first-fingerprint"), "首次记录 SSH 指纹");
+                progress("configure", "正在启用远程桌面并保护连接…");
+                started.TrySetResult(true);
+                await release.Task.ConfigureAwait(false);
+                return new PrepareOutcome("verify", "远程桌面配置完成", false, true, true, true, true);
+            };
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (t, u, p) => writes.Add((t, u, p)), r => { launches.Add(r); return 123; }, _ => { },
+                tcpProbe: (_, _, _) => Task.FromResult(false), preparer: fake);
+            string id = Id(Add(backend, JsonSerializer.Serialize(new { alias = "Orin", host = "192.0.2.47", username = "demo", password = secret, autoPrepare = true })));
+            string jobId = ConnectAuto(backend, id);
+            Check(started.Task.Wait(5000), "后台已进入 SSH 准备");
+            Check(fake.Calls == 1, "预检失败后只调用一次准备器");
+            Check(ConnectAuto(backend, id) == jobId && fake.Calls == 1, "相同连接重复点击复用正在执行的任务");
+            var running = Body(Req(backend, "GET", "/api/prepares/" + jobId)).GetProperty("job");
+            Check(running.GetProperty("status").GetString() == "running" && running.GetProperty("stage").GetString() == "configure" && running.GetProperty("message").GetString()!.Contains("远程桌面"), "运行阶段可查询");
+            string before = File.ReadAllText(Path.Combine(dir, "records.json"));
+            var busyEdit = Req(backend, "PUT", "/api/records/" + id, "{\"alias\":\"改名\"}");
+            var busyDelete = Req(backend, "DELETE", "/api/records/" + id);
+            Check(busyEdit.Status == 400 && Body(busyEdit).GetProperty("error").GetProperty("message").GetString()!.Contains("正在准备远程桌面"), "准备中禁止修改", busyEdit.Body);
+            Check(busyDelete.Status == 400 && File.ReadAllText(Path.Combine(dir, "records.json")) == before, "准备中禁止删除且不落盘", busyDelete.Body);
+            Check(launches.Count == 0 && writes.Count == 0, "设备未就绪时不启动 RDP 或写本机凭据");
+            Check(!File.ReadAllText(Path.Combine(dir, "records.json")).Contains(secret), "保存 SSH 指纹时仍不落盘明文密码");
+
+            release.SetResult(true);
+            var done = WaitForJob(backend, jobId);
+            Check(done.GetProperty("status").GetString() == "succeeded" && done.GetProperty("changed").GetBoolean() && done.GetProperty("installed").GetBoolean() && !done.GetProperty("alreadyReady").GetBoolean(), "成功任务携带准备结果", done.GetRawText());
+            var launch = done.GetProperty("launch");
+            Check(launch.GetProperty("command").GetString() == "mstsc /v:192.0.2.47:3389" && launch.GetProperty("record").GetProperty("useCount").GetInt32() == 1, "准备后才启动并计数");
+            Check(writes.Count == 1 && writes[0].target == "TERMSRV/192.0.2.47" && writes[0].user == "demo" && writes[0].password == secret && launches.SequenceEqual(new[] { "192.0.2.47:3389" }), "成功路径只写一次本机凭据并启动一次");
+            Check(!done.GetRawText().Contains(secret) && !File.ReadAllText(Path.Combine(dir, "records.json")).Contains(secret) && !File.ReadAllText(backend.LogPath).Contains(secret), "任务、连接库和日志均不泄露密码");
+            Check(File.ReadAllText(Path.Combine(dir, "records.json")).Contains("first-fingerprint"), "SSH 指纹保存在连接库");
+
+            fake.Handler = (request, _, trust, _) =>
+            {
+                Check(request.PinnedHostKey == "first-fingerprint" && !trust("changed-fingerprint"), "再次连接使用已保存指纹并拒绝变化");
+                throw new ProvisionException("SSH_HOST_KEY_CHANGED", "设备的 SSH 主机指纹与本机记录的不一致，已停止准备。");
+            };
+            string second = ConnectAuto(backend, id);
+            var changed = WaitForJob(backend, second);
+            Check(changed.GetProperty("status").GetString() == "failed" && changed.GetProperty("error").GetProperty("code").GetString() == "SSH_HOST_KEY_CHANGED", "指纹变化任务失败", changed.GetRawText());
+            Check(writes.Count == 1 && launches.Count == 1 && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "指纹变化时不启动、不计数");
+        });
+
+        Run("自动准备已有 RDP 监听时跳过 SSH，仍启动并计数", () =>
+        {
+            string dir = NewDir();
+            var writes = new List<string>();
+            var launches = new List<string>();
+            var probes = new List<(string host, int port)>();
+            var fake = new ScriptedPreparer { Handler = (_, _, _, _) => throw new Exception("已有监听不应准备") };
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (t, _, _) => writes.Add(t), r => { launches.Add(r); return 1; }, _ => { },
+                tcpProbe: (host, port, _) => { probes.Add((host, port)); return Task.FromResult(true); }, preparer: fake);
+            string id = Id(Add(backend, "{\"host\":\"ready.example\",\"username\":\"u\",\"password\":\"pw\",\"autoPrepare\":true}"));
+            var job = WaitForJob(backend, ConnectAuto(backend, id));
+            Check(job.GetProperty("status").GetString() == "succeeded" && job.GetProperty("alreadyReady").GetBoolean() && !job.GetProperty("changed").GetBoolean(), "报告已有监听且未修改", job.GetRawText());
+            Check(probes.SequenceEqual(new[] { ("ready.example", 3389) }) && fake.Calls == 0, "只探测目标 3389，不运行 SSH");
+            Check(launches.SequenceEqual(new[] { "ready.example:3389" }) && writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "已有监听仍需要启动且启动成功才计数");
+        });
+
+        Run("PTY 标记解析：忽略横幅与命令回显，跨数据块读取真实退出码", () =>
+        {
+            const string id = "c0ffee42";
+            const string marker = "__RH_" + id + "__";
+            var output = new StringBuilder();
+            RemoteProvisioner.AppendShellOutput(output, "Welcome to Ubuntu 22.04.5 LTS\r\nLast login: Wed Dec 23 04:53:18 2026\r\n");
+            RemoteProvisioner.AppendShellOutput(output, "demo@tegra-ubuntu:~$ stty -echo; rc=$?; printf '\\n__%s%s__:%s\\n' 'RH_' '" + id + "' \"$rc\"\r\n");
+            RemoteProvisioner.AppendShellOutput(output, "\r\n");
+            Check(!RemoteProvisioner.TryReadShellExitCode(output, marker).HasValue, "回显中的 marker 片段不形成结果");
+            RemoteProvisioner.AppendShellOutput(output, "__RH_");
+            RemoteProvisioner.AppendShellOutput(output, id);
+            Check(!RemoteProvisioner.TryReadShellExitCode(output, marker).HasValue, "半个 marker 不提前返回");
+            RemoteProvisioner.AppendShellOutput(output, "__:0");
+            Check(!RemoteProvisioner.TryReadShellExitCode(output, marker).HasValue, "换行前不返回");
+            RemoteProvisioner.AppendShellOutput(output, "\r\ndemo@tegra-ubuntu:~$ ");
+            Check(RemoteProvisioner.TryReadShellExitCode(output, marker) == 0, "分块拼接后读取真实 0 退出码");
+
+            var failure = new StringBuilder("__RH_" + id + "__:32\r\n");
+            Check(RemoteProvisioner.TryReadShellExitCode(failure, marker) == 32, "传递远端非零退出码");
+            Check(!RemoteProvisioner.TryReadShellExitCode(new StringBuilder("__RH_" + id + "__:999999999999\n"), marker).HasValue, "拒绝溢出退出码");
+            Check(!RemoteProvisioner.TryReadShellExitCode(new StringBuilder("__RH_other__:0\r\n"), marker).HasValue, "不匹配其他命令的标记");
+        });
+
+        Run("自动准备失败保留记录并给出原因，不启动不计数，可以重试", () =>
+        {
+            string dir = NewDir();
+            var writes = new List<string>();
+            var launches = new List<string>();
+            string secret = "Prepare-Native#49";
+            var fake = new ScriptedPreparer();
+            fake.Handler = (_, progress, _, _) =>
+            {
+                progress("install", "正在安装 GNOME 远程桌面，可能需要几分钟…");
+                throw new ProvisionException("SUDO_DENIED", "无法取得设备的 sudo 权限。请检查该用户的 sudo 权限和已保存密码。");
+            };
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (t, _, _) => writes.Add(t), r => { launches.Add(r); return 1; }, _ => { },
+                tcpProbe: (_, _, _) => Task.FromResult(false), preparer: fake);
+            string id = Id(Add(backend, JsonSerializer.Serialize(new { host = "deny.example", username = "demo", password = secret, autoPrepare = true })));
+            var failed = WaitForJob(backend, ConnectAuto(backend, id));
+            var error = failed.GetProperty("error");
+            Check(failed.GetProperty("status").GetString() == "failed" && error.GetProperty("code").GetString() == "SUDO_DENIED" && error.GetProperty("message").GetString()!.Contains("sudo 权限") && failed.GetProperty("stage").GetString() == "install", "失败携带阶段、原因和处理建议", failed.GetRawText());
+            var records = Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records");
+            Check(records.GetArrayLength() == 1 && records[0].GetProperty("autoPrepare").GetBoolean() && records[0].GetProperty("hasPassword").GetBoolean() && records[0].GetProperty("useCount").GetInt32() == 0, "失败保留记录和自动准备设置，不计数");
+            Check(writes.Count == 0 && launches.Count == 0 && !failed.GetRawText().Contains(secret) && !File.ReadAllText(Path.Combine(dir, "records.json")).Contains(secret), "失败不启动、不写本机凭据、不泄露密码");
+
+            fake.Handler = (_, _, _, _) => Task.FromResult(new PrepareOutcome("verify", "远程桌面已就绪", false, false, true, true, true));
+            var retried = WaitForJob(backend, ConnectAuto(backend, id));
+            Check(retried.GetProperty("status").GetString() == "succeeded" && launches.SequenceEqual(new[] { "deny.example:3389" }) && writes.Count == 1, "失败后可重试成功");
+        });
+
+        Run("设备准备成功后桌面启动失败报告 LAUNCH_FAILED，重试不重复准备", () =>
+        {
+            string dir = NewDir();
+            bool failLaunch = true;
+            bool listening = false;
+            var cleaned = new List<string>();
+            var fake = new ScriptedPreparer { Handler = (_, _, _, _) => Task.FromResult(new PrepareOutcome("verify", "远程桌面已就绪", false, true, true, true, true)) };
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (_, _, _) => { }, _ => { if (failLaunch) throw new FileNotFoundException("找不到 Windows 远程桌面程序 mstsc.exe。"); return 1; }, cleaned.Add,
+                tcpProbe: (_, _, _) => Task.FromResult(listening), preparer: fake);
+            string id = Id(Add(backend, "{\"host\":\"launch.example\",\"username\":\"u\",\"password\":\"pw\",\"autoPrepare\":true}"));
+            var failed = WaitForJob(backend, ConnectAuto(backend, id));
+            Check(failed.GetProperty("status").GetString() == "failed" && failed.GetProperty("error").GetProperty("code").GetString() == "LAUNCH_FAILED" && failed.GetProperty("stage").GetString() == "launch" && failed.GetProperty("error").GetProperty("message").GetString()!.Contains("mstsc.exe"), "桌面启动失败单独报告原因", failed.GetRawText());
+            Check(cleaned.SequenceEqual(new[] { "TERMSRV/launch.example" }) && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 0, "启动失败清理本次凭据且不计数");
+            failLaunch = false;
+            listening = true;
+            var retried = WaitForJob(backend, ConnectAuto(backend, id));
+            Check(retried.GetProperty("status").GetString() == "succeeded" && fake.Calls == 1 && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "设备已开监听后重试只启动桌面");
+        });
+
         Run("真实 Windows 凭据写入/读取/删除（临时目标，不触碰 TERMSRV）", () =>
         {
             string target = "RemoteHelper.SelfTest." + Guid.NewGuid().ToString("N");
@@ -266,5 +472,19 @@ internal static class Program
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");
         return _failed == 0 ? 0 : 1;
+    }
+}
+
+internal sealed class ScriptedPreparer : IRemotePreparer
+{
+    private int _calls;
+    public int Calls => Volatile.Read(ref _calls);
+    public Func<PrepareRequest, Action<string, string>, Func<string, bool>, CancellationToken, Task<PrepareOutcome>> Handler { get; set; } =
+        (_, _, _, _) => Task.FromException<PrepareOutcome>(new InvalidOperationException("测试未设置准备器行为"));
+
+    public Task<PrepareOutcome> PrepareAsync(PrepareRequest request, Action<string, string> progress, Func<string, bool> trustHostKey, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _calls);
+        return Handler(request, progress, trustHostKey, cancellationToken);
     }
 }

@@ -42,37 +42,19 @@ try {
             '-p:DebugType=None',
             '-p:DebugSymbols=false'
         )
-        $required = @(
-            'RemoteHelper.exe',
-            'seed.json',
-            'ui\index.html',
-            'ui\app.js',
-            'ui\remote-core.js'
-        )
-        foreach ($rel in $required) {
-            $file = Join-Path $outDir $rel
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-                throw "Published package is missing $rel"
-            }
+        $exe = Join-Path $outDir 'RemoteHelper.exe'
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw 'Published output is missing RemoteHelper.exe'
         }
-        $zip = Join-Path $root "dist\RemoteHelper-$Runtime.zip"
-        if (Test-Path -LiteralPath $zip) {
-            Remove-Item -LiteralPath $zip -Force
+        # UI and seed are embedded in the main assembly; ship one standalone EXE.
+        $releaseDir = Join-Path $root 'dist'
+        $singleExe = Join-Path $releaseDir 'RemoteHelper.exe'
+        if (Test-Path -LiteralPath $singleExe) {
+            Remove-Item -LiteralPath $singleExe -Force
         }
-        # The freshly published executable may be scanned by antivirus for a moment.
-        $archived = $false
-        for ($attempt = 1; $attempt -le 4 -and -not $archived; $attempt++) {
-            try {
-                Compress-Archive -Path (Join-Path $outDir '*') -DestinationPath $zip -CompressionLevel Optimal -ErrorAction Stop
-                $archived = $true
-            }
-            catch {
-                if ($attempt -eq 4) { throw }
-                Start-Sleep -Seconds (2 * $attempt)
-            }
-        }
-        Write-Host "Published: $outDir"
-        Write-Host "Archive:   $zip"
+        Copy-Item -LiteralPath $exe -Destination $singleExe
+        $size = (Get-Item -LiteralPath $singleExe).Length
+        Write-Host "Published: $singleExe ($size bytes)"
     }
 }
 finally {

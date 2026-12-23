@@ -36,13 +36,13 @@ jobs:
       - name: Native backend tests (DPAPI and credential manager)
         run: dotnet run --project tests/native/RemoteHelper.Tests.csproj -c Release
 
-      - name: Publish portable Windows package
+      - name: Publish standalone Windows EXE
         shell: powershell
         run: .\scripts\build.ps1 -Task Publish
 
       - uses: actions/upload-artifact@v4
         with:
           name: RemoteHelper-win-x64
-          path: dist/RemoteHelper-win-x64.zip
+          path: dist/RemoteHelper.exe
           if-no-files-found: error
           retention-days: 14
