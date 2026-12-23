@@ -7,12 +7,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    concurrency:
+      group: publish-release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -40,9 +43,42 @@ jobs:
         shell: powershell
         run: .\scripts\build.ps1 -Task Publish
 
+      - name: Read release version
+        id: version
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $packageVersion = (Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json).version
+          $project = Get-Content -Raw -LiteralPath src/RemoteHelper/RemoteHelper.csproj
+          $projectVersion = [regex]::Match($project, '<Version>([^<]+)</Version>').Groups[1].Value
+          if (-not $packageVersion -or $packageVersion -ne $projectVersion) {
+            throw "Release version mismatch: package.json=$packageVersion, csproj=$projectVersion"
+          }
+          "tag=v$packageVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - uses: actions/upload-artifact@v4
         with:
           name: RemoteHelper-win-x64
           path: dist/RemoteHelper.exe
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          token: ${{ github.token }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Remote Helper ${{ steps.version.outputs.tag }}
+          body: |
+            Windows 10 / 11 x64 单文件自包含版本，无需安装 .NET 或 Node。
+
+            - 下载本页 Assets 中的 `RemoteHelper.exe` 后双击运行。
+            - 构建提交：`${{ github.sha }}`
+            - CI 运行：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: dist/RemoteHelper.exe
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          generate_release_notes: true
+          make_latest: true

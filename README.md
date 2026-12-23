@@ -1,6 +1,13 @@
 # Remote Helper · 远程桌面工作台
 
+[![Windows build](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/ayukyo/remote-helper?display_name=tag&sort=semver)](https://github.com/ayukyo/remote-helper/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Windows 10 / 11 x64](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4)
+
 > 记一次，以后一点就走。把常用主机记在本机，搜索或粘贴地址，一键唤起 `mstsc.exe`；Ubuntu GNOME 设备还可以自动准备远程桌面。
+
+[**下载最新正式版 `RemoteHelper.exe`**](https://github.com/ayukyo/remote-helper/releases/latest) · [全部版本](https://github.com/ayukyo/remote-helper/releases) · [反馈问题](https://github.com/ayukyo/remote-helper/issues)
 
 ![Remote Helper 工作台界面](docs/workspace-real.png)
 
@@ -10,13 +17,13 @@
 
 当前正式版 **1.3.0** 是 **WinForms + WebView2 原生桌面应用**。界面和示例已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
 
-1. 从 [GitHub Actions 的 Windows 构建](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)打开最新成功运行的 **`RemoteHelper-win-x64`** 产物并解压一次，得到其中的 `RemoteHelper.exe`；从源码构建时它生成在 `dist\RemoteHelper.exe`。
+1. 打开 [GitHub Releases](https://github.com/ayukyo/remote-helper/releases/latest)，在最新正式版的 **Assets** 下载 `RemoteHelper.exe`。它是免安装单文件，不需要再解压；从源码构建时 EXE 生成在 `dist\RemoteHelper.exe`。
 2. 把单独的 **`RemoteHelper.exe`** 放到任意本地文件夹并双击。首次启动从程序内置种子载入示例 `demo@192.0.2.47:3389`（「示例工作站」，无密码）；之后只从本机数据目录读取你保存的连接，升级替换 EXE 不会清空记录；
 3. 点击卡片上的「连接」，工具将启动系统远程桌面客户端。未保存密码时，在 **Windows 安全提示**里输入密码；
 4. 想免去每次输入：点卡片铅笔 → 填写「密码」→「保存修改」。密码只以 DPAPI 密文保存在本机。
 5. 需要连接 Ubuntu 桌面时，编辑该连接，勾选「自动准备远程桌面」。首次连接可能安装软件包并配置 TLS，所需时间取决于设备网络。
 
-也可以在源码目录双击 **`RemoteHelper.cmd`**：如果已经发布过 `dist\win-x64\RemoteHelper.exe` 就直接启动；否则会检查 .NET 10 SDK，自动执行发布脚本再启动。只下载 CI 产物时不需要这一步。
+也可以在源码目录双击 **`RemoteHelper.cmd`**：如果已经发布过 `dist\win-x64\RemoteHelper.exe` 就直接启动；否则会检查 .NET 10 SDK，自动执行发布脚本再启动。只下载 Releases 里的 EXE 时不需要这一步。
 
 **退出**：直接关闭窗口，或点击界面里的「退出应用」并再次点击确认。程序是单实例的；重复双击入口不会创建第二个后台服务。
 
@@ -130,6 +137,12 @@ npm run test:ui:prototype               # 三套纯前端原型交互
 npm run test:native                     # 原生后台：DPAPI、凭据生命周期、mstsc 编排、逐进程内 API
 ```
 
+### 自动构建与 GitHub Release
+
+- 每次推送到 `main`（或在 `main` 手动触发）都会运行 Windows 流水线：全部测试通过后才发布单文件 EXE，随后上传 14 天有效的 Actions 构建产物，并创建或更新 GitHub Release。Pull Request 只跑测试，不发布。
+- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.3.0`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
+- 维护者可查看 [构建记录](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)；使用者只需从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载，不需要登录 GitHub。
+
 **已经验证的层次**
 
 - 原生后台 **19 项**（`tests/native/Program.cs`）：初始外框为主显示屏的 2/3（含向下取整、小屏下限和非法尺寸）；种子不带密码；内嵌的三个界面资源、默认 HTML 与默认示例可从程序集独立读取，数据目录不落地种子或 `ui` 文件夹；Host/Origin/令牌鉴权拒绝非法值；记录 CRUD、密码保留/更新/清除、输入校验不破坏旧数据；连接计划、非默认端口、IPv6、无密码；启动失败清理与不计数；已部署凭据保护；更新/删除清理旧凭据、撤销重新部署；损坏密文拒绝；退出标记；自动准备的输入约束、被拒绝的编辑不落盘、异步任务轮询与去重、运行中禁止修改删除、成功后启动计数、指纹固定与变化拒绝、已有监听跳过 SSH、失败保留与重试、桌面启动失败分类与清理；真实 Windows 凭据临时写入/读回/删除（临时目标，不触碰 `TERMSRV`）。自动准备使用测试替身验证本机后台编排；PTY 标记解析器另行覆盖登录横幅、命令回显、分块、非零退出码与非法标记。
@@ -164,7 +177,7 @@ remote-helper/
 ├─ scripts/build.ps1            Build / Test / Publish / All
 ├─ ui/                          早期三套设计原型（画廊为入口）
 ├─ docs/                        截图（演示数据）
-├─ .github/workflows/build.yml  Windows 测试、发布与产物上传
+├─ .github/workflows/build.yml  Windows 测试、单文件发布、Artifact 与 GitHub Release
 └─ package.json                 Node 仅用于开发测试脚本
 ```
 
