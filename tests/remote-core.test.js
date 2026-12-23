@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const core = require('../ui/remote-core.js');
+const core = require('../app/ui/remote-core.js');
 
 function fakeStorage() {
   const map = new Map();
@@ -120,6 +120,12 @@ test('helpers format time, mask secrets and find duplicate targets', () => {
   assert.equal(core.relativeTime(null, now), '尚未连接');
   assert.equal(core.relativeTime(now - 8 * 60000, now), '8 分钟前');
   assert.equal(core.relativeTime(now - 3 * 3600000, now), '3 小时前');
+  assert.equal(core.relativeTime(null, now, 'en'), 'Not connected');
+  assert.equal(core.relativeTime(now - 60000, now, 'en'), '1 minute ago');
+  assert.equal(core.relativeTime(now - 8 * 60000, now, 'en'), '8 minutes ago');
+  assert.equal(core.relativeTime(now - 3600000, now, 'en'), '1 hour ago');
+  assert.equal(core.relativeTime(now - 26 * 3600000, now, 'en'), 'Yesterday');
+  assert.equal(core.relativeTime(now - 3 * 86400000, now, 'en'), '3 days ago');
   assert.equal(core.maskPassword('demo'), '••••••');
   assert.equal(core.maskPassword(''), '未缓存');
   assert.equal(core.escapeHTML('<img src=x onerror=1>'), '&lt;img src=x onerror=1&gt;');

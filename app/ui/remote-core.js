@@ -240,17 +240,27 @@
     return q.split(/\s+/).every(function (token) { return haystack.includes(token); });
   }
 
-  function relativeTime(ts, now) {
-    if (!ts) return '尚未连接';
+  function relativeTime(ts, now, lang) {
+    const en = lang === 'en';
+    if (!ts) return en ? 'Not connected' : '尚未连接';
     const current = now || Date.now();
     const diff = current - ts;
-    if (diff < 0) return '刚刚';
+    if (diff < 0) return en ? 'Just now' : '刚刚';
     const minute = 60 * 1000;
-    if (diff < minute) return '刚刚';
-    if (diff < 60 * minute) return Math.floor(diff / minute) + ' 分钟前';
-    if (diff < 24 * 60 * minute) return Math.floor(diff / (60 * minute)) + ' 小时前';
-    if (diff < 48 * 60 * minute) return '昨天';
-    if (diff < 7 * 24 * 60 * minute) return Math.floor(diff / (24 * 60 * minute)) + ' 天前';
+    if (diff < minute) return en ? 'Just now' : '刚刚';
+    if (diff < 60 * minute) {
+      const minutes = Math.floor(diff / minute);
+      return en ? minutes + (minutes === 1 ? ' minute ago' : ' minutes ago') : minutes + ' 分钟前';
+    }
+    if (diff < 24 * 60 * minute) {
+      const hours = Math.floor(diff / (60 * minute));
+      return en ? hours + (hours === 1 ? ' hour ago' : ' hours ago') : hours + ' 小时前';
+    }
+    if (diff < 48 * 60 * minute) return en ? 'Yesterday' : '昨天';
+    if (diff < 7 * 24 * 60 * minute) {
+      const days = Math.floor(diff / (24 * 60 * minute));
+      return en ? days + (days === 1 ? ' day ago' : ' days ago') : days + ' 天前';
+    }
     const d = new Date(ts);
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');

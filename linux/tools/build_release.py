@@ -21,7 +21,7 @@ def build(output: Path) -> Path:
         (ROOT / "README.md", "README.md", 0o644),
         (REPO / "LICENSE", "LICENSE", 0o644),
     ]
-    for name in ("index.html", "app.js", "remote-core.js"):
+    for name in ("index.html", "app.js", "i18n.js", "remote-core.js"):
         files.append((REPO / "app" / "ui" / name, "app/ui/" + name, 0o644))
     for source in sorted((ROOT / "remote_helper").glob("*.py")):
         files.append((source, "remote_helper/" + source.name, 0o644))

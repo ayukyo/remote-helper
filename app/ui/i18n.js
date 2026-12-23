@@ -1,0 +1,419 @@
+/* Remote Helper · 中英文界面。
+ * 业务代码继续输出简体中文作为基线；这里只负责把可见文字和提示属性映射到当前语言。
+ * 用户填写的名称、地址、用户名不经过翻译。 */
+(function (global) {
+  'use strict';
+  const STORAGE_KEY = 'remote-helper.language';
+  const EN = {
+    // 外壳与侧栏
+    'Remote Helper · 远程桌面工作台': 'Remote Helper · Remote Desktop',
+    '侧边栏': 'Sidebar',
+    '新建连接': 'New connection',
+    '我的连接': 'My connections',
+    '连接分类': 'Connection groups',
+    '本机客户端': 'Local client',
+    '记录与密码仅保存在本机': 'Records and passwords stay on this device',
+    '想连哪台设备？': 'Which device do you want?',
+    '点一下「连接」就好，其余都记在本机。': 'Click Connect. Everything else is remembered here.',
+    '搜索名称、地址或用户名…': 'Search by name, address, or username…',
+    '搜索设备': 'Search devices',
+    '清空搜索': 'Clear search',
+    '添加设备': 'Add device',
+    '全部设备': 'All devices',
+    '置顶优先 · 最近使用在前': 'Pinned first · Recently used first',
+    '选择': 'Select',
+    '运行平台': 'Platform',
+    '连接所选': 'Connect selected',
+    '搜索': 'Search',
+    '新建': 'New',
+    '退出应用': 'Exit app',
+
+    // 卡片、分组与空状态
+    '全部': 'All',
+    '置顶常用': 'Pinned',
+    '搜索结果': 'Search results',
+    '未分组': 'Ungrouped',
+    '开发板': 'Dev boards',
+    '实验室': 'Lab',
+    '构建机': 'Build machines',
+    '直连': 'Direct',
+    '未连接': 'Unavailable',
+    '取消置顶': 'Unpin',
+    '置顶': 'Pin',
+    '复制地址': 'Copy address',
+    '编辑': 'Edit',
+    '删除': 'Delete',
+    '缺少远程桌面时自动经 SSH 准备': 'Set up over SSH when Remote Desktop is unavailable',
+    '自动准备': 'Auto setup',
+    '已存密码': 'Password saved',
+    '未存密码': 'No saved password',
+    '准备中': 'Preparing',
+    '启动中': 'Starting',
+    '连接': 'Connect',
+    '已有记录': 'Saved',
+    '· 回车连接': '· Enter to connect',
+    '· 存入本机并连接': '· Save & connect',
+    '· 回车完善信息': '· Enter for details',
+    '新设备': 'New device',
+    '没有找到匹配的设备': 'No matching devices',
+    '还没有设备': 'No devices yet',
+    '换个关键词试试。': 'Try another search.',
+    '添加地址，下次点一下就能连接。': 'Add an address to connect in one click.',
+    '添加地址': 'Add an address',
+    '回车连接': 'Enter to connect',
+    '回车完善信息': 'Enter for details',
+    '存入本机并连接': 'Save & connect',
+
+    // 通知、连接与失败说明
+    '关闭通知': 'Dismiss notification',
+    '操作失败': 'Action failed',
+    '发生未知错误，请重试。': 'Something went wrong. Please try again.',
+    '已复制': 'Copied',
+    '保存失败': 'Couldn’t save',
+    '置顶失败': 'Couldn’t update pin',
+    '已置顶': 'Pinned',
+    '已取消置顶': 'Unpinned',
+    '删除失败': 'Couldn’t delete',
+    '撤销失败': 'Couldn’t undo',
+    '撤销': 'Undo',
+    '记录和已部署的登录凭据已从本机移除': 'The connection and any deployed sign-in credentials were removed from this device',
+    '修改已保存': 'Changes saved',
+    '已保存到本机': 'Saved on this device',
+    '正在准备远程桌面环境': 'Preparing Remote Desktop',
+    '正在连接设备并检查环境…': 'Connecting to the device and checking its environment…',
+    '正在通过 SSH 检查系统与远程桌面状态…': 'Checking the system and Remote Desktop status over SSH…',
+    '远程桌面端口已就绪': 'Remote Desktop port is ready',
+    '远程桌面端口已就绪，无需修改设备': 'Remote Desktop is ready; no device changes needed',
+    '正在安装 GNOME 远程桌面，可能需要几分钟…': 'Installing GNOME Remote Desktop; this may take a few minutes…',
+    '正在准备并解锁设备登录密钥环…': 'Preparing and unlocking the device login keyring…',
+    '正在配置 Jetson 虚拟显示，准备重启图形会话…': 'Configuring the Jetson virtual display and preparing to restart the graphical session…',
+    '无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…': 'Headless display settings saved. Restarting the graphical session and waiting for the virtual display…',
+    '正在为新图形会话恢复登录密钥环…': 'Restoring the login keyring for the new graphical session…',
+    '正在配置远程桌面登录与 TLS…': 'Configuring Remote Desktop sign-in and TLS…',
+    '正在启用远程桌面、保护连接并设置登录账户…': 'Enabling Remote Desktop, securing the connection, and setting up the sign-in account…',
+    '正在启动远程桌面服务…': 'Starting the Remote Desktop service…',
+    '正在确认远程桌面端口已就绪…': 'Checking that the Remote Desktop port is ready…',
+    'Windows 远程桌面': 'Windows Remote Desktop',
+    'Linux 远程桌面': 'Linux Remote Desktop',
+    '未保存密码，请在 FreeRDP 登录窗口中输入凭据。': 'No saved password. Enter your credentials in the FreeRDP sign-in window.',
+    '未保存密码，请在 Windows 安全提示中输入凭据。': 'No saved password. Enter your credentials in the Windows Security prompt.',
+    '启动命令': 'Launch command',
+    '复制命令': 'Copy command',
+    '连接失败': 'Connection failed',
+    '环境准备失败': 'Setup failed',
+    '原因': 'Reason',
+    '复制原因': 'Copy details',
+    '关闭': 'Close',
+    '重新尝试': 'Try again',
+    '失败原因：': 'Reason: ',
+    '处理建议：': 'How to fix: ',
+    '连接会话已失效': 'Session expired',
+    '工作台不可用': 'Workspace unavailable',
+    '重新加载': 'Reload',
+    '未找到应用会话令牌': 'App session token not found',
+    '正在等待应用会话': 'Waiting for the app session',
+    '无法读取本机连接': 'Couldn’t load local connections',
+    '无法重试': 'Couldn’t retry',
+    '这条连接记录已不存在，请刷新后重新选择设备。': 'This connection no longer exists. Refresh and choose a device again.',
+    '这条连接已不存在，未启动远程桌面。': 'This connection no longer exists. Remote Desktop was not launched.',
+    'Windows 远程桌面启动失败。': 'Couldn’t launch Windows Remote Desktop.',
+    '准备或启动远程桌面时发生内部错误，请稍后重试。': 'An internal error occurred while preparing or launching Remote Desktop. Please try again later.',
+    '应用后台响应超时，请稍后重试。': 'The app backend timed out. Please try again.',
+    '应用后台返回错误（HTTP ': 'The app backend returned an error (HTTP ',
+    '没有找到这次环境准备任务，请重试。': 'Couldn’t find this setup job. Please try again.',
+    '设备环境准备失败，请稍后重试。': 'Device setup failed. Please try again later.',
+    '后台准备已完成，但没有返回远程桌面启动结果，请重试。': 'Setup finished, but no Remote Desktop launch result was returned. Please try again.',
+    '会话令牌无效，请重新打开 RemoteHelper。': 'The session token is invalid. Reopen RemoteHelper.',
+    '后台处理请求时发生内部错误，请查看本机日志。': 'The backend encountered an internal error. Check the local log.',
+    '不支持这个请求方法。': 'This request method is not supported.',
+    '找不到这次环境准备任务。': 'Setup job not found.',
+    '没有这个接口或连接记录。': 'API endpoint or connection not found.',
+    '后台未初始化': 'The backend is not ready yet.',
+    '后台内部错误': 'Backend internal error.',
+
+    // 连接失败的处理建议
+    '请检查设备用户名、密码，以及设备是否允许该用户通过 SSH 登录。': 'Check the device username and password, and make sure the device allows this user to sign in over SSH.',
+    '请检查设备是否开机、IP 是否正确、是否在同一网络，以及 SSH（22）是否可达。': 'Check that the device is on and reachable over SSH (port 22), and confirm its IP address and network.',
+    '设备指纹与首次记录不同。请先确认设备是否重装或更换；为安全起见本次没有继续连接。': 'The device fingerprint differs from the saved one. Confirm that it wasn’t reinstalled or replaced. For your security, the connection was stopped.',
+    '自动准备仅使用默认 RDP 端口 3389。请恢复该端口，或关闭自动准备后连接。': 'Automatic setup only supports the default RDP port, 3389. Restore that port or turn off automatic setup before connecting.',
+    '自动准备需要保存设备密码。请编辑连接并补充密码后重试。': 'Automatic setup requires a saved device password. Edit this connection, add the password, and try again.',
+    '设备的远程桌面服务还没有在 3389 端口就绪。请确认桌面已登录、防火墙放行 3389 后重试。': 'Remote Desktop isn’t ready on port 3389 yet. Make sure the desktop is signed in and the firewall allows port 3389, then try again.',
+    '准备操作等待超时，设备可能仍在完成安装。请稍后再试，不要同时反复操作设备。': 'Setup timed out. The device may still be installing. Wait before trying again, and don’t start another setup at the same time.',
+    '这台设备已经有一个准备任务在进行，请等待它结束，不要重复启动。': 'This device already has a setup job in progress. Wait for it to finish instead of starting another.',
+    '请安装发行版提供的 python3-paramiko 后重新启动客户端；也可以关闭自动准备，直接连接已开启远程桌面的设备。': 'Install python3-paramiko from your distribution and restart the client. Alternatively, turn off automatic setup and connect if Remote Desktop is already enabled.',
+    '自动准备仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面。也可以手动开启远程桌面后，用普通连接。': 'Automatic setup only supports an active GNOME desktop on Ubuntu 22.04 or 24.04. You can also enable Remote Desktop manually and use a regular connection.',
+    'Jetson 无屏适配要求该 Ubuntu 账号已设置 GDM 自动登录并使用 Xorg。请先按设备基线核对登录设置，再重试。': 'Headless setup on Jetson requires GDM automatic sign-in for this Ubuntu account and Xorg. Check the sign-in settings against the device baseline, then try again.',
+    '设备没有可用显示输出，但已有自定义 Xorg 或显示布局。本程序不会覆盖它们，请先按设备文档核对或还原。': 'No display output is available, but custom Xorg or display settings already exist. Remote Helper won’t overwrite them. Check or restore them according to the device documentation first.',
+    '请确认设备仍处于已登录的 Xorg 桌面，且该用户的 D-Bus 会话可用，再重试。': 'Confirm that the device is still in a signed-in Xorg desktop and that the user’s D-Bus session is available, then try again.',
+    '设备上已有未知或不完整的密钥环恢复组件，本程序没有覆盖。请先检查已有组件或权限后重试。': 'An unknown or incomplete keyring recovery component already exists on the device. Remote Helper did not overwrite it. Check the existing component and permissions before trying again.',
+    '请确认保存的设备密码与该账号的登录密钥环密码一致，再重试。若设备已经重启或会话已重建，请先在设备上解锁桌面。': 'Confirm that the saved device password matches this account’s login keyring password, then try again. If the device rebooted or the session was rebuilt, unlock the desktop on the device first.',
+    '请检查设备上的 systemd、python3、可用磁盘和 D-Bus 会话；首次安装失败会撤销本次组件，修正后可重试。': 'Check systemd, python3, free disk space, and the D-Bus session on the device. A failed first install rolls back the new component; fix the issue and try again.',
+    '请检查设备的 Xorg 基线、显示布局与用户配置目录权限。本程序不会覆盖未知配置，修正后可重试。': 'Check the device’s Xorg baseline, display layout, and permissions on the user’s config directory. Remote Helper won’t overwrite unknown settings. Try again after fixing them.',
+    '显示配置已准备，但图形会话尚未就绪。请等待设备完成登录后重试；如需人工排查，原配置备份位于 /var/backups/remote-helper/headless-gnome42。': 'Display settings are ready, but the graphical session isn’t ready yet. Wait for the device to finish signing in, then try again. For manual troubleshooting, the original config backup is at /var/backups/remote-helper/headless-gnome42.',
+    '请根据失败原因处理设备后重试；本次没有自动打开远程桌面。': 'Resolve the issue on the device and try again. Remote Desktop was not opened automatically.',
+    '请确认当前用户仍能访问密钥环或私有密钥文件（~/.local/share/remote-helper）；如果系统密钥环已更换，请重新保存该连接的密码。': 'Make sure the current user can still access the keyring or private key file (~/.local/share/remote-helper). If the system keyring changed, save this connection’s password again.',
+    '请确认当前 Windows 用户可以保存凭据，然后重试；也可以清除已保存的密码，改由 Windows 安全提示输入。': 'Make sure the current Windows user can save credentials, then try again. You can also clear the saved password and enter it in the Windows Security prompt instead.',
+    '请确认已安装 FreeRDP 且当前是图形桌面会话（DISPLAY 或 WAYLAND_DISPLAY 可用），然后重试；也可查看 data 目录中的 logs/freerdp.log。': 'Confirm that FreeRDP is installed and you’re in a graphical desktop session (DISPLAY or WAYLAND_DISPLAY is available), then try again. You can also check logs/freerdp.log in the data directory.',
+    '请确认这台电脑可以正常运行 Windows 远程桌面（mstsc.exe），然后重试。': 'Make sure Windows Remote Desktop (mstsc.exe) can run on this PC, then try again.',
+    '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。': 'Check that the device is on and reachable on the network, and that Remote Desktop is enabled, then try again.',
+
+    // 新建 / 编辑连接
+    '粘贴地址即可，其余可以留空。': 'Paste an address. Everything else is optional.',
+    '设备地址': 'Device address',
+    'demo@192.0.2.47 或 demo:密码@192.0.2.47': 'demo@192.0.2.47 or demo:password@192.0.2.47',
+    '名称': 'Name',
+    '留空则用地址': 'Leave blank to use the address',
+    '端口': 'Port',
+    '用户名': 'Username',
+    '默认 Administrator': 'Default: Administrator',
+    '密码': 'Password',
+    '可留空，之后需要时再输入': 'Optional; enter later when needed',
+    '显示': 'Show',
+    '隐藏': 'Hide',
+    '清除已保存的密码': 'Clear saved password',
+    '自动准备远程桌面': 'Set up Remote Desktop automatically',
+    '需要时通过 SSH 自动配置，可能要几分钟。': 'Configures it over SSH when needed; may take a few minutes.',
+    '支持范围与注意事项': 'Supported systems & notes',
+    '密码与权限说明': 'Password & permissions',
+    '密码不会写进前端页面。': 'Passwords never go into the front-end page.',
+    '通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389）。一般仅配置用户级远程桌面；Jetson Orin NX 无屏原厂基线还会配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。': 'Prepares an active GNOME desktop on Ubuntu 22.04 / 24.04 over SSH port 22 (RDP 3389). Usually only user-level Remote Desktop is configured. On a headless Jetson Orin NX factory baseline, it also sets up a virtual display and boot-time keyring unlock, then restarts the graphical session; this may take several minutes.',
+    '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。': 'Sets up GNOME Remote Desktop on Ubuntu 22.04 / 24.04 over SSH port 22 (RDP 3389). A regular desktop needs an active sign-in. A headless Jetson Orin NX / GNOME 42 / Xorg baseline also gets a virtual display and boot-time keyring unlock when needed, followed by a graphical session restart; this may take several minutes.',
+    '密码不会写进前端页面。保存后用 Windows DPAPI 加密在本机；连接时由后台写入 Windows 凭据管理器。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。': 'Passwords never go into the front-end page. Saved passwords are encrypted on this device with Windows DPAPI; when connecting, the backend copies them to Windows Credential Manager. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.',
+    '系统密钥库 + AES-256-GCM': 'System keyring + AES-256-GCM',
+    '本机 0600 密钥文件 + AES-256-GCM': 'Local 0600 key file + AES-256-GCM',
+    '本机加密存储': 'local encrypted storage',
+    '当前用户': 'Current user',
+    '编辑连接': 'Edit connection',
+    '已加密保存': 'Saved encrypted',
+    '留空则保持原密码': 'Leave blank to keep the current password',
+    '仅保存': 'Save only',
+    '取消': 'Cancel',
+    '保存并连接': 'Save & connect',
+    '保存修改': 'Save changes',
+    '保存': 'Save',
+    '处理中…': 'Working…',
+    '没认出这个地址，试试 用户@主机。': 'Couldn’t read that address. Try user@host.',
+    '用户': 'User',
+    '主机': 'Host',
+    '密码已包含': 'Password included',
+    '请填写设备地址': 'Enter a device address',
+    '没认出这个地址，示例：demo@192.0.2.47': 'Couldn’t read that address. Example: demo@192.0.2.47',
+    '端口需要是 1–65535 之间的数字': 'Enter a port number from 1 to 65535',
+    '自动准备需要通过 SSH 登录设备，请先填写用户名': 'Automatic setup needs SSH access to the device. Enter a username first.',
+    '自动准备需要保存设备密码，请填写密码后重试': 'Automatic setup requires a saved device password. Enter the password and try again.',
+    '自动准备仅支持默认 RDP 端口 3389。请改用 3389，或关闭自动准备后连接': 'Automatic setup only supports the default RDP port 3389. Use 3389 or turn off automatic setup.',
+
+    // 退出与关闭
+    '再次点击退出应用': 'Click again to exit',
+    '正在退出…': 'Exiting…',
+    '退出应用失败': 'Couldn’t exit the app',
+    'Remote Helper 已退出': 'Remote Helper has exited',
+    '保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。': 'Saved connections remain on this computer. Any open Remote Desktop windows are managed by the desktop and stay open.',
+
+    // 后台返回的原因（保留诊断信息，不改写用户名、路径或错误代码）
+    'Windows 远程桌面启动失败（模拟）。': 'Windows Remote Desktop failed to start (simulated).',
+    'FreeRDP 启动失败（模拟）。': 'FreeRDP failed to start (simulated).',
+    '找不到这条连接。': 'This connection no longer exists.',
+    '服务内部错误，请查看日志。': 'Internal service error. Check the logs.',
+    '找不到 Windows 远程桌面程序 mstsc.exe。': 'Windows Remote Desktop (mstsc.exe) was not found.',
+    '无法启动 Windows 远程桌面程序 mstsc.exe。': 'Couldn’t start Windows Remote Desktop (mstsc.exe).',
+    '已保存的密码无法用当前 Windows 账户解密（可能换了用户或电脑）。请编辑该连接并重新输入密码。': 'The saved password can’t be decrypted with the current Windows account (the user or computer may have changed). Edit this connection and enter the password again.',
+    'device store unavailable': 'Device store unavailable',
+    '找不到 Remote Helper 的界面资源（app/ui）。': 'Remote Helper interface resources (app/ui) were not found.',
+    'Remote Helper 无法启动': 'Remote Helper couldn’t start',
+    '无法读取本机连接记录；请检查 records.json 是否损坏或权限不足。': 'Couldn’t read local connection records. Check whether records.json is damaged or the permissions are insufficient.',
+    '远程桌面客户端启动失败。': 'Couldn’t start the Remote Desktop client.',
+    '没有检测到设备上已登录的 GNOME 桌面会话。请先登录 Ubuntu 桌面，再重试连接。': 'No signed-in GNOME desktop session was detected on the device. Sign in to the Ubuntu desktop, then try again.',
+    'SSH 登录失败。请检查设备的用户名和已保存密码，并确认设备允许密码方式登录 22 端口。': 'SSH sign-in failed. Check the device username and saved password, and confirm that password sign-in is allowed on port 22.',
+    '无法通过 SSH 连接到设备（22 端口）。请确认设备在线、网络可达且 SSH 服务已开启。': 'Couldn’t connect to the device over SSH (port 22). Confirm that the device is on, reachable on the network, and running SSH.',
+    '无法识别设备当前的桌面环境，未做任何修改。': 'Couldn’t identify the device’s current desktop. No changes were made.',
+    '无法检查设备当前的桌面环境，未做任何修改。': 'Couldn’t inspect the device’s current desktop. No changes were made.',
+    '设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。': 'Remote Desktop is installed, but the grdctl configuration tool is missing, so automatic setup can’t continue.',
+    '无法确认 Jetson 上的桌面用户，未做任何修改。': 'Couldn’t identify the desktop user on the Jetson. No changes were made.',
+    '无法读取 Jetson 的登录密钥环状态，未做任何修改。请确认桌面已登录且用户会话总线可用后重试。': 'Couldn’t read the Jetson login keyring status. No changes were made. Confirm that the desktop is signed in and the user session bus is available, then try again.',
+    '无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。': 'Couldn’t read the Jetson xrandr display outputs. No changes were made. Confirm that this is a signed-in Xorg desktop session.',
+    '检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。': 'The Jetson has no available display output, but its Xorg or monitors.xml isn’t a known baseline. No changes were made. Automatic setup only handles headless devices with the stock Xorg and no existing monitors.xml.',
+    '无法为远端凭据输入关闭终端回显，已停止自动准备。': 'Couldn’t disable terminal echo for remote credential input. Automatic setup stopped.',
+    '无法取得设备的 sudo 权限。请检查该用户的 sudo 权限和已保存密码。': 'Couldn’t obtain sudo access on the device. Check this user’s sudo permissions and saved password.',
+    'GNOME 远程桌面组件安装失败。请确认设备有可用的 Ubuntu 软件源，或稍后重试。': 'Couldn’t install GNOME Remote Desktop. Confirm that the device has working Ubuntu package sources, or try again later.',
+    '无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。': 'Headless display settings were saved, but GDM couldn’t be restarted. The backup is at /var/backups/remote-helper/headless-gnome42. Check the device’s graphical session and try again.',
+    '无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。': 'Headless display settings were saved, but the graphical session or virtual display isn’t ready after automatic sign-in. Wait for the device to finish signing in and try again. The original configuration backup is at /var/backups/remote-helper/headless-gnome42.',
+    '远程桌面服务启动失败。设备的桌面会话可能已退出，请重新登录桌面后再试。': 'Couldn’t start the Remote Desktop service. The device’s desktop session may have ended; sign in to the desktop again and retry.',
+    '准备远程桌面时发生错误，设备可能只完成了部分配置。请查看本机日志后重试。': 'An error occurred while preparing Remote Desktop, and the device may be only partially configured. Check the local logs and try again.',
+    '无法上传远程准备脚本，未修改设备。': 'Couldn’t upload the remote setup script. No changes were made to the device.',
+    '设备执行准备步骤超时或 SSH 会话中断，请确认设备网络和桌面会话正常后重试。': 'The setup steps timed out or the SSH session disconnected. Confirm that the device’s network and desktop session are working, then try again.',
+    '准备远程桌面时发生错误，设备可能只完成了部分配置。请稍后重试。': 'An error occurred while preparing Remote Desktop, and the device may be only partially configured. Try again later.',
+    '找不到 FreeRDP。请安装 freerdp2-x11（Ubuntu 22.04）或 freerdp3-x11（Ubuntu 24.04）后重试。': 'FreeRDP wasn’t found. Install freerdp2-x11 (Ubuntu 22.04) or freerdp3-x11 (Ubuntu 24.04), then try again.',
+    '没有检测到图形桌面（DISPLAY）。请在 Linux 图形会话或 WSLg 中运行 RemoteHelper。': 'No graphical desktop (DISPLAY) was detected. Run RemoteHelper in a Linux graphical session or WSLg.',
+    '系统密钥库不可用，无法按要求保存密码。': 'The system keyring is unavailable, so the password can’t be saved as requested.',
+    '本机密钥文件已损坏，原连接记录中的密码无法解密。': 'The local key file is damaged, so the password in the saved connection can’t be decrypted.',
+    '无法加密并保存设备密码。': 'Couldn’t encrypt and save the device password.',
+    '这条连接没有保存密码。': 'This connection has no saved password.',
+    '加密这条记录所用的系统密钥库当前不可用。': 'The system keyring used to encrypt this connection is currently unavailable.',
+    '保存的密码无法解密；可能密钥库被重置或文件已更换。请编辑连接后重新保存密码。': 'The saved password can’t be decrypted; the keyring may have been reset or the file replaced. Edit this connection and save the password again.'
+  };
+
+  const patterns = [
+    [/^已启动 (.+)$/, (m) => 'Started ' + (EN[m[1]] || m[1])],
+    [/^已删除「(.+)」$/, (m) => 'Deleted “' + m[1] + '”'],
+    [/^(.+?) 随时可以一键连接$/, (m) => m[1] + ' is ready to connect in one click'],
+    [/^默认 (.+)$/, (m) => 'Default: ' + (EN[m[1]] || m[1])],
+    [/^无法启动 FreeRDP：(.+)$/, (m) => 'Couldn’t start FreeRDP: ' + m[1]],
+    [/^无法初始化本机密码保护：(.+)$/, (m) => 'Couldn’t initialize local password protection: ' + m[1]],
+    [/^取消置顶 (.+)$/, (m) => 'Unpin ' + m[1]],
+    [/^置顶 (.+)$/, (m) => 'Pin ' + m[1]],
+    [/^复制地址 (.+)$/, (m) => 'Copy address ' + m[1]],
+    [/^编辑 (.+)$/, (m) => 'Edit ' + m[1]],
+    [/^删除 (.+)$/, (m) => 'Delete ' + m[1]],
+    [/^错误代码  (.+)$/, (m) => 'Error code  ' + m[1]],
+    [/^缺少会话令牌，请关闭窗口后重新运行 (.+?)。$/, (m) => 'Missing session token. Close this window and reopen ' + m[1] + '.'],
+    [/^无法连接到应用后台，请关闭窗口后重新运行 (.+?)。$/, (m) => 'Couldn’t reach the app backend. Close this window and reopen ' + m[1] + '.'],
+    [/^请关闭此窗口，重新运行 (.+?) 打开桌面应用。$/, (m) => 'Close this window and reopen ' + m[1] + ' to start the desktop app.'],
+    [/^需要再次连接时，重新运行 (.+?)。$/, (m) => 'To connect again, reopen ' + m[1] + '.'],
+    [/^应用后台返回错误（HTTP (\d+)）。$/, (m) => 'The app backend returned an error (HTTP ' + m[1] + ').'],
+    [/^保存后由(.+?)加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 \/etc\/gnome-rdp\/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。$/, (m) => 'Saved passwords are encrypted in the private local data directory by ' + (EN[m[1]] || m[1]) + '; when connecting, only the backend passes them to FreeRDP over standard input, never on the command line. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.']
+  ];
+
+  let memoryLanguage = 'zh';
+  let current = 'zh';
+  let observer = null;
+  const origins = new WeakMap();
+
+  function normalize(lang) { return lang === 'en' ? 'en' : 'zh'; }
+  function loadLanguage() {
+    try { return normalize(global.localStorage && global.localStorage.getItem(STORAGE_KEY)); }
+    catch (e) { return memoryLanguage; }
+  }
+  function saveLanguage(lang) {
+    memoryLanguage = lang;
+    try { if (global.localStorage) global.localStorage.setItem(STORAGE_KEY, lang); } catch (e) { /* 存储被禁用时仅在本次会话生效 */ }
+  }
+  function core(text) {
+    if (Object.prototype.hasOwnProperty.call(EN, text)) return EN[text];
+    for (const [pattern, format] of patterns) {
+      const match = text.match(pattern);
+      if (match) return format(match);
+    }
+    return text;
+  }
+  function translate(raw) {
+    if (current !== 'en' || !raw || !/[\u3400-\u9fff]/.test(raw)) return raw;
+    const match = raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    const translated = core(match[2]);
+    return translated === match[2] ? raw : match[1] + translated + match[3];
+  }
+  function skipElement(el) {
+    return !el || el.nodeType !== 1 ? false : !!el.closest('[data-no-translate]');
+  }
+  function textNode(node) {
+    const entry = origins.get(node);
+    if (current === 'zh') {
+      if (!entry) return;
+      const value = node.nodeValue;
+      const original = value === entry.rendered ? entry.source : value;
+      if (value !== entry.rendered) origins.delete(node);
+      if (original !== null && node.nodeValue !== original) node.nodeValue = original;
+      return;
+    }
+    if (entry && node.nodeValue === entry.rendered) return;
+    const source = node.nodeValue;
+    const rendered = translate(source);
+    if (rendered === source) { origins.delete(node); return; }
+    origins.set(node, { source: source, rendered: rendered });
+    node.nodeValue = rendered;
+  }
+  const ATTRIBUTES = ['placeholder', 'title', 'aria-label'];
+  function attribute(el, name) {
+    if (!el.hasAttribute(name)) return;
+    let entries = origins.get(el);
+    const key = '@' + name;
+    const entry = entries && entries[key];
+    if (current === 'zh') {
+      if (!entry) return;
+      if (el.getAttribute(name) === entry.rendered) el.setAttribute(name, entry.source);
+      else { delete entries[key]; if (!Object.keys(entries).length) origins.delete(el); }
+      return;
+    }
+    if (entry && el.getAttribute(name) === entry.rendered) return;
+    const source = el.getAttribute(name);
+    const rendered = translate(source);
+    if (rendered === source) {
+      if (entries) { delete entries[key]; if (!Object.keys(entries).length) origins.delete(el); }
+      return;
+    }
+    entries = entries || {};
+    entries[key] = { source: source, rendered: rendered };
+    origins.set(el, entries);
+    el.setAttribute(name, rendered);
+  }
+  function walk(root) {
+    if (!root) return;
+    if (root.nodeType === 3) { if (!skipElement(root.parentElement)) textNode(root); return; }
+    if (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11) return;
+    if (root.nodeType === 1 && skipElement(root)) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        if (node.nodeType === 1) return skipElement(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+        const parent = node.parentElement;
+        if (!parent || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    let node = walker.currentNode;
+    while (node) {
+      if (node.nodeType === 3) textNode(node);
+      else ATTRIBUTES.forEach(name => attribute(node, name));
+      node = walker.nextNode();
+    }
+  }
+  function buttons() {
+    document.querySelectorAll('[data-language]').forEach(btn => {
+      btn.setAttribute('aria-pressed', btn.dataset.language === current ? 'true' : 'false');
+    });
+  }
+  function setLanguage(lang, persist) {
+    current = normalize(lang);
+    if (persist !== false) saveLanguage(current);
+    document.documentElement.lang = current === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.dataset.language = current;
+    if (!observer) walk(document);
+    else {
+      // 切换时先恢复/应用已有节点；之后业务重绘出的中文由观察器接管。
+      walk(document.body || document.documentElement);
+      const title = document.querySelector('title');
+      if (title) walk(title);
+    }
+    buttons();
+    return current;
+  }
+  function init() {
+    if (observer) return current;
+    current = loadLanguage();
+    observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.type === 'childList') record.addedNodes.forEach(walk);
+        else if (record.type === 'characterData') {
+          if (record.target.nodeType === 3 && !skipElement(record.target.parentElement)) textNode(record.target);
+        } else if (record.type === 'attributes') {
+          if (!skipElement(record.target)) attribute(record.target, record.attributeName);
+        }
+      }
+    });
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRIBUTES
+    });
+    document.documentElement.lang = current === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.dataset.language = current;
+    buttons();
+    return current;
+  }
+
+  global.RemoteHelperI18n = {
+    init: init,
+    setLanguage: setLanguage,
+    normalize: normalize,
+    t: text => translate(text),
+    get language() { return current; },
+    storageKey: STORAGE_KEY
+  };
+})(window);

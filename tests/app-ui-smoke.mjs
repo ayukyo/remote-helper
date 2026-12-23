@@ -17,7 +17,8 @@ const base = pathToFileURL(path.join(root, 'app', 'ui')).href;
 const TOKEN = 'test-token-4f9a';
 
 // Injected before app.js runs. Keeps only the public record fields the real API returns.
-function mockServer(expectedToken) {
+function mockServer(expectedToken, platform = 'windows') {
+  const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
     nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], failNext: null, roundTripDelay: 20,
@@ -31,6 +32,10 @@ function mockServer(expectedToken) {
   };
   window.__mock = store;
   const clone = v => JSON.parse(JSON.stringify(v));
+  const commandFor = record => {
+    const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
+    return (isLinux ? 'xfreerdp /v:' : 'mstsc /v:') + host + ':' + record.port;
+  };
   const reply = (status, payload) => new Promise(resolve => setTimeout(() => resolve({ ok: status >= 200 && status < 300, status, text: () => Promise.resolve(JSON.stringify(payload)) }), store.roundTripDelay));
   const fail = (status, code, message) => reply(status, { ok: false, error: { code: code, message: message } });
   window.fetch = async function (requestUrl, options) {
@@ -51,7 +56,11 @@ function mockServer(expectedToken) {
       const f = store.failNext; store.failNext = null;
       return fail(f.status || 500, f.code || 'ERROR', f.message || '模拟错误');
     }
-    if (method === 'GET' && url === '/api/bootstrap') return reply(200, { ok: true, records: clone(store.records) });
+    if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
+      ok: true,
+      ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
+      records: clone(store.records)
+    });
     if (method === 'POST' && url === '/api/records') {
       const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
@@ -61,7 +70,7 @@ function mockServer(expectedToken) {
     if (method === 'POST' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
-      if (store.failConnect) return fail(500, 'LAUNCH_FAILED', 'Windows 远程桌面启动失败（模拟）。');
+      if (store.failConnect) return fail(500, 'LAUNCH_FAILED', isLinux ? 'FreeRDP 启动失败（模拟）。' : 'Windows 远程桌面启动失败（模拟）。');
       if (record.autoPrepare) {
         const job = { id: 'prepare-' + (store.nextJob++), recordId: record.id, status: 'preparing', message: '正在连接设备并检查环境…', polls: 0 };
         store.jobs[job.id] = job;
@@ -69,8 +78,7 @@ function mockServer(expectedToken) {
       }
       record.lastConnectedAt = Date.now();
       record.useCount = (record.useCount || 0) + 1;
-      const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
-      return reply(200, { ok: true, record: clone(record), command: 'mstsc /v:' + host + ':' + record.port });
+      return reply(200, { ok: true, record: clone(record), command: commandFor(record) });
     }
     m = /^\/api\/prepares\/([^/]+)$/.exec(url);
     if (method === 'GET' && m) {
@@ -83,11 +91,10 @@ function mockServer(expectedToken) {
         return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'failed', message: '环境准备失败', error: clone(store.failPrepare) } });
       }
       if (job.polls < 2) return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'preparing', message: '正在检查并配置远程桌面…' } });
-      if (store.failConnectOnLaunch) return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'failed', message: '远程桌面启动失败', error: { code: 'LAUNCH_FAILED', message: '环境已就绪，但 Windows 远程桌面启动失败（模拟）。' } } });
+      if (store.failConnectOnLaunch) return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'failed', message: '远程桌面启动失败', error: { code: 'LAUNCH_FAILED', message: isLinux ? '环境已就绪，但 FreeRDP 启动失败（模拟）。' : '环境已就绪，但 Windows 远程桌面启动失败（模拟）。' } } });
       record.lastConnectedAt = Date.now();
       record.useCount = (record.useCount || 0) + 1;
-      const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
-      return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'succeeded', message: '远程桌面已就绪', launch: { ok: true, record: clone(record), command: 'mstsc /v:' + host + ':' + record.port } } });
+      return reply(200, { ok: true, job: { id: job.id, recordId: job.recordId, status: 'succeeded', message: '远程桌面已就绪', launch: { ok: true, record: clone(record), command: commandFor(record) } } });
     }
     m = /^\/api\/records\/([^/]+)\/restore$/.exec(url);
     if (method === 'POST' && m) {
@@ -185,12 +192,12 @@ async function waitFor(c, expr, label, timeout = 5000) {
   throw new Error('timeout waiting for ' + (label || expr) + ' (last=' + last + ')\nproblems: ' + pipe.problems.join('\n'));
 }
 async function openPage(options = {}) {
-  const { token = TOKEN, hash = true, mock = true } = options;
+  const { token = TOKEN, hash = true, mock = true, platform = 'windows' } = options;
   const { targetId } = await sendPipe('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await sendPipe('Target.attachToTarget', { targetId, flatten: true });
   const c = new Page(targetId, sessionId);
   await c.send('Runtime.enable'); await c.send('Page.enable');
-  if (mock) await c.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockServer.toString() + ')(' + JSON.stringify(TOKEN) + ');' });
+  if (mock) await c.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockServer.toString() + ')(' + JSON.stringify(TOKEN) + ',' + JSON.stringify(platform) + ');' });
   await c.send('Page.navigate', { url: base + '/index.html' + (hash && token ? '#token=' + encodeURIComponent(token) : '') });
   let ready = false;
   for (let i = 0; i < 80; i++) { await sleep(100); try { if (await ev(c, 'document.readyState') === 'complete') { ready = true; break; } } catch {} }
@@ -218,16 +225,18 @@ async function scenario(name, fn) {
 }
 
 async function main() {
-  await scenario('启动：令牌认证、卡片/导航/统计来自后台，hash 已清理', async open => {
+  await scenario('启动：令牌认证、卡片/导航/列表计数来自后台，页面保持简洁', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, '5 cards');
     assert.equal(await ev(c, 'location.hash'), '');
     assert.equal(await ev(c, "sessionStorage.getItem('remote-helper.session.token')"), null, '令牌不写入 sessionStorage');
     assert.equal(await ev(c, 'document.documentElement.innerHTML.includes(' + q(TOKEN) + ')'), false, '令牌不出现在页面 DOM');
-    assert.equal(await text(c, '#stat-total'), '5');
-    assert.equal(await text(c, '#stat-pinned'), '2');
+    assert.equal(await text(c, '#list-count'), '5');
     assert.equal(await text(c, '#list-title'), '全部设备');
     assert.equal(await count(c, '#nav .nav-item'), 6, '全部+置顶+四个已用分组');
+    assert.equal(await count(c, '.hero-stat, #date-chip, #platform-foot, #hero-platform, #dlg-eyebrow, .dlg-eyebrow'), 0, '不展示统计栏、日期或英文眉题');
+    assert.match(await text(c, '#cache-copy'), /记录与密码仅保存在本机/);
+    assert.equal(await text(c, '.hero h1'), '想连哪台设备？');
     const call = (await calls(c))[0];
     assert.deepEqual(call, { method: 'GET', url: '/api/bootstrap', requestUrl: 'https://api.remote-helper.local/api/bootstrap', body: null, token: TOKEN, credentials: 'omit', cache: 'no-store' });
     assert.equal(await ev(c, "document.body.innerHTML.includes('demo-only-1')"), false, '公共数据中不应有原型明文密码');
@@ -244,7 +253,9 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#new-btn');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
-    assert.equal(await text(c, '#dlg-title'), '添加一台设备');
+    assert.equal(await text(c, '#dlg-title'), '添加设备');
+    assert.equal(await text(c, '#dlg-sub'), '粘贴地址即可，其余可以留空。');
+    assert.equal(await text(c, '#pw-hint'), '');
     assert.equal(await text(c, '#primary-label'), '保存并连接');
     await setInput(c, '#f-address', 'demo@192.0.2.47:3400');
     assert.equal(await ev(c, "document.querySelector('#f-user').value"), 'demo');
@@ -273,10 +284,13 @@ async function main() {
     assert.equal(created.autoPrepare, false, '默认不开启自动准备');
     assert.equal((await mockRecords(c))[5].hasPassword, true);
     assert.match(await text(c, '.toast[data-kind="launch"]'), /已启动 Windows 远程桌面[\s\S]*现场演示机[\s\S]*192\.0\.2\.47:3400/);
+    assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-details').open"), false, '启动命令默认收起');
     assert.equal(await ev(c, "document.body.innerText.includes('demo-secret-42')"), false, '页面不显示密码');
     assert.equal(await ev(c, "document.querySelector('#grid').innerText.includes('demo-secret-42')"), false);
     assert.equal(await text(c, '.card[data-id="new-1"] .card-cred, .card[data-id="new-1"] .cred'), '已存密码');
-    assert.equal(await text(c, '#stat-total'), '6');
+    assert.equal(await text(c, '#list-count'), '6');
+    assert.equal(await text(c, '#grid .add-tile b'), '添加设备');
+    assert.equal(await count(c, '.card[data-id="new-1"] .tag-row'), 0, '未分组且未开自动准备时不额外占一行');
   });
 
   await scenario('新增校验：非法地址与端口在客户端被拦下，不发写入请求', async open => {
@@ -333,7 +347,7 @@ async function main() {
     assert.equal(puts.length, 2);
     assert.equal(puts[1].body.password, '', '勾选清除才发送空密码');
     assert.equal((await mockRecords(c)).find(r => r.id === 'seed-orin-nx').hasPassword, false);
-    assert.match(await text(c, '.card[data-id="seed-orin-nx"] .cred'), /连接时输入/);
+    assert.match(await text(c, '.card[data-id="seed-orin-nx"] .cred'), /未存密码/);
   });
 
   await scenario('自动准备：保存选项，先校验凭据与端口，再轮询到 RDP 启动成功', async open => {
@@ -375,8 +389,8 @@ async function main() {
     const created = (await mockRecords(c)).find(r => r.id === 'new-1');
     assert.equal(created.autoPrepare, true);
     assert.ok(created.lastConnectedAt > 0, '准备并启动成功后更新时间');
-    assert.equal(await count(c, '.card[data-id="new-1"] .tag-row .tag'), 2, '分组与自动准备标签共存');
-    assert.match(await text(c, '.card[data-id="new-1"] .tag-row'), /未分组[\s\S]*自动准备/);
+    assert.equal(await count(c, '.card[data-id="new-1"] .tag-row .tag'), 1, '未分组不显示，只保留有信息量的标签');
+    assert.equal(await text(c, '.card[data-id="new-1"] .tag-row'), '自动准备');
     assert.equal(await ev(c, "document.querySelector('.card[data-id=\"new-1\"] [data-action=\"connect\"]').disabled"), false);
     assert.equal(await ev(c, "document.body.innerText.includes('prepare-secret')"), false);
   });
@@ -470,11 +484,60 @@ async function main() {
     assert.ok((await mockRecords(c)).find(r => r.id === 'seed-win-build').lastConnectedAt >= (buildBefore.lastConnectedAt || 0));
   });
 
+  await scenario('Linux 共用界面：平台提示保留，说明默认收起，FreeRDP 启动与失败反馈正确', async open => {
+    const c = await open({ platform: 'linux' });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    assert.equal(await ev(c, 'document.documentElement.dataset.platform'), 'linux');
+    assert.equal(await ev(c, "document.querySelector('#platform-button').dataset.platform"), 'linux');
+    assert.equal(await text(c, '#platform-button'), 'Linux · FreeRDP');
+    assert.equal(await count(c, '.seg button'), 1);
+    assert.equal(await ev(c, "document.querySelector('#f-user').getAttribute('placeholder')"), '默认 nvidia');
+    assert.equal(await text(c, '.hero h1'), '想连哪台设备？');
+    assert.equal(await count(c, '.hero-stat, #date-chip, #platform-foot, #hero-platform, #dlg-eyebrow'), 0);
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.equal(await text(c, '#dlg-title'), '添加设备');
+    assert.equal(await text(c, '#dlg-sub'), '粘贴地址即可，其余可以留空。');
+    assert.equal(await count(c, '.auto-prepare details, .privacy details'), 2);
+    assert.equal(await ev(c, "Array.from(document.querySelectorAll('.auto-prepare details, .privacy details')).every(d => !d.open)"), true, '支持范围与密码说明默认收起');
+    assert.equal(await text(c, '.auto-prepare details > summary'), '支持范围与注意事项');
+    assert.equal(await text(c, '.privacy details > summary'), '密码与权限说明');
+    assert.match(await text(c, '#auto-prepare-copy'), /Ubuntu 22\.04 \/ 24\.04[\s\S]*GNOME[\s\S]*Jetson Orin NX 无屏/);
+    assert.match(await text(c, '#privacy-copy'), /系统密钥库 \+ AES-256-GCM加密在本机私有数据目录/);
+    assert.doesNotMatch(await text(c, '#privacy-copy'), /AES-256-GCM以 AES-256-GCM|Windows DPAPI/);
+    assert.match(await text(c, '#privacy-copy'), /FreeRDP[\s\S]*不出现在命令行中/);
+    assert.match(await text(c, '#privacy-copy'), /\/etc\/gnome-rdp\/keyring-password/);
+    await click(c, '.auto-prepare details > summary');
+    assert.equal(await ev(c, "document.querySelector('.auto-prepare .policy-detail').open"), true);
+    await click(c, '.privacy details > summary');
+    assert.equal(await ev(c, "document.querySelector('.privacy details').open"), true);
+    await click(c, '#dlg-close');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'dialog closed');
+
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="connect"]');
+    await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'Linux launch toast');
+    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-title'), '已启动 Linux 远程桌面');
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /未保存密码，请在 FreeRDP 登录窗口中输入凭据/);
+    assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-details').open"), false, '启动命令默认收起');
+    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-details > summary'), '启动命令');
+    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-cmd code'), 'xfreerdp /v:192.0.2.31:3389');
+    await click(c, '.toast[data-kind="launch"] .toast-details > summary');
+    assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-details').open"), true);
+
+    await ev(c, 'window.__mock.failConnect = true');
+    await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
+    await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'Linux failure dialog');
+    assert.equal(await text(c, '#failure-title'), '连接失败');
+    assert.equal(await text(c, '#failure-reason'), 'FreeRDP 启动失败（模拟）。');
+    assert.match(await text(c, '#failure-hint'), /已安装 FreeRDP[\s\S]*freerdp\.log/);
+    assert.doesNotMatch(await text(c, '#failure-hint'), /mstsc\.exe/);
+  });
+
   await scenario('置顶与分组筛选、搜索、快捷键', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '.card[data-id="seed-win-build"] [data-action="pin"]');
-    await waitFor(c, `document.querySelector('#stat-pinned').textContent === '3'`, 'pinned count updated');
+    await waitFor(c, `document.querySelector('.card[data-id="seed-win-build"] button[data-action="pin"]').getAttribute('aria-pressed') === 'true'`, 'pinned state updated');
     assert.equal(await ev(c, "document.querySelector('.card[data-id=\"seed-win-build\"] button[data-action=\"pin\"]').getAttribute('aria-pressed')"), 'true');
     await setInput(c, '#search', '构建');
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 1`, 'one search result');
@@ -504,7 +567,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await setInput(c, '#search', 'demo@192.0.2.47');
     await waitFor(c, `document.querySelector('#quick-action') !== null`, 'quick action');
-    assert.match(await text(c, '#quick-action'), /已有记录[\s\S]*Orin NX · 工位[\s\S]*直接打开并连接/);
+    assert.match(await text(c, '#quick-action'), /已有记录[\s\S]*Orin NX · 工位[\s\S]*回车连接/);
     await pressOn(c, '#search', 'Enter');
     await waitFor(c, `window.__mock.calls.some(x => x.method === 'POST' && x.url === '/api/records/seed-orin-nx/connect')`, 'existing connected');
     await waitFor(c, `document.querySelector('#search').value === ''`, 'search cleared after quick action');
@@ -514,7 +577,7 @@ async function main() {
 
     await setInput(c, '#search', '198.51.100.8:3390');
     await waitFor(c, `document.querySelector('#quick-action') !== null`, 'new quick action');
-    assert.match(await text(c, '#quick-action'), /新设备[\s\S]*198\.51\.100\.8:3390[\s\S]*识别成功/);
+    assert.match(await text(c, '#quick-action'), /新设备[\s\S]*198\.51\.100\.8:3390[\s\S]*回车完善信息/);
     await pressOn(c, '#search', 'Enter');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'prefilled dialog');
     assert.equal(await ev(c, "document.querySelector('#f-address').value"), '198.51.100.8:3390');
@@ -523,7 +586,7 @@ async function main() {
 
     await setInput(c, '#search', 'ob:Pass-99@198.51.100.9:3401');
     await waitFor(c, `document.querySelector('#quick-action') !== null`, 'new quick action with password');
-    assert.match(await text(c, '#quick-action'), /新设备[\s\S]*ob → 198\.51\.100\.9:3401[\s\S]*保存到本机并连接/);
+    assert.match(await text(c, '#quick-action'), /新设备[\s\S]*ob → 198\.51\.100\.9:3401[\s\S]*存入本机并连接/);
     await pressOn(c, '#search', 'Enter');
     await waitFor(c, `window.__mock.records.some(r => r.host === '198.51.100.9')`, 'record created from quick');
     await waitFor(c, `window.__mock.calls.some(x => x.method === 'POST' && /\\/api\\/records\\/new-1\\/connect$/.test(x.url))`, 'quick-created connected');
@@ -543,12 +606,12 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 4`, 'card removed');
     await waitFor(c, `document.querySelector('[data-undo]') !== null`, 'undo toast');
     assert.match(await text(c, '[data-undo]'), /撤销/);
-    assert.equal(await text(c, '#stat-total'), '4');
+    assert.equal(await text(c, '#list-count'), '4');
     await click(c, '[data-undo]');
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'record restored');
     await waitFor(c, `document.querySelector('[data-undo]') === null`, 'undo toast dismissed');
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-usb-direct', '恢复后选中被撤销项');
-    assert.equal(await text(c, '#stat-total'), '5');
+    assert.equal(await text(c, '#list-count'), '5');
     let log = await calls(c);
     assert.deepEqual(log.filter(x => x.method === 'DELETE' || x.url.endsWith('/restore')).map(x => x.method + ' ' + x.url),
       ['DELETE /api/records/seed-usb-direct', 'POST /api/records/seed-usb-direct/restore']);
@@ -563,7 +626,7 @@ async function main() {
     const msg = await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('删除失败')).innerText`);
     assert.match(msg, /无法写入连接库（模拟）/);
     assert.equal(await count(c, '#grid .card'), 5, '失败的删除不丢卡片');
-    assert.equal(await text(c, '#stat-total'), '5');
+    assert.equal(await text(c, '#list-count'), '5');
     assert.equal(await ev(c, "document.querySelector('.card[data-id=\"seed-agx-eval\"]') !== null"), true);
   });
 
@@ -595,7 +658,7 @@ async function main() {
     assert.equal((await calls(c)).some(x => x.url === '/api/shutdown' && x.method === 'POST'), true);
   });
 
-  await scenario('紧凑窗口：表单操作栏始终可见、可滚动查看说明，失败弹窗不溢出', async open => {
+  await scenario('紧凑窗口：默认表单无需滚动，展开说明后可读完，失败弹窗不溢出', async open => {
     const c = await open();
     await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'compact cards');
@@ -605,22 +668,39 @@ async function main() {
     await setInput(c, '#f-alias', '示例工作站 · 自动准备');
     await setInput(c, '#f-password', 'synthetic-demo-password');
     await ev(c, "document.querySelector('#f-auto-prepare').click()");
+    await waitMs(c, 300);
     const top = await ev(c, `(() => {
       const d = document.querySelector('.dialog'), foot = d.querySelector('.dlg-foot'), button = document.querySelector('#primary-btn');
       const dr = d.getBoundingClientRect(), fr = foot.getBoundingClientRect(), br = button.getBoundingClientRect();
-      return { dialogTop: dr.top, dialogBottom: dr.bottom, dialogScrolls: d.scrollHeight > d.clientHeight, footTop: fr.top, footBottom: fr.bottom, buttonTop: br.top, buttonBottom: br.bottom, buttonHit: button.contains(document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2)), noX: d.scrollWidth <= d.clientWidth };
+      return { dialogTop: dr.top, dialogBottom: dr.bottom, dialogClient: d.clientHeight, dialogScroll: d.scrollHeight, dialogScrolls: d.scrollHeight > d.clientHeight, footTop: fr.top, footBottom: fr.bottom, buttonTop: br.top, buttonBottom: br.bottom, buttonHit: button.contains(document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2)), noX: d.scrollWidth <= d.clientWidth, openDetails: Array.from(d.querySelectorAll('details')).filter(x => x.open).length };
     })()`);
-    assert.equal(top.dialogScrolls, true, '此视口下内容需要内部滚动');
+    assert.equal(top.openDetails, 0, '补充说明默认收起');
+    assert.equal(top.dialogScrolls, false, '默认表单无需滚动即可看完');
     assert.equal(top.noX, true, '表单无横向溢出');
     assert.ok(top.dialogTop >= 0 && top.dialogBottom <= 520, '表单不超出窗口');
     assert.ok(top.footTop >= 0 && top.footBottom <= 520, '底部操作栏完整显示');
     assert.ok(top.buttonTop >= 0 && top.buttonBottom <= 520 && top.buttonHit, '保存并连接按钮可见且可点击');
+    assert.equal(await text(c, '.auto-prepare label b'), '自动准备远程桌面');
+    assert.equal(await text(c, '.auto-prepare small'), '需要时通过 SSH 自动配置，可能要几分钟。');
+    assert.equal(await text(c, '.privacy summary'), '密码与权限说明');
+    assert.equal(await text(c, '#pw-hint'), '');
+    assert.ok((await text(c, '#auto-prepare-copy')).length > 80, '自动准备的完整说明仍可查阅');
+    assert.ok((await text(c, '#privacy-copy')).length > 80, '密码与权限完整说明仍可查阅');
+    assert.equal(await ev(c, "document.querySelector('#f-password').placeholder"), '可留空，之后需要时再输入');
+
+    await click(c, '.policy-detail summary');
+    await waitFor(c, `document.querySelector('.policy-detail').open`, 'auto-prepare details open');
+    await click(c, '.privacy summary');
+    await waitFor(c, `document.querySelector('.privacy details').open`, 'privacy details open');
     const bottom = await ev(c, `(() => {
       const d = document.querySelector('.dialog'); d.scrollTop = d.scrollHeight;
       const note = d.querySelector('.privacy').getBoundingClientRect(), foot = d.querySelector('.dlg-foot').getBoundingClientRect();
-      return { noteBottom: note.bottom, footTop: foot.top, scrollTop: d.scrollTop };
+      return { noteBottom: note.bottom, footTop: foot.top, scrollTop: d.scrollTop, policyOpen: d.querySelector('.policy-detail').open, privacyOpen: d.querySelector('.privacy details').open };
     })()`);
-    assert.ok(bottom.scrollTop > 0, '可滚动查看完整说明');
+    assert.equal(bottom.policyOpen && bottom.privacyOpen, true, '可手动展开补充说明');
+    assert.ok(bottom.scrollTop > 0, '展开后可滚动查看完整说明');
+    assert.match(await text(c, '#auto-prepare-copy'), /SSH/);
+    assert.match(await text(c, '#privacy-copy'), /Jetson Orin NX[\s\S]*keyring-password/);
     assert.ok(bottom.noteBottom <= bottom.footTop + 1, '滚到底部后说明可完整露出且不被操作栏遮挡');
     await pressOn(c, 'body', 'Escape');
     await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'compact form closed');
@@ -685,6 +765,135 @@ async function main() {
   } catch (err) {
     console.log('WARN visual captures failed: ' + String(err).split('\n')[0]);
   }
+
+  async function untranslated(c) {
+    return ev(c, `(() => {
+      const cjk = /[\\u3400-\\u9fff]/;
+      const found = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const n = walker.currentNode;
+        const p = n.parentElement;
+        if (!p || p.closest('[data-no-translate], script, style')) continue;
+        if (!p.getClientRects().length || getComputedStyle(p).visibility === 'hidden') continue;
+        const value = n.nodeValue.trim();
+        if (cjk.test(value)) found.push(value.slice(0, 160));
+      }
+      for (const el of document.querySelectorAll('[placeholder], [title], [aria-label]')) {
+        if (el.closest('[data-no-translate]') || el.matches('[data-language]')) continue;
+        // Card buttons compose a translated action with the original user-defined alias.
+        if (el.matches('.card, .icon-btn')) continue;
+        if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') continue;
+        for (const name of ['placeholder', 'title', 'aria-label']) {
+          const value = el.getAttribute(name);
+          if (value && cjk.test(value)) found.push(name + ': ' + value.slice(0, 160));
+        }
+      }
+      return [...new Set(found)];
+    })()`);
+  }
+  const switchLanguage = async (c, lang) => {
+    await click(c, `[data-language="${lang}"]`);
+    await waitFor(c, `document.documentElement.lang === ${q(lang === 'en' ? 'en' : 'zh-CN')}`, 'language ' + lang);
+    await waitMs(c, 120);
+  };
+
+  await scenario('双语：默认中文；英文覆盖界面和提示属性，保留别名与用户输入，切回中文还原', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    assert.equal(await ev(c, "document.documentElement.lang"), 'zh-CN');
+    assert.equal(await ev(c, "localStorage.getItem('remote-helper.language')"), null, '首次打开默认中文且不预写偏好');
+    assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文');
+    assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
+    assert.equal(await ev(c, "document.querySelector('.lang-switch [data-language=\"zh\"]').getAttribute('aria-pressed')"), 'true');
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '#list-title'), 'All devices');
+    assert.equal(await text(c, '.hero h1'), 'Which device do you want?');
+    assert.equal(await text(c, '#reset-btn'), 'Exit app');
+    assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文', '语言按钮本身的名称不翻译');
+    assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
+    assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 工位', '设备别名保持原样');
+    assert.equal(await ev(c, "document.querySelector('#search').placeholder"), 'Search by name, address, or username…');
+    assert.deepEqual(await untranslated(c), [], '英文界面没有遗漏的中文');
+    await waitMs(c, 450);
+    const englishShot = await c.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    mkdirSync(path.join(root, 'docs'), { recursive: true });
+    writeFileSync(path.join(root, 'docs', 'workspace-en.png'), Buffer.from(englishShot.data, 'base64'));
+    console.log('Saved docs/workspace-en.png');
+    await switchLanguage(c, 'zh');
+    assert.equal(await text(c, '#list-title'), '全部设备');
+    assert.equal(await text(c, '.hero h1'), '想连哪台设备？');
+    assert.ok((await untranslated(c)).includes('新建连接'), '切回中文后原有界面文字恢复');
+  });
+
+  await scenario('双语：切换保留搜索、表单草稿与英文设备名；偏好刷新后仍生效', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await switchLanguage(c, 'en');
+    assert.equal(await ev(c, "localStorage.getItem('remote-helper.language')"), 'en');
+    await setInput(c, '#search', '感知算法机');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 1`, 'search filtered');
+    await switchLanguage(c, 'zh');
+    assert.equal(await ev(c, "document.querySelector('#search').value"), '感知算法机');
+    assert.equal(await count(c, '#grid .card'), 1);
+    await switchLanguage(c, 'en');
+    await setInput(c, '#search', '');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    await setInput(c, '#f-alias', 'GPU 工位 07');
+    await setInput(c, '#f-address', 'demo@192.0.2.88:3390');
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '#dlg-title'), 'Add device');
+    assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'GPU 工位 07');
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), 'demo@192.0.2.88:3390');
+    await switchLanguage(c, 'zh');
+    assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'GPU 工位 07', '切回中文不重绘或清空表单');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog still open');
+    await switchLanguage(c, 'en');
+    await click(c, '#dlg-close');
+    const reloaded = await open();
+    await waitFor(reloaded, `document.querySelectorAll('#grid .card').length === 5`, 'reloaded cards');
+    assert.equal(await ev(reloaded, "document.documentElement.lang"), 'en', '刷新后记住英文');
+    assert.equal(await text(reloaded, '#list-title'), 'All devices');
+    assert.equal(await ev(reloaded, "localStorage.getItem('remote-helper.language')"), 'en');
+    await switchLanguage(reloaded, 'zh');
+    assert.equal(await text(reloaded, '#list-title'), '全部设备', '切回中文');
+    assert.equal(await ev(reloaded, "localStorage.getItem('remote-helper.language')"), 'zh');
+  });
+
+  await scenario('双语：英文启动与失败反馈、Linux 隐私说明均可读', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await switchLanguage(c, 'en');
+    await ev(c, 'window.__mock.failConnect = true');
+    await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
+    await waitFor(c, `document.querySelector('#failure-layer').classList.contains('open')`, 'failure dialog');
+    assert.equal(await text(c, '#failure-title'), 'Connection failed');
+    assert.match(await text(c, '#failure-reason'), /Windows Remote Desktop failed to start/);
+    assert.match(await text(c, '#failure-hint'), /Make sure Windows Remote Desktop \(mstsc\.exe\) can run/);
+    assert.equal(await text(c, '#failure-retry'), 'Try again');
+    assert.equal(await text(c, '#failure-close'), 'Close');
+    assert.deepEqual(await untranslated(c), [], '失败弹窗没有遗漏的中文');
+    await click(c, '#failure-close');
+    await ev(c, 'window.__mock.failConnect = false');
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="connect"]');
+    await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'launch toast');
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /Started Windows Remote Desktop/);
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /Orin NX · 工位/, '启动提示保留原别名');
+    await click(c, '.toast[data-kind="launch"] [data-toast="close"]');
+    await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') === null`, 'toast dismissed');
+    const linux = await open({ platform: 'linux' });
+    await waitFor(linux, `document.querySelectorAll('#grid .card').length === 5`, 'linux cards');
+    await switchLanguage(linux, 'en');
+    await click(linux, '#new-btn');
+    await waitFor(linux, `document.querySelector('#overlay').classList.contains('open')`, 'linux dialog');
+    await click(linux, '.privacy summary');
+    await waitFor(linux, `document.querySelector('.privacy details').open`, 'privacy details');
+    assert.match(await text(linux, '#privacy-copy'), /System keyring \+ AES-256-GCM/);
+    assert.match(await text(linux, '#privacy-copy'), /Jetson Orin NX[\s\S]*keyring-password/);
+    assert.deepEqual(await untranslated(linux), [], 'Linux 隐私说明没有遗漏的中文');
+    await switchLanguage(linux, 'zh');
+  });
 }
 
 try {

@@ -8,10 +8,11 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>RemoteHelper</AssemblyName>
     <RootNamespace>RemoteHelper</RootNamespace>
-    <Version>1.5.0</Version>
-    <AssemblyVersion>1.5.0.0</AssemblyVersion>
-    <FileVersion>1.5.0.0</FileVersion>
-    <InformationalVersion>1.5.0</InformationalVersion>
+    <ApplicationIcon>..\..\assets\icon\remote-helper.ico</ApplicationIcon>
+    <Version>1.6.0</Version>
+    <AssemblyVersion>1.6.0.0</AssemblyVersion>
+    <FileVersion>1.6.0.0</FileVersion>
+    <InformationalVersion>1.6.0</InformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -34,7 +35,10 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\app\ui\index.html" LogicalName="RemoteHelper.Assets.ui.index.html" />
     <EmbeddedResource Include="..\..\app\ui\app.js" LogicalName="RemoteHelper.Assets.ui.app.js" />
+    <EmbeddedResource Include="..\..\app\ui\i18n.js" LogicalName="RemoteHelper.Assets.ui.i18n.js" />
     <EmbeddedResource Include="..\..\app\ui\remote-core.js" LogicalName="RemoteHelper.Assets.ui.remote-core.js" />
     <EmbeddedResource Include="..\..\app\seed.json" LogicalName="RemoteHelper.Assets.seed.json" />
+    <EmbeddedResource Include="..\..\assets\icon\remote-helper.ico" LogicalName="RemoteHelper.Assets.branding.app.ico" />
+    <EmbeddedResource Include="..\..\assets\icon\remote-helper-256.png" LogicalName="RemoteHelper.Assets.branding.splash.png" />
   </ItemGroup>
 </Project>

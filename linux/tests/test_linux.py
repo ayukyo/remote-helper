@@ -4,8 +4,10 @@ import base64
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -534,6 +536,56 @@ class HeadlessProvisionerTests(unittest.TestCase):
         self.assertEqual(result, "远程桌面已配置并准备就绪")
         self.assertEqual(len(calls["uploads"]), 4)
         self.assertEqual([call[0].split()[0] for call in calls["shell"]], ["stty", "bash", "bash", "bash"])
+
+
+class BrandingTests(unittest.TestCase):
+    def test_linux_scalable_icon_matches_canonical_master(self):
+        canonical = ROOT.parent / "assets" / "icon" / "remote-helper.svg"
+        packaged = ROOT / "packaging" / "remote-helper.svg"
+        self.assertEqual(packaged.read_bytes(), canonical.read_bytes())
+        artwork = packaged.read_text(encoding="utf-8")
+        for token in ('viewBox="0 0 1024 1024"', 'id="rh-bg"', 'id="rh-plate"', 'id="rh-ink"', "#ffdf9e", "#1437b8"):
+            self.assertIn(token, artwork)
+        self.assertNotIn("#2456f0", artwork)
+
+    def test_windows_icon_has_classic_frames_with_transparency(self):
+        raw = (ROOT.parent / "assets" / "icon" / "remote-helper.ico").read_bytes()
+        reserved, kind, count = struct.unpack_from("<HHH", raw)
+        self.assertEqual((reserved, kind, count), (0, 1, 9))
+        sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+        data_end = 6 + count * 16
+        for index, expected in enumerate(sizes):
+            width, height, colors, _, planes, depth, length, offset = struct.unpack_from("<BBBBHHII", raw, 6 + index * 16)
+            self.assertEqual((width, height, colors, planes, depth), (expected & 0xFF, expected & 0xFF, 0, 1, 32))
+            self.assertLessEqual(offset + length, len(raw))
+            self.assertGreaterEqual(offset, data_end)
+            self.assertLessEqual(data_end, offset)
+            data_end = offset + length
+            if expected == 256:
+                self.assertEqual(raw[offset:offset + 8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack_from(">II", raw, offset + 16), (256, 256))
+            else:
+                self.assertEqual(struct.unpack_from("<IiiHHII", raw, offset), (40, expected, expected * 2, 1, 32, 0, expected * expected * 4 + ((expected + 31) // 32) * 4 * expected))
+        self.assertEqual(data_end, len(raw))
+
+    def test_desktop_archive_ships_new_brand_mark(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import build_release
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_path = build_release.build(Path(tmp) / "RemoteHelper-linux-x64.tar.gz")
+            with tarfile.open(archive_path, "r:gz") as archive:
+                icon = archive.getmember("RemoteHelper-linux/packaging/remote-helper.svg")
+                self.assertEqual(icon.mode & 0o777, 0o644)
+                self.assertEqual(
+                    archive.extractfile(icon).read(),
+                    (ROOT.parent / "assets" / "icon" / "remote-helper.svg").read_bytes(),
+                )
+                page = archive.extractfile("RemoteHelper-linux/app/ui/index.html").read().decode("utf-8")
+                self.assertIn('id="brand-disc"', page)
+                self.assertNotIn('<div class="brand-mark" aria-hidden="true"><svg width="19"', page)
 
 
 if __name__ == "__main__":

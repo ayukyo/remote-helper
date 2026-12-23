@@ -2,6 +2,7 @@
 (function () {
   'use strict';
   const RH = window.RemoteHelper;
+  const I18n = window.RemoteHelperI18n;
   const esc = RH.escapeHTML;
   const $ = id => document.getElementById(id);
   // 启动令牌只在 URL 片段里；仅读入当前页面内存并从地址栏移除，不写入任何浏览器存储。
@@ -35,23 +36,17 @@
     const platformButton = $('platform-button');
     platformButton.dataset.platform = 'linux';
     platformButton.textContent = 'Linux · ' + nativePlatform.engine;
-    const cache = $('cache-copy');
-    if (cache) cache.innerHTML = '<b>记录只在这台电脑。</b><br>无需安装、无需登录。密码由' + esc(nativePlatform.vault) + '以 AES-256-GCM 加密保存。';
-    const hero = $('hero-platform');
-    if (hero) hero.textContent = 'Linux';
-    const foot = $('platform-foot');
-    if (foot) foot.textContent = 'Linux · ' + nativePlatform.engine + ' · 原生桌面';
     const placeholder = els.fUser.getAttribute('placeholder');
     if (placeholder === '默认 Administrator') els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
     const auto = $('auto-prepare-copy');
     if (auto) auto.textContent = '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。';
     const privacy = $('privacy-copy');
-    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b>保存后由' + esc(nativePlatform.vault) + '以 AES-256-GCM 加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
+    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b>保存后由' + esc(nativePlatform.vault) + '加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
   }
   const els = {
     nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
-    quickSlot: $('quick-slot'), statTotal: $('stat-total'), statPinned: $('stat-pinned'),
-    overlay: $('overlay'), form: $('form'), dlgTitle: $('dlg-title'), dlgSub: $('dlg-sub'), dlgEyebrow: $('dlg-eyebrow'),
+    quickSlot: $('quick-slot'),
+    overlay: $('overlay'), form: $('form'), dlgTitle: $('dlg-title'), dlgSub: $('dlg-sub'),
     fAddress: $('f-address'), fAlias: $('f-alias'), fPort: $('f-port'), fUser: $('f-user'), fPassword: $('f-password'),
     parseRow: $('parse-row'), addressErr: $('address-err'), pwHint: $('pw-hint'), peek: $('peek'),
     formErr: $('form-err'), primaryLabel: $('primary-label'), saveOnly: $('save-only'), toastLayer: $('toast-layer'),
@@ -126,6 +121,7 @@
     trash: '<path d="M4 7h16M9.5 7V4.8A.8.8 0 0 1 10.3 4h3.4a.8.8 0 0 1 .8.8V7M6.5 7l.9 12.2a1 1 0 0 0 1 .8h7.2a1 1 0 0 0 1-.8L17.5 7"/><path d="M10 11v5M14 11v5"/>',
     arrow: '<path d="M5 12h13"/><path d="m13 6 6 6-6 6"/>',
     lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 3 3m-6 0 2 2"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.7 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.7-3.8-9S9.4 5.6 12 3Z"/>',
     check: '<path d="m5 12.5 4.6 4.6L19 7.5"/>',
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
@@ -181,10 +177,14 @@
     const active = r.id === state.selectedId;
     const launching = r.id === state.launchingId;
     const port = r.port === RH.DEFAULT_PORT ? '' : ':' + r.port;
-    return '<article role="listitem" tabindex="-1" class="card' + (active ? ' active' : '') + (r.pinned ? ' pinned' : '') + (entering ? ' entering' : '') + '" data-id="' + esc(r.id) + '" aria-label="' + esc(r.alias) + '，' + esc(r.host) + '">' +
+    const tags = [];
+    if (r.group && r.group !== '未分组') tags.push('<span class="tag' + (r.group === '开发板' ? ' blue' : '') + '">' + esc(r.group) + '</span>');
+    if (r.autoPrepare) tags.push('<span class="tag blue" title="缺少远程桌面时自动经 SSH 准备">自动准备</span>');
+    const tagRow = tags.length ? '<div class="tag-row">' + tags.join('') + '</div>' : '';
+    return '<article role="listitem" tabindex="-1" class="card' + (active ? ' active' : '') + (r.pinned ? ' pinned' : '') + (entering ? ' entering' : '') + '" data-id="' + esc(r.id) + '" aria-label="' + esc(r.alias) + (I18n.language === 'en' ? ', ' : '，') + esc(r.host) + '">' +
       '<div class="card-top">' +
-        '<div class="tile c' + c + '" aria-hidden="true">' + esc(RH.monogram(r)) + '</div>' +
-        '<div class="card-id"><div class="card-alias">' + esc(r.alias) + '</div><div class="tag-row"><span class="tag' + (r.group === '开发板' ? ' blue' : '') + '">' + esc(r.group) + '</span>' + (r.pinned ? '<span class="tag"><span style="font-size:10px;vertical-align:1px">◆</span> 置顶</span>' : '') + (r.autoPrepare ? '<span class="tag blue" title="缺少远程桌面时自动经 SSH 准备">自动准备</span>' : '') + '</div></div>' +
+        '<div class="tile c' + c + '" aria-hidden="true" data-no-translate>' + esc(RH.monogram(r)) + '</div>' +
+        '<div class="card-id"><div class="card-alias" data-no-translate>' + esc(r.alias) + '</div>' + tagRow + '</div>' +
         '<div class="card-actions">' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
@@ -193,11 +193,11 @@
         '</div>' +
       '</div>' +
       '<div class="card-addr">' + icon('globe', 14) + '<span>' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span></div>' +
-      '<div class="card-meta"><span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span><span class="dot"></span><span>' + desktopName() + '</span></div>' +
+      '<div class="card-meta"><span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span></div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
-          '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'edit', 11) + (hasCred ? '已存密码' : '连接时输入') + '</span>' +
-          '<span class="when">' + esc(RH.relativeTime(r.lastConnectedAt)) + '</span>' +
+          '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'key', 11) + (hasCred ? '已存密码' : '未存密码') + '</span>' +
+          '<span class="when">' + esc(RH.relativeTime(r.lastConnectedAt, undefined, I18n.language)) + '</span>' +
         '</div>' +
         '<button type="button" class="connect-btn" data-action="connect" data-id="' + esc(r.id) + '"' + (launching ? ' disabled' : '') + '>' + (launching ? '<span class="spin"></span>' + (r.id === state.preparingId ? '准备中' : '启动中') : '连接' + icon('arrow', 14, 2.3)) + '</button>' +
       '</div>' +
@@ -209,8 +209,6 @@
     const all = sortedRecords();
     const quick = getQuick();
     const filtered = quick ? all : getFiltered();
-    els.statTotal.textContent = all.length;
-    els.statPinned.textContent = all.filter(r => r.pinned).length;
     els.listTitle.textContent = quick ? '全部设备' : filterName();
     els.listCount.textContent = filtered.length;
     els.search.value = state.query;
@@ -219,11 +217,11 @@
       const p = quick.parsed;
       const who = esc(p.username || 'Administrator') + ' → ' + esc(p.host) + ':' + p.port;
       if (quick.existing) {
-        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag gray">已有记录</span><span class="qtext">找到 <b>' + esc(quick.existing.alias) + '</b> · 直接打开并连接</span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
+        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag gray">已有记录</span><span class="qtext"><b data-no-translate>' + esc(quick.existing.alias) + '</b> · 回车连接</span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
       } else if (p.password) {
-        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag">新设备</span><span class="qtext mono">' + who + ' <span style="font-family:var(--sans)">· 保存到本机并连接</span></span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
+        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag">新设备</span><span class="qtext mono">' + who + ' <span style="font-family:var(--sans)">· 存入本机并连接</span></span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
       } else {
-        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag">新设备</span><span class="qtext mono">' + who + ' <span style="font-family:var(--sans)">· 识别成功，回车保存；密码可选</span></span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
+        els.quickSlot.innerHTML = '<button type="button" class="quick" id="quick-action"><span class="qtag">新设备</span><span class="qtext mono">' + who + ' <span style="font-family:var(--sans)">· 回车完善信息</span></span><span class="qenter"><kbd>Enter ↵</kbd></span></button>';
       }
     } else {
       els.quickSlot.innerHTML = '';
@@ -235,17 +233,15 @@
     }
     if (!filtered.length) {
       const isSearch = state.query.trim();
-      els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon(isSearch ? 'globe' : 'layers', 24, 1.8) + '</div><b>' + (isSearch ? '没有找到匹配的设备' : '这里还空着') + '</b><span>' + (isSearch ? '换个关键词试试，或者直接粘贴一个设备地址保存为新连接。' : '粘贴一个地址，或者点「新建连接」把第一台设备记下来。') + '</span>' + (isSearch ? '<button type="button" data-action="clear-search">清空搜索</button>' : '<button type="button" data-action="new">新建连接</button>') + '</div>';
+      els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon(isSearch ? 'globe' : 'layers', 24, 1.8) + '</div><b>' + (isSearch ? '没有找到匹配的设备' : '还没有设备') + '</b><span>' + (isSearch ? '换个关键词试试。' : '添加地址，下次点一下就能连接。') + '</span>' + (isSearch ? '<button type="button" data-action="clear-search">清空搜索</button>' : '<button type="button" data-action="new">新建连接</button>') + '</div>';
     } else {
       els.grid.innerHTML = filtered.map(r => cardHtml(r, r.id === opts?.focusId)).join('') +
-        '<button type="button" class="add-tile" data-action="new" aria-label="添加一台设备"><span class="plus"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><b>再记一台设备</b><span>粘贴地址，下次一点就连</span></button>';
+        '<button type="button" class="add-tile" data-action="new" aria-label="添加设备"><span class="plus"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><b>添加设备</b></button>';
     }
     renderNav();
   }
 
   function renderUnavailable(title, detail) {
-    els.statTotal.textContent = '0';
-    els.statPinned.textContent = '0';
     els.listTitle.textContent = '未连接';
     els.listCount.textContent = '0';
     els.quickSlot.innerHTML = '';
@@ -377,7 +373,7 @@
     box.setAttribute('role', 'alertdialog');
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-labelledby', 'fatal-title');
-    box.innerHTML = '<div class="dlg-top"><div><div class="dlg-eyebrow">REMOTE HELPER</div><h3 id="fatal-title">' + esc(title) + '</h3></div></div>' +
+    box.innerHTML = '<div class="dlg-top"><div><h3 id="fatal-title">' + esc(title) + '</h3></div></div>' +
       '<p class="fatal-note">' + esc(detail) + '</p>' +
       '<div class="dlg-foot"><span></span><div class="right"><button type="button" class="btn primary" id="fatal-reload">重新加载</button></div></div>';
     els.overlay.appendChild(box);
@@ -394,9 +390,9 @@
     const hint = record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>');
     return '<div class="toast-row"><div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
       '<div class="toast-body"><div class="toast-title">已启动 ' + desktopName() + '</div>' +
-      '<div class="toast-sub">' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
+      '<div class="toast-sub" data-no-translate>' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
       '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>' +
-      '<div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div>';
+      '<details class="toast-details"><summary>启动命令</summary><div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div></details>';
   }
   function showLaunchToast(record, command) {
     const el = document.createElement('div');
@@ -414,7 +410,7 @@
     el.dataset.kind = 'prepare';
     el.innerHTML = '<div class="toast-row"><div class="toast-ico blue"><span class="spin"></span></div><div class="toast-body">' +
       '<div class="toast-title">正在准备远程桌面环境</div>' +
-      '<div class="toast-sub">' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' +
+      '<div class="toast-sub" data-no-translate>' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' +
       '<div class="toast-progress">正在连接设备并检查环境…</div></div></div>';
     els.toastLayer.appendChild(el);
     return el;
@@ -531,7 +527,7 @@
       replaceRecord(data.record);
       render();
       const nowPinned = !!data.record.pinned;
-      simpleToast('<div class="toast-row"><div class="toast-ico ' + (nowPinned ? 'blue' : 'gray') + '">' + icon('pin', 15, 1.9) + '</div><div class="toast-body"><div class="toast-title">' + (nowPinned ? '已置顶' : '已取消置顶') + '</div><div class="toast-sub">' + esc(data.record.alias) + '</div></div></div>', 2000);
+      simpleToast('<div class="toast-row"><div class="toast-ico ' + (nowPinned ? 'blue' : 'gray') + '">' + icon('pin', 15, 1.9) + '</div><div class="toast-body"><div class="toast-title">' + (nowPinned ? '已置顶' : '已取消置顶') + '</div><div class="toast-sub" data-no-translate>' + esc(data.record.alias) + '</div></div></div>', 2000);
     } catch (err) {
       showError(err, '置顶失败');
     } finally {
@@ -617,11 +613,11 @@
     els.fAddress.classList.remove('invalid');
     els.addressErr.classList.remove('show');
     if (!raw) {
-      els.parseRow.innerHTML = '<span class="hint">示例：demo@192.0.2.47；也可把密码一起粘贴为 demo:密码@192.0.2.47。</span>';
+      els.parseRow.innerHTML = '';
       return null;
     }
     if (!parsed) {
-      els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">还没认出来。试试 用户@主机，例如 demo@192.0.2.47</span>';
+      els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">没认出这个地址，试试 用户@主机。</span>';
       return null;
     }
     if (sync) {
@@ -661,31 +657,30 @@
     els.clearPwRow.classList.remove('show');
     els.fAutoPrepare.checked = false;
     if (mode === 'edit' && rec) {
-      els.dlgEyebrow.textContent = 'EDIT CONNECTION';
       els.dlgTitle.textContent = '编辑连接';
-      els.dlgSub.textContent = '改完保存即可，最近使用记录会保留。';
+      els.dlgSub.hidden = true;
       els.fAddress.value = addressFor(rec);
       els.fAlias.value = rec.alias;
       els.fPort.value = rec.port;
       els.fUser.value = rec.username || '';
-      els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '可选';
-      els.fPassword.placeholder = rec.hasPassword ? '留空则保持原密码' : '加密保存在本机';
+      els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '';
+      els.fPassword.placeholder = rec.hasPassword ? '留空则保持原密码' : '可留空，之后需要时再输入';
       els.clearPwRow.classList.toggle('show', !!rec.hasPassword);
       els.fAutoPrepare.checked = !!rec.autoPrepare;
       els.primaryLabel.dataset.idle = '保存修改';
       els.saveOnly.style.display = 'none';
     } else {
       const pre = opts.prefill;
-      els.dlgEyebrow.textContent = 'NEW CONNECTION';
-      els.dlgTitle.textContent = '添加一台设备';
-      els.dlgSub.textContent = '粘贴地址最省事：用户名、端口，甚至密码都可以直接带上。';
+      els.dlgTitle.textContent = '添加设备';
+      els.dlgSub.hidden = false;
+      els.dlgSub.textContent = '粘贴地址即可，其余可以留空。';
       els.fAddress.value = pre ? addressFor(pre, true) : '';
       els.fAlias.value = pre && pre.alias ? pre.alias : '';
       els.fPort.value = pre ? pre.port : '';
       els.fUser.value = pre ? (pre.username || '') : '';
       els.fPassword.value = pre && pre.password ? pre.password : '';
-      els.pwHint.textContent = '可选';
-      els.fPassword.placeholder = '加密保存在本机';
+      els.pwHint.textContent = '';
+      els.fPassword.placeholder = '可留空，之后需要时再输入';
       els.primaryLabel.dataset.idle = '保存并连接';
       els.saveOnly.style.display = '';
     }
@@ -716,7 +711,7 @@
     const raw = els.fAddress.value.trim();
     if (!raw) {
       els.fAddress.classList.add('invalid');
-      els.addressErr.textContent = '请先粘贴或输入一个设备地址';
+      els.addressErr.textContent = '请填写设备地址';
       els.addressErr.classList.add('show');
       els.fAddress.focus();
       return;
@@ -724,7 +719,7 @@
     const parsed = RH.parseAddress(raw);
     if (!parsed) {
       els.fAddress.classList.add('invalid');
-      els.addressErr.textContent = '无法识别这个地址，试试 demo@192.0.2.47 或 192.0.2.47:3389';
+      els.addressErr.textContent = '没认出这个地址，示例：demo@192.0.2.47';
       els.addressErr.classList.add('show');
       els.fAddress.focus();
       return;
@@ -779,7 +774,7 @@
         replaceRecord(saved);
         closeForm(true);
         render();
-        simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub">' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
+        simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub" data-no-translate>' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
       } else {
         const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, username: username, password: password, group: '未分组', autoPrepare: autoPrepare });
         saved = data.record;
@@ -826,10 +821,6 @@
     const card = e.target.closest('.card');
     if (card) connectRecord(getRecord(card.dataset.id));
   });
-  els.grid.addEventListener('mouseover', e => {
-    const card = e.target.closest('.card');
-    if (card && card.dataset.id !== state.selectedId) select(card.dataset.id, false);
-  });
   els.nav.addEventListener('click', e => {
     const btn = e.target.closest('.nav-item');
     if (!btn || !state.ready) return;
@@ -864,7 +855,7 @@
     else showError(new Error('这条连接记录已不存在，请刷新后重新选择设备。'), '无法重试');
   });
   els.failureCopy.addEventListener('click', async () => {
-    const details = [els.failureTitle.textContent, els.failureContext.textContent, '失败原因：' + els.failureReason.textContent, '处理建议：' + els.failureHint.textContent, els.failureCode.textContent].filter(Boolean).join('\n');
+    const details = [els.failureTitle.textContent, els.failureContext.textContent, I18n.t('失败原因：') + els.failureReason.textContent, I18n.t('处理建议：') + els.failureHint.textContent, els.failureCode.textContent].filter(Boolean).join('\n');
     await copyText(details);
     els.failureCopy.textContent = '已复制';
     setTimeout(() => { els.failureCopy.textContent = '复制原因'; }, 1600);
@@ -894,7 +885,7 @@
     this.textContent = '正在退出…';
     try {
       await api('POST', '/api/shutdown', {});
-    document.body.innerHTML = '<div class="canvas"><div class="dialog" style="margin:auto;width:min(520px,100%)"><div class="dlg-eyebrow">REMOTE HELPER</div><h3>Remote Helper 已退出</h3><p class="fatal-note">保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。<br>需要再次连接时，重新运行 ' + esc(executableName()) + '。</p></div></div>';
+    document.body.innerHTML = '<div class="canvas"><div class="dialog" style="margin:auto;width:min(520px,100%)"><h3>Remote Helper 已退出</h3><p class="fatal-note">保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。<br>需要再次连接时，重新运行 ' + esc(executableName()) + '。</p></div></div>';
     } catch (err) {
       this.textContent = '退出应用';
       showError(err, '退出应用失败');
@@ -940,14 +931,17 @@
     }
   });
 
-  (function setDate() {
-    const d = new Date();
-    const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    $('date-chip').textContent = (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 · ' + weeks[d.getDay()];
-  })();
+  document.querySelectorAll('[data-language]').forEach(btn => btn.addEventListener('click', () => {
+    const next = I18n.normalize(btn.dataset.language);
+    if (next === I18n.language) return;
+    I18n.setLanguage(next, true);
+    if (state.ready) render();
+  }));
 
   (async function init() {
     function markReady() { document.documentElement.dataset.rhReady = '1'; }
+    I18n.init();
+    I18n.setLanguage(I18n.language, false);
     render();
     if (!token) {
       const message = '请关闭此窗口，重新运行 ' + executableName() + ' 打开桌面应用。';

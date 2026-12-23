@@ -15,6 +15,13 @@ namespace RemoteHelper;
 /// </summary>
 public sealed class HostForm : Form
 {
+    private static readonly Lazy<Bitmap> BrandArtwork = new(() =>
+    {
+        using var bytes = new MemoryStream(EmbeddedAssets.ReadSplashBrand(), writable: false);
+        using var decoded = new Bitmap(bytes);
+        return new Bitmap(decoded);
+    });
+
     private readonly Backend _backend;
     private readonly string _token;
     private readonly WebView2 _webView;
@@ -29,6 +36,9 @@ public sealed class HostForm : Form
     {
         _backend = backend;
         _token = token;
+        using (var iconBytes = new MemoryStream(EmbeddedAssets.ReadApplicationIcon(), writable: false))
+        using (var source = new Icon(iconBytes))
+            Icon = (Icon)source.Clone();
         Text = "Remote Helper · 远程桌面工作台";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
@@ -63,18 +73,6 @@ public sealed class HostForm : Form
         };
     }
 
-    private static GraphicsPath RoundedRect(RectangleF bounds, float radius)
-    {
-        float d = radius * 2f;
-        var path = new GraphicsPath();
-        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
-
     /// <summary>
     /// WebView2 冷启动期间由原生 GDI+ 先绘制品牌启动画面，避免暴露深色空窗口或首绘空档。
     /// 该路径不访问网络，也不读取或显示任何连接凭据。
@@ -107,28 +105,15 @@ public sealed class HostForm : Form
         using (var warmGlow = new SolidBrush(Color.FromArgb(25, 242, 190, 114)))
             g.FillEllipse(warmGlow, -300f * s, h - 330f * s, 620f * s, 620f * s);
 
-        float logoSize = 62f * s;
-        var logoBox = new RectangleF(cx - logoSize / 2f, cy - 102f * s, logoSize, logoSize);
-        using (GraphicsPath softShadow = RoundedRect(new RectangleF(logoBox.X - 7f * s, logoBox.Y + 11f * s, logoBox.Width + 14f * s, logoBox.Height + 2f * s), 23f * s))
-        using (var shadowBrush = new SolidBrush(Color.FromArgb(23, 36, 86, 240)))
-            g.FillPath(shadowBrush, softShadow);
-        using (GraphicsPath logoPath = RoundedRect(logoBox, 19f * s))
-        using (var logoFill = new LinearGradientBrush(logoBox, Color.FromArgb(47, 101, 255), Color.FromArgb(29, 68, 220), 60f))
-            g.FillPath(logoFill, logoPath);
-
-        using (var arrow = new Pen(Color.White, 2.8f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-        {
-            float left = logoBox.X + 15f * s, midY = logoBox.Y + logoBox.Height / 2f;
-            float right = logoBox.Right - 15f * s;
-            float wing = logoBox.Width * 0.205f;
-            g.DrawLine(arrow, left, midY, right, midY);
-            g.DrawLines(arrow, new[]
-            {
-                new PointF(right - wing, midY - wing),
-                new PointF(right, midY),
-                new PointF(right - wing, midY + wing),
-            });
-        }
+        Bitmap artwork = BrandArtwork.Value;
+        float logoSize = 86f * s;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.DrawImage(artwork,
+            new RectangleF(cx - logoSize / 2f, cy - 113f * s, logoSize, logoSize),
+            new RectangleF(0, 0, artwork.Width, artwork.Height),
+            GraphicsUnit.Pixel);
 
         using var centered = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         using (var titleFont = new Font("Microsoft YaHei UI", 26f * s, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -363,7 +348,14 @@ public sealed class HostForm : Form
                 "Allow: GET\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: text/plain; charset=utf-8\r\n");
             return;
         }
-        if (!EmbeddedAssets.TryGetUi(uri.AbsolutePath, out byte[] payload, out string contentType))
+        byte[] payload;
+        string contentType;
+        if (uri.AbsolutePath == "/favicon.ico" && EmbeddedAssets.HasBranding)
+        {
+            payload = EmbeddedAssets.ReadApplicationIcon();
+            contentType = "image/x-icon";
+        }
+        else if (!EmbeddedAssets.TryGetUi(uri.AbsolutePath, out payload, out contentType))
         {
             if (uri.AbsolutePath != "/favicon.ico")
                 _backend.Log("UI RESOURCE missing path=" + uri.AbsolutePath);

@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows 10 / 11 x64 · Linux x64](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64%20%C2%B7%20Linux%20x64-0078D4)
 
-> 记一次，以后一点就走。把常用主机记在本机，搜索或粘贴地址，一键连接远程桌面。Windows 版使用 `mstsc.exe`，Linux 版使用原生 GTK 界面与 FreeRDP；Ubuntu GNOME 设备还可以按需自动准备远程桌面。
+> 记一次，以后一点就走。把常用主机记在本机，搜索或粘贴地址，一键连接远程桌面。默认简体中文，可即时切换 English。Windows 版使用 `mstsc.exe`，Linux 版使用原生 GTK 界面与 FreeRDP；Ubuntu GNOME 设备还可以按需自动准备远程桌面。
 
 [**下载最新正式版 `RemoteHelper.exe`**](https://github.com/ayukyo/remote-helper/releases/latest) · [全部版本](https://github.com/ayukyo/remote-helper/releases) · [反馈问题](https://github.com/ayukyo/remote-helper/issues)
 
@@ -13,9 +13,11 @@
 
 > 截图为隔离演示数据下的界面预览，不代表真实网络连接。示例地址使用文档保留网段，不含真实设备或密码。
 
+切换到 English 后，同一工作台、设备记录与语言偏好：[English interface](docs/workspace-en.png)。
+
 ## 立即使用（Windows 10 / 11 x64）
 
-当前正式版 **1.5.0** 是 **WinForms + WebView2 原生桌面应用**。界面和示例已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
+当前构建版本 **1.6.0** 是 **WinForms + WebView2 原生桌面应用**。界面和示例已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
 
 1. 打开 [GitHub Releases](https://github.com/ayukyo/remote-helper/releases/latest)，在最新正式版的 **Assets** 下载 `RemoteHelper.exe`。它是免安装单文件，不需要再解压；从源码构建时 EXE 生成在 `dist\RemoteHelper.exe`。
 2. 把单独的 **`RemoteHelper.exe`** 放到任意本地文件夹并双击。首次启动从程序内置种子载入示例 `demo@192.0.2.47:3389`（「示例工作站」，无密码）；之后只从本机数据目录读取你保存的连接，升级替换 EXE 不会清空记录；
@@ -43,6 +45,7 @@ tar -xzf dist/RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 
 ### 版本更新说明
 
+- **1.6.0**：Windows 与 Linux 共用界面新增英文，默认简体中文，可随时在左下角切换 English；语言偏好保存在本机并在下次启动时恢复，切换不丢失搜索、筛选、选中设备或正在编辑的表单。界面进一步精简：启动命令与自动准备说明默认收起，卡片突出设备名称、分组与连接状态。启用自定义蓝底指针应用图标：Windows EXE 与窗口、原生启动画面、浏览器标签与 Linux 桌面菜单保持一致。
 - **1.5.0**：Linux 原生客户端补齐 Jetson Orin NX / GNOME 42 / Xorg 无屏自动准备，复用 Windows 版的受管脚本、备份与失败提示。原生 Linux 后端已在真机从原厂无屏基线完成端到端验证，并以 Linux FreeRDP 认证成功。
 - **1.4.0**：兼容特定 Jetson Orin NX 无屏原厂基线（Ubuntu 22.04 / GNOME Remote Desktop 42 / Xorg）。在原有 RDP 配置之外，按需配置虚拟显示与仅 root 可读的开机登录密钥环恢复，增加原厂/受管文件校验、受限备份、失败分类和说明；常规 Ubuntu GNOME 路径保持原有行为。
 - **1.3.0**：正式交付改为单个自包含 `RemoteHelper.exe`；界面脚本与首次示例直接内嵌到程序，不依赖 `ui` 文件夹、`seed.json` 或 ZIP；保留本机记录，并能直接替换旧 EXE。
@@ -64,10 +67,11 @@ tar -xzf dist/RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 - **新增 / 编辑 / 删除与撤销**：新增可「保存并连接」；编辑留空密码表示保留，也可以勾选清除；更新主机、端口或密码会清理旧目标已部署凭据，删除可立即撤销但撤销后需重新部署凭据；
 - **搜索、筛选、置顶、复制地址、快捷粘贴**：在搜索框粘贴 `用户名:密码@主机:端口` 或 `用户名@主机`，已有记录直接连接，新地址先保存再连接；
 - **本地优先**：记录不写入浏览器存储、不上传云端；早期三套纯前端原型仍保留作设计参考，但不会连接远程桌面。
+- **中英双语界面**：Windows 与 Linux 共用同一套界面脚本，默认简体中文，可在左下角切换 English，选择会在下次启动时保留。切换不会丢失当前搜索、选中设备或正在编辑的表单；设备别名、用户名和地址等输入内容保持原样，不写入记录的语言偏好只存在本机浏览器存储中。
 - **合适的初始窗口**：启动时把窗口外框设为主显示屏分辨率的 **2/3** 并居中，在小屏幕上也不会被更大的最小尺寸撑破；标题栏、边框均计入外框，仍可手动调整窗口大小。
 - **可选的远程桌面自动准备**：按连接保存的 Ubuntu 账号和密码经 SSH 检查并按需启用 GNOME 远程桌面；Jetson Orin NX 特定无屏基线还可按需准备虚拟显示与开机密钥环解锁。只有远程桌面确认就绪后才启动 `mstsc`；
 - **可读的失败信息**：准备过程显示当前阶段；失败弹窗保留具体原因与处理建议，不把原始命令输出或密码带到界面、任务结果和日志。
-- **原生启动画面**：WebView2 冷启动时先显示与工作台一致的品牌启动画面，页面取得本机连接并完成渲染标记后即切换，避免深色空窗口或短暂白屏。揭示前不再调用隐藏窗口的首帧预览截图，因为实测该调用会被合成器节流并阻塞两分钟以上。
+- **原生启动画面**：WebView2 冷启动时先显示与工作台一致的品牌启动画面，使用与 EXE 图标相同的蓝底指针图形，页面取得本机连接并完成渲染标记后即切换，避免深色空窗口或短暂白屏。揭示前不再调用隐藏窗口的首帧预览截图，因为实测该调用会被合成器节流并阻塞两分钟以上。
 
 ## 自动准备 Ubuntu 远程桌面
 
@@ -119,7 +123,7 @@ Windows 版用户名省略时默认为 `Administrator`，Linux 版回退到当�
 | 会话令牌 | 只在进程内存与初始页面 URL 的 `#` 片段中，页面读入内存后立刻从地址栏移除 |
 | 旧版遗留 | 启动时删除旧的 `runtime.json`，原生版不再生成 |
 
-记录不会上传到云端，前端不把业务数据或令牌写入 `localStorage` / `sessionStorage`。可以备份 `records.json`，但密文只对原始 Windows 用户可解；损坏的密文会被拒绝，不会导致秘密外泄。
+记录不会上传到云端，前端不把业务数据或令牌写入 `localStorage` / `sessionStorage`；这里只保存界面语言偏好。可以备份 `records.json`，但密文只对原始 Windows 用户可解；损坏的密文会被拒绝，不会导致秘密外泄。
 
 ## 架构与安全边界
 
@@ -132,7 +136,7 @@ RemoteHelper.exe (WinForms，内置界面、种子与 .NET 运行时)
 └─ 不开启 HTTP 服务，不监听本地 TCP 端口
 ```
 
-- **进程内桥接**：界面和 API 都使用虚拟 HTTPS 源，不依赖本机回环网络，也不把本地文件夹映射给 WebView。界面只应答固定的三个内嵌资源和默认 HTML，API 使用独立虚拟源；后台只接受该 API Host 与界面 Origin，WebView2 只放行界面源的顶层导航并拒绝新窗口、权限请求。跨源预检、实际请求和错误响应都限定同一视图源。
+- **进程内桥接**：界面和 API 都使用虚拟 HTTPS 源，不依赖本机回环网络，也不把本地文件夹映射给 WebView。界面只应答固定的内嵌资源、默认 HTML 与品牌图标，API 使用独立虚拟源；后台只接受该 API Host 与界面 Origin，WebView2 只放行界面源的顶层导航并拒绝新窗口、权限请求。跨源预检、实际请求和错误响应都限定同一视图源。
 - **会话令牌**：每次启动用密码学随机数生成，除公开健康检查外的 API 都要求它；不写入磁盘，也不放到日志或 DOM 中。
 - **静态数据保护**：DPAPI 保护密码不被直接读取，但同一 Windows 用户下已运行的程序仍可能在运行时调用解密；不能防范已控制该用户会话的恶意软件。请把数据目录和日志当作本机私密数据。
 - **凭据管理器影响范围**：保存并连接会写入或覆盖当前用户同目标的 `TERMSRV/...` 凭据；修改端点/密码或删除会清理旧目标凭据。若之前手动保存过同一目标的凭据，请知悉可能被更新或移除。
@@ -142,7 +146,7 @@ RemoteHelper.exe (WinForms，内置界面、种子与 .NET 运行时)
 
 ## 构建、测试与验证范围
 
-开发环境需要 .NET 10 SDK 与 Node 24（仅测试用；GitHub Windows Runner 已装）。浏览器界面测试使用本机 Edge 或 Chrome（可用 `EDGE_PATH` 指向可执行文件）。
+开发环境需要 .NET 10 SDK 与 Node 24（仅测试用；GitHub Windows Runner 已装）。浏览器界面测试使用本机 Edge 或 Chrome（可用 `EDGE_PATH` 指向可执行文件）。仓库已包含构建所需的矢量母版、PNG 与 ICO；只有重新生成品牌图标时才需要 Python Pillow 与本机 Edge/Chrome，运行 `scripts/build_icon.py` 即可。
 
 ```powershell
 # 一次性运行核心解析、正式界面、原型界面、原生后端测试
@@ -165,18 +169,18 @@ cd linux && python3 -m unittest discover -s tests -v && python3 tools/build_rele
 
 - 每次推送到 `main`（或在 `main` 手动触发）都会运行 Windows 流水线：全部测试通过后才发布单文件 EXE，随后上传 14 天有效的 Actions 构建产物，并创建或更新 GitHub Release。Pull Request 只跑测试，不发布。
 - 流水线先运行 Ubuntu 测试并构建 Linux 便携归档，Windows 作业随后运行原有测试和 Windows 发布；成功后 Release 同时提供 `RemoteHelper.exe` 与 `RemoteHelper-linux-x64.tar.gz`。Linux 作业只运行自动化测试和打包，不启动真实 GTK 窗口或修改远端设备。
-- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.5.0`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
+- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.6.0`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
 - 维护者可查看 [构建记录](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)；使用者只需从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载，不需要登录 GitHub。
 
 **已经验证的层次**
 
-- 原生后台 **21 项**（`tests/native/Program.cs`）：初始外框为主显示屏的 2/3（含向下取整、小屏下限和非法尺寸）；种子不带密码；内嵌的三个界面资源、默认 HTML 与默认示例可从程序集独立读取，数据目录不落地种子或 `ui` 文件夹；Host/Origin/令牌鉴权拒绝非法值；记录 CRUD、密码保留/更新/清除、输入校验不破坏旧数据；连接计划、非默认端口、IPv6、无密码；启动失败清理与不计数；已部署凭据保护；更新/删除清理旧凭据、撤销重新部署；损坏密文拒绝；退出标记；自动准备的输入约束、被拒绝的编辑不落盘、异步任务轮询与去重、运行中禁止修改删除、成功后启动计数、指纹固定与变化拒绝、已有监听跳过 SSH、失败保留与重试、桌面启动失败分类与清理；Jetson 无屏配置与受管哈希核对、root 不在用户目录写文件、密钥环组件校验/回滚/凭据注入方式与检测脚本字段；真实 Windows 凭据临时写入/读回/删除（临时目标，不触碰 `TERMSRV`）。自动准备使用测试替身验证本机后台编排；PTY 标记解析器另行覆盖登录横幅、命令回显、分块、非零退出码与非法标记。生成脚本另行用 `bash -n` 与 Python AST 做语法检查，不替代真实设备验证。
-- 正式前端 **14 项**（`tests/app-ui-smoke.mjs`）：启动令牌与 API 源、卡片/统计、新增解析保存连接、客户端校验、编辑密码逻辑、连接成功/失败、筛选快捷键、快捷粘贴、删除撤销、服务端错误、退出确认、自动准备成功与失败弹窗、紧凑窗口（760×520）下长表单底栏/按钮可用、弹窗不溢出且报错可读；`docs/workspace-real.png` 为模拟数据回归生成的预览，`docs/workspace-compact.png`、`docs/form-compact.png`、`docs/failure-compact.png` 为紧凑窗口截图。
+- 原生后台 **22 项**（`tests/native/Program.cs`）：初始外框为主显示屏的 2/3（含向下取整、小屏下限和非法尺寸）；种子不带密码；内嵌的四个界面资源、默认 HTML 与默认示例可从程序集独立读取，数据目录不落地种子或 `ui` 文件夹；品牌资源可解码为多尺寸 ICO、透明 256px PNG，页面使用新版指针而不是旧白箭头；Host/Origin/令牌鉴权拒绝非法值；记录 CRUD、密码保留/更新/清除、输入校验不破坏旧数据；连接计划、非默认端口、IPv6、无密码；启动失败清理与不计数；已部署凭据保护；更新/删除清理旧凭据、撤销重新部署；损坏密文拒绝；退出标记；自动准备的输入约束、被拒绝的编辑不落盘、异步任务轮询与去重、运行中禁止修改删除、成功后启动计数、指纹固定与变化拒绝、已有监听跳过 SSH、失败保留与重试、桌面启动失败分类与清理；Jetson 无屏配置与受管哈希核对、root 不在用户目录写文件、密钥环组件校验/回滚/凭据注入方式与检测脚本字段；真实 Windows 凭据临时写入/读回/删除（临时目标，不触碰 `TERMSRV`）。自动准备使用测试替身验证本机后台编排；PTY 标记解析器另行覆盖登录横幅、命令回显、分块、非零退出码与非法标记。生成脚本另行用 `bash -n` 与 Python AST 做语法检查，不替代真实设备验证。
+- 正式前端 **18 项**（`tests/app-ui-smoke.mjs`）：启动令牌与 API 源、卡片/统计、新增解析保存连接、客户端校验、编辑密码逻辑、连接成功/失败、筛选快捷键、快捷粘贴、删除撤销、服务端错误、退出确认、自动准备成功与失败弹窗、紧凑窗口（760×520）下长表单底栏/按钮可用、弹窗不溢出且报错可读；默认简体中文、即时切换 English、刷新后保留语言偏好、切换保留搜索与表单草稿、英文启动和失败反馈及 Linux 密码说明可读、用户输入保留原样。`docs/workspace-real.png` 为模拟数据回归生成的预览，`docs/workspace-compact.png`、`docs/form-compact.png`、`docs/failure-compact.png` 为紧凑窗口截图。
 - 三套设计原型（`tests/ui-smoke.mjs`）各自交互。
-- 实际原生窗口冒烟（隔离数据目录）：1.4.0 最终单文件 EXE（52,486,096 字节）复制到**只含一个 `RemoteHelper.exe`** 的隔离目录启动，窗口 `1920×1200`（主屏 `2880×1800` 的 2/3）；日志记录 `START version=1.4.0`、`WINDOW`、`SPLASH painted ms=246`、`HOST READY`、`BRIDGE preflight /api/bootstrap -> 204`、`UI READY marked=true wait-ms=76`、`UI SHOWN ms=2856`，无缺失界面资源记录。实际窗口清楚显示 Remote Helper 工作台和新建连接入口；程序在外部数据目录创建 `records.json`、日志与 WebView2 缓存，应用目录启动前后仍只有该 EXE。此前 1.3.0 也完成了同样的隔离启动冒烟（`UI READY wait-ms=87`、`UI SHOWN ms=2792`）。
+- 实际原生窗口冒烟（隔离数据目录）：带新品牌图标的 1.6.0 单文件 EXE（52,880,815 字节）直接启动，窗口 `1920×1200`（主屏 `2880×1800` 的 2/3）；日志记录 `START version=1.6.0`、`WINDOW`、`SPLASH painted ms=160`、`HOST READY`、`BRIDGE preflight /api/bootstrap -> 204`、`UI READY marked=true wait-ms=58`、`UI SHOWN ms=2760`，无缺失界面资源记录。Windows 从最终 EXE 提取的 16、32、48、256 px 图标均具有可解码的透明度与蓝色主体；窗口截图确认标题栏、工作台左上角均为新版蓝底指针。程序在外部临时数据目录创建 `records.json`、日志与 WebView2 缓存，不触碰用户记录。此前 1.4.0 还验证过复制到**只含一个 `RemoteHelper.exe`** 的隔离目录可独立启动。
 - 真实 Ubuntu 设备回归（隔离数据、手动端到端验证，不进入自动化测试套件）：在已安装 Ubuntu 22.04.5、GNOME 42.9 的设备上确认 3389 的基线连接直接启动；移除 `gnome-remote-desktop` 并停止残留用户服务后，连接先观察到明确的准备超时；修复 PTY 标记读取后重新构建，由实际应用经 SSH 完成软件包安装、TLS 配置、凭据设置与服务启动，任务报告成功并自动启动 RDP 客户端，目视确认进入桌面。回归后核对原证书与私钥未被覆盖、GDM/Xorg 配置未改、临时脚本已清理。该回归使用一次性移除的测试环境，事后已将 apt 因反向依赖一并移除的桌面控制中心及元包补回；这不是用户设备自动准备会执行的卸载操作。
 - Jetson 无屏实机回归（手动端到端，不进入自动化测试套件）：在 Orin NX Super、Ubuntu 22.04.5、GNOME Remote Desktop 42.9、Xorg、已配置自动登录但无显示输出的设备上，由真实 `RemoteProvisioner` 完成密钥环恢复、虚拟显示、GDM 重启、RDP 配置与 3389 验证；实机确认出现 `DP-0 1920x1080`、密钥环已解锁、3389 监听，并由 Windows `mstsc.exe` 登录看到桌面。另核对受管 Xorg、`monitors.xml`、unit、helper 与仅 root 可读的凭据文件权限。该设备使用一次性测试凭据；适配不会在真实设备上无条件执行，也不代表其他镜像与板卡通过验证。测试设备随后实际重启：内核 boot id 改变、uptime 归零，开机解锁单元仍为 enabled 且 `Result=success`、`ExecMainStatus=0`，Login Keyring 处于未锁定状态，Xorg 仅列出 `DP-0 1920×1080`、3389 已监听，Windows `mstsc.exe` 重新登录并显示桌面。最终版本把用户布局写入改为桌面用户自行执行后，还在该设备的独立临时 HOME 实测首次写入（权限 0644、哈希匹配）与幂等复验，确认没有改动真实用户的布局文件并清理了临时目录。
-- Linux 原生客户端测试（Ubuntu 22.04 / WSLg）：后端单元测试覆盖 API 鉴权、记录与撤销、无密码普通连接、FreeRDP 两种参数模式、保险库防篡改、主机指纹、准备任务回调/去重、3389 已就绪时跳过 SSH、Jetson 无屏的检测/受管状态/脚本提取一致性。手工在真实 GTK 窗口中添加、保存并连接了隔离演示记录，确认界面平台切换、Linux 命令回显、无密码由 FreeRDP 询问、启动命令提示与较矮窗口底栏。进一步以隔离测试记录和实机凭据由 Linux 原生界面连接两台实验设备：一台成功显示桌面并通过 FreeRDP 窗口打开 GNOME 概览、用文件管理器进入主目录；另一台成功登录并显示桌面。测试没有修改远端设备配置，报告、仓库和归档不含实机凭据。后续在 Orin NX Super / Ubuntu 22.04.5 / GNOME Remote Desktop 42.9 / Xorg 上做了 Linux 无屏自动准备回归：先受控恢复原厂无屏基线，再由 Linux `SshProvisioner` 实际完成密钥环恢复、虚拟显示、重启、RDP 默认登录凭据与 3389 验证；确认 `DP-0 1920x1080` 与用户 RDP 服务就绪，WSL 中 FreeRDP 对设备认证返回 0，第二次准备正确跳过。常规 Ubuntu 自动准备仍只由单元测试和替身覆盖，未对真实常规 Ubuntu 设备执行端到端 apt 安装回归。
+- Linux 原生客户端测试（Ubuntu 22.04 / WSLg）：后端单元测试覆盖 API 鉴权、记录与撤销、无密码普通连接、FreeRDP 两种参数模式、保险库防篡改、主机指纹、准备任务回调/去重、3389 已就绪时跳过 SSH、Jetson 无屏的检测/受管状态/脚本提取一致性；品牌回归验证 Linux 矢量图标与母版逐字节一致、ICO 含九种尺寸的透明帧并可从便携归档读取。手工在真实 GTK 窗口中添加、保存并连接了隔离演示记录，确认界面平台切换、Linux 命令回显、无密码由 FreeRDP 询问、启动命令提示与较矮窗口底栏。进一步以隔离测试记录和实机凭据由 Linux 原生界面连接两台实验设备：一台成功显示桌面并通过 FreeRDP 窗口打开 GNOME 概览、用文件管理器进入主目录；另一台成功登录并显示桌面。测试没有修改远端设备配置，报告、仓库和归档不含实机凭据。后续在 Orin NX Super / Ubuntu 22.04.5 / GNOME Remote Desktop 42.9 / Xorg 上做了 Linux 无屏自动准备回归：先受控恢复原厂无屏基线，再由 Linux `SshProvisioner` 实际完成密钥环恢复、虚拟显示、重启、RDP 默认登录凭据与 3389 验证；确认 `DP-0 1920x1080` 与用户 RDP 服务就绪，WSL 中 FreeRDP 对设备认证返回 0，第二次准备正确跳过。常规 Ubuntu 自动准备仍只由单元测试和替身覆盖，未对真实常规 Ubuntu 设备执行端到端 apt 安装回归。
 
 **仍需你按场景验收的边界**
 
@@ -194,7 +198,7 @@ remote-helper/
 ├─ RemoteHelper.cmd             仓库内的双击入口（预发布或 SDK 自动构建）
 ├─ app/
 │  ├─ seed.json                 首次启动示例（仅演示地址，无密码；构建时嵌入 EXE）
-│  └─ ui/                       正式版工作台源码 (index.html + remote-core.js + app.js；构建时嵌入 EXE)
+│  └─ ui/                       正式版工作台源码 (index.html + app.js + i18n.js + remote-core.js；构建时嵌入 EXE)
 ├─ src/RemoteHelper/            原生应用：Program、HostForm/WebView2 桥接、Backend、DPAPI/凭据、RemoteProvisioning、HeadlessGnome42Scripts
 ├─ linux/                       Linux 原生客户端（GTK + WebKit2GTK + FreeRDP）、测试、打包与安装脚本
 ├─ tests/

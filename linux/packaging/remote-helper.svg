@@ -1,4 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="17" fill="#2456f0"/>
-  <path d="M18 32h27m0 0L35 22m10 10L35 42" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="rh-title rh-desc">
+  <title id="rh-title">Remote Helper</title>
+  <desc id="rh-desc">A royal-blue pointer resting on a warm cream disc, set into a blue rounded square with a soft orbiting arc.</desc>
+  <defs>
+    <linearGradient id="rh-bg" x1="120" y1="72" x2="900" y2="968" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3f91ff"/>
+      <stop offset=".48" stop-color="#2363f4"/>
+      <stop offset="1" stop-color="#1437b8"/>
+    </linearGradient>
+    <radialGradient id="rh-glow" cx="250" cy="160" r="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#77e4ff" stop-opacity=".58"/>
+      <stop offset=".55" stop-color="#55baff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#55baff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rh-warm" cx="900" cy="900" r="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffb35c" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#ffb35c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rh-plate" x1="326" y1="216" x2="712" y2="826" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fffef8"/>
+      <stop offset=".5" stop-color="#fff4d8"/>
+      <stop offset="1" stop-color="#ffdf9e"/>
+    </linearGradient>
+    <linearGradient id="rh-ink" x1="430" y1="330" x2="690" y2="710" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2060ff"/>
+      <stop offset="1" stop-color="#0c288f"/>
+    </linearGradient>
+    <clipPath id="rh-clip"><rect x="44" y="44" width="936" height="936" rx="228"/></clipPath>
+    <filter id="rh-shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="26" stdDeviation="30" flood-color="#061962" flood-opacity=".38"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#rh-clip)">
+    <rect x="44" y="44" width="936" height="936" fill="url(#rh-bg)"/>
+    <circle cx="250" cy="160" r="640" fill="url(#rh-glow)"/>
+    <circle cx="900" cy="900" r="500" fill="url(#rh-warm)"/>
+    <circle cx="512" cy="512" r="379" fill="none" stroke="#6ee7ff" stroke-opacity=".46" stroke-width="17" stroke-linecap="round" stroke-dasharray="470 1912" transform="rotate(-67 512 512)"/>
+    <circle cx="512" cy="512" r="318" fill="url(#rh-plate)" filter="url(#rh-shadow)"/>
+    <circle cx="512" cy="512" r="306" fill="none" stroke="#ffffff" stroke-opacity=".45" stroke-width="10"/>
+    <path d="M0 0 L0 310 L83 238 L145 372 L217 338 L155 206 L264 206 Z" fill="url(#rh-ink)" stroke="url(#rh-ink)" stroke-width="20" stroke-linejoin="round" transform="translate(714 314) rotate(75) scale(.96)"/>
+  </g>
+  <rect x="51" y="51" width="922" height="922" rx="222" fill="none" stroke="#ffffff" stroke-opacity=".2" stroke-width="10"/>
 </svg>

@@ -1,6 +1,6 @@
 {
   "name": "remote-helper",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Native Windows remote desktop workbench (WinForms + WebView2) with DPAPI-protected host records, one-click mstsc connections and optional Ubuntu GNOME RDP preparation.",
   "license": "MIT",

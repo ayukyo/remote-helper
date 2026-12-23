@@ -16,6 +16,7 @@ internal static class EmbeddedAssets
         {
             ["index.html"] = "text/html; charset=utf-8",
             ["app.js"] = "text/javascript; charset=utf-8",
+            ["i18n.js"] = "text/javascript; charset=utf-8",
             ["remote-core.js"] = "text/javascript; charset=utf-8",
         };
 
@@ -32,7 +33,15 @@ internal static class EmbeddedAssets
 
     public static bool HasUi => UiTypes.Keys.All(name => Assembly.GetManifestResourceInfo(Prefix + "ui." + name) is not null);
 
-    /// <summary>仅映射固定的三个界面文件；不接受任意路径、目录遍历或外部文件。</summary>
+    public static bool HasBranding =>
+        Assembly.GetManifestResourceInfo(Prefix + "branding.app.ico") is not null &&
+        Assembly.GetManifestResourceInfo(Prefix + "branding.splash.png") is not null;
+
+    public static byte[] ReadApplicationIcon() => ReadBytes("branding.app.ico");
+
+    public static byte[] ReadSplashBrand() => ReadBytes("branding.splash.png");
+
+    /// <summary>仅映射固定的界面文件；不接受任意路径、目录遍历或外部文件。</summary>
     public static bool TryGetUi(string absolutePath, out byte[] payload, out string contentType)
     {
         string name = absolutePath.TrimStart('/');

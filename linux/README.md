@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.5.0，支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
+> 当前 Linux 客户端版本为 1.6.0，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
 
 ## 运行条件
 
@@ -28,7 +28,7 @@ cd RemoteHelper-linux
 remote-helper                # 若 ~/.local/bin 已在 PATH；也可用 ~/.local/bin/remote-helper
 ```
 
-安装脚本复制应用到 `~/.local/lib/remote-helper`，创建 `~/.local/bin/remote-helper` 入口，并写入当前用户的应用菜单项。它不会调用 `sudo`，不会安装系统软件包。`./install.sh --prefix /绝对路径` 可更改当前用户安装前缀。更新时重跑脚本即可；旧应用目录被原子替换，连接记录与密钥位于独立数据目录，不随之删除。
+安装脚本复制应用到 `~/.local/lib/remote-helper`，创建 `~/.local/bin/remote-helper` 入口，并写入当前用户的应用菜单项与蓝底指针应用图标。菜单图标与 Windows 版共用同一份矢量母版；它不会调用 `sudo`，不会安装系统软件包。`./install.sh --prefix /绝对路径` 可更改当前用户安装前缀。更新时重跑脚本即可；旧应用目录被原子替换，连接记录与密钥位于独立数据目录，不随之删除。
 
 也可以完全不安装，在解压后的目录执行 `./remote-helper`。需要从源码重新构建分发包时，在 Linux 或 WSL 中运行：
 
@@ -76,7 +76,7 @@ npm run test:ui
 node --test tests/remote-core.test.js
 ```
 
-Linux 单元测试覆盖本机 API 鉴权、记录 CRUD 与撤销、可选密码普通连接、自动准备输入约束（含编辑时打开开关沿用旧密码的校验）、端口就绪跳过 SSH、主机指纹固定、准备任务去重与回调、脚本提取一致性、Jetson 无屏基线检测/受管状态/复用与拒绝分支、FreeRDP 有无密码两种参数与立即退出错误、文件保险库防篡改。Windows 前端回归另覆盖共享界面。
+Linux 单元测试覆盖本机 API 鉴权、记录 CRUD 与撤销、可选密码普通连接、自动准备输入约束（含编辑时打开开关沿用旧密码的校验）、端口就绪跳过 SSH、主机指纹固定、准备任务去重与回调、脚本提取一致性、Jetson 无屏基线检测/受管状态/复用与拒绝分支、FreeRDP 有无密码两种参数与立即退出错误、文件保险库防篡改，以及品牌矢量母版、多尺寸 ICO、便携归档中的图标与前端标记一致性。Windows 前端回归另覆盖共享界面。
 
 WSLg 手工回归覆盖真实 GTK 窗口、添加并保存带密码与不带密码记录、默认与调整后的窗口布局、启动命令提示和主机日志；已保存密码模式由运行中进程确认使用标准输入参数且命令行无密码，无密码分支的进程参数由单元测试确认。另在隔离数据目录装入两台实验设备的测试记录，通过 Linux 原生界面的连接按钮实际登录：一台通过 FreeRDP 窗口打开 GNOME 概览、启动文件管理器并进入主目录，另一台登录后显示远端桌面。凭据来自本机测试数据，未写入仓库、归档或测试截图；这些是单次手工回归，不替代其他发行版、证书提示或桌面环境的验收。系统 Secret Service 分支与真实常规 Ubuntu GNOME 自动准备不在已执行清单内；真实 Jetson 无屏自动准备的后端回归见上文。
 

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -110,12 +111,15 @@ internal static class Program
 
         Run("内嵌界面与种子自包含：无需旁文件或数据目录中的资源即可启动", () =>
         {
-            Check(EmbeddedAssets.HasUi, "三个正式界面资源已嵌入程序集");
+            string? informational = typeof(Backend).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            Check(informational == Backend.AppVersion || (informational?.StartsWith(Backend.AppVersion + "+", StringComparison.Ordinal) ?? false), "运行日志中的应用版本与程序集版本一致", Backend.AppVersion + " / " + informational);
+            Check(EmbeddedAssets.HasUi, "四个正式界面资源已嵌入程序集");
             Check(EmbeddedAssets.TryGetUi("/", out byte[] root, out string rootType) && rootType.StartsWith("text/html") && Encoding.UTF8.GetString(root).Contains("<html", StringComparison.OrdinalIgnoreCase), "根路径返回内嵌 HTML");
             Check(EmbeddedAssets.TryGetUi("/index.html", out byte[] index, out string contentType) && index.AsSpan().SequenceEqual(root) && contentType == "text/html; charset=utf-8", "index.html 可直接读取");
             Check(EmbeddedAssets.TryGetUi("/app.js", out byte[] app, out string appType) && app.Length > 1000 && appType == "text/javascript; charset=utf-8", "app.js 已内嵌");
+            Check(EmbeddedAssets.TryGetUi("/i18n.js", out byte[] i18n, out string i18nType) && i18n.Length > 1000 && i18nType == "text/javascript; charset=utf-8", "i18n.js 已内嵌");
             Check(EmbeddedAssets.TryGetUi("/remote-core.js", out byte[] core, out string coreType) && core.Length > 1000 && coreType == "text/javascript; charset=utf-8", "remote-core.js 已内嵌");
-            Check(!EmbeddedAssets.TryGetUi("/../seed.json", out _, out _) && !EmbeddedAssets.TryGetUi("/ui/index.html", out _, out _) && !EmbeddedAssets.TryGetUi("/missing.js", out _, out _), "仅允许固定的三个界面资源");
+            Check(!EmbeddedAssets.TryGetUi("/../seed.json", out _, out _) && !EmbeddedAssets.TryGetUi("/ui/index.html", out _, out _) && !EmbeddedAssets.TryGetUi("/missing.js", out _, out _), "仅允许固定的界面资源");
 
             string dir = NewDir();
             var backend = new Backend(dir, Token);
@@ -124,6 +128,52 @@ internal static class Program
             Check(records.GetArrayLength() == 1 && records[0].GetProperty("alias").GetString() == "示例工作站" && records[0].GetProperty("host").GetString() == "192.0.2.47", "无 seedPath 时从程序集读取默认示例");
             Check(!File.Exists(Path.Combine(dir, "seed.json")) && !Directory.Exists(Path.Combine(dir, "ui")), "数据目录不落地 seed.json 或 ui 文件夹");
             Check(File.Exists(Path.Combine(dir, "records.json")), "首次启动仍正常写入本机记录");
+        });
+
+        Run("自定义品牌图标内嵌：Windows 可解码多尺寸 ICO、透明 256px 母版与新版标识", () =>
+        {
+            Check(EmbeddedAssets.HasBranding, "品牌 ICO 与启动画面已嵌入程序集");
+            byte[] ico = EmbeddedAssets.ReadApplicationIcon();
+            int[] expectedSizes = { 16, 20, 24, 32, 40, 48, 64, 128, 256 };
+            bool directoryValid = ico.Length > 6 + expectedSizes.Length * 16 &&
+                BitConverter.ToUInt16(ico, 0) == 0 && BitConverter.ToUInt16(ico, 2) == 1 &&
+                BitConverter.ToUInt16(ico, 4) == expectedSizes.Length;
+            for (int i = 0; directoryValid && i < expectedSizes.Length; i++)
+            {
+                int entry = 6 + i * 16;
+                int width = ico[entry] == 0 ? 256 : ico[entry];
+                int height = ico[entry + 1] == 0 ? 256 : ico[entry + 1];
+                int length = (int)BitConverter.ToUInt32(ico, entry + 8);
+                int offset = (int)BitConverter.ToUInt32(ico, entry + 12);
+                bool pngFrame = width == 256 && offset + length <= ico.Length &&
+                    ico.AsSpan(offset, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+                bool dibFrame = width < 256 && offset + length <= ico.Length && length >= 40 &&
+                    BitConverter.ToUInt32(ico, offset) == 40;
+                directoryValid = width == expectedSizes[i] && height == width &&
+                    BitConverter.ToUInt16(ico, entry + 4) == 1 && BitConverter.ToUInt16(ico, entry + 6) == 32 &&
+                    length > 0 && offset >= 6 + expectedSizes.Length * 16 && (pngFrame || dibFrame);
+            }
+            Check(directoryValid, "ICO 目录覆盖 16–256px 九种尺寸，32 位 DIB 与 256px PNG 帧齐全");
+            using (var iconStream = new MemoryStream(ico, writable: false))
+            using (var applicationIcon = new Icon(iconStream))
+            using (Bitmap rendered = applicationIcon.ToBitmap())
+            {
+                Check(rendered.Width == rendered.Height && rendered.Width >= 16, "Win32 图标资源可被 System.Drawing.Icon 解码", $"{rendered.Width}×{rendered.Height}");
+                Check(rendered.GetPixel(0, 0).A == 0 && rendered.GetPixel(rendered.Width / 2, rendered.Height / 2).A == 255, "窗口图标保留透明圆角与实心主体");
+            }
+            byte[] splash = EmbeddedAssets.ReadSplashBrand();
+            Check(splash.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }), "启动画面使用内嵌 PNG 母版");
+            using (var splashStream = new MemoryStream(splash, writable: false))
+            using (var artwork = new Bitmap(splashStream))
+            {
+                Check(artwork.Width == 256 && artwork.Height == 256, "母版尺寸 256×256");
+                Check(artwork.GetPixel(0, 0).A == 0 && artwork.GetPixel(128, 128).A == 255, "母版透明背景与不透明主视觉");
+                Color pointerInk = artwork.GetPixel(128, 128);
+                Check(pointerInk.B > pointerInk.R + 80, "母版中心为蓝色指针", pointerInk.ToString());
+            }
+            Check(EmbeddedAssets.TryGetUi("/index.html", out byte[] index, out _), "读取内嵌首页");
+            string page = Encoding.UTF8.GetString(index);
+            Check(page.Contains("brand-disc", StringComparison.Ordinal) && page.Contains("#1746d2", StringComparison.Ordinal) && !page.Contains("<div class=\"brand-mark\" aria-hidden=\"true\"><svg width=\"19\"", StringComparison.Ordinal), "桌面首页使用新版指针品牌标识，不再绘制旧白箭头");
         });
 
         Run("健康检查公开；非法 Host/Origin/令牌均被拒绝", () =>
