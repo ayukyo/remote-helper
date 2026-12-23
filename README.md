@@ -3,9 +3,9 @@
 [![Windows build](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)
 [![Latest release](https://img.shields.io/github/v/release/ayukyo/remote-helper?display_name=tag&sort=semver)](https://github.com/ayukyo/remote-helper/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Windows 10 / 11 x64](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4)
+![Windows 10 / 11 x64 · Linux x64](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64%20%C2%B7%20Linux%20x64-0078D4)
 
-> 记一次，以后一点就走。把常用主机记在本机，搜索或粘贴地址，一键唤起 `mstsc.exe`；Ubuntu GNOME 设备还可以自动准备远程桌面。
+> 记一次，以后一点就走。把常用主机记在本机，搜索或粘贴地址，一键连接远程桌面。Windows 版使用 `mstsc.exe`，Linux 版使用原生 GTK 界面与 FreeRDP；Ubuntu GNOME 设备还可以按需自动准备远程桌面。
 
 [**下载最新正式版 `RemoteHelper.exe`**](https://github.com/ayukyo/remote-helper/releases/latest) · [全部版本](https://github.com/ayukyo/remote-helper/releases) · [反馈问题](https://github.com/ayukyo/remote-helper/issues)
 
@@ -26,6 +26,20 @@
 也可以在源码目录双击 **`RemoteHelper.cmd`**：如果已经发布过 `dist\win-x64\RemoteHelper.exe` 就直接启动；否则会检查 .NET 10 SDK，自动执行发布脚本再启动。只下载 Releases 里的 EXE 时不需要这一步。
 
 **退出**：直接关闭窗口，或点击界面里的「退出应用」并再次点击确认。程序是单实例的；重复双击入口不会创建第二个后台服务。
+
+### Linux 原生客户端
+
+仓库同时包含适用于 Ubuntu 22.04 / 24.04 x86_64 的 GTK 3 + WebKit2GTK 原生客户端，使用系统 FreeRDP，界面和核心交互与 Windows 版共用。Linux 版默认**不会**自动配置 Orin NX / GNOME 42 / Xorg 无屏设备；这类设备仍需使用 Windows 版的专用自动准备，或手动启用远程桌面后再普通连接。Linux 端提供源码与便携归档，随同一正式版 Release 发布；从 [GitHub Releases](https://github.com/ayukyo/remote-helper/releases/latest) 的 Assets 下载 `RemoteHelper-linux-x64.tar.gz`，或在 Linux 中自行构建：
+
+```bash
+cd linux
+python3 -m unittest discover -s tests -v
+python3 tools/build_release.py     # linux/dist/RemoteHelper-linux-x64.tar.gz
+tar -xzf dist/RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
+./remote-helper                    # 直接运行；或 ./install.sh 安装到 ~/.local
+```
+
+依赖、安装、数据保护、无密码连接和自动准备边界见 [Linux 原生客户端说明](linux/README.md)。
 
 ### 版本更新说明
 
@@ -88,7 +102,7 @@
 | IPv6 | `demo@[fe80::1]:3389` |
 | 前缀 | `rdp://`、`ms-rd://`、`freerdp://` 会被识别为 RDP 地址 |
 
-用户名省略时默认为 `Administrator`；密码可留空，由 Windows 安全提示询问。正式连接路径只支持 **Windows 目标**（`mstsc`）；Linux `xfreerdp` 仅出现在早期原型的演示数据中。
+Windows 版用户名省略时默认为 `Administrator`，Linux 版回退到当前本机用户名；密码均可留空，由平台客户端在登录时询问。正式连接由各平台原生客户端负责：Windows 版是 `mstsc`，Linux 版是 `xfreerdp`（FreeRDP 2/3）；早期纯前端原型中的 `xfreerdp` 命令仍只是演示数据。
 
 ## 数据存在哪里
 
@@ -123,6 +137,7 @@ RemoteHelper.exe (WinForms，内置界面、种子与 .NET 运行时)
 - **凭据管理器影响范围**：保存并连接会写入或覆盖当前用户同目标的 `TERMSRV/...` 凭据；修改端点/密码或删除会清理旧目标凭据。若之前手动保存过同一目标的凭据，请知悉可能被更新或移除。
 - **自动准备的信任边界**：首次见到某连接记录的 SSH 指纹即保存并在后续准备时固定比对，不提供带外核验或人工确认。只对明确勾选自动准备的连接运行时准备；远端状态被其他工具修改后可能改变结果。Jetson 无屏适配还会在设备上保留仅 root 可读的登录密钥环密码副本，并安装由 systemd 开机调用的本地 helper；其影响范围高于常规用户级 RDP 配置。
 - **RDP 本身**：`mstsc` 负责证书提示、会话加密与登录；工具不会自动接受 RDP 证书，也不在自身内解密或代理远程画面。
+- **Linux 原生客户端**：GTK/WebKit2GTK 通过受令牌保护的进程内桥接调用 Python 后端，不监听本地端口。保存密码使用系统密钥环保护的主密钥或回退的本机私有密钥文件（AES-256-GCM）；后一种模式的隔离强度受当前用户权限边界限制。FreeRDP 使用 `/cert:tofu` 处理远程证书，行为与 Windows `mstsc` 的证书提示不完全相同。详见 [Linux 说明](linux/README.md)。
 
 ## 构建、测试与验证范围
 
@@ -140,12 +155,16 @@ node --test tests/remote-core.test.js   # 地址解析/排序等共享内核
 npm run test:ui                         # 无头 Edge + DevTools pipe 驱动真实前端（模拟后台契约）
 npm run test:ui:prototype               # 三套纯前端原型交互
 npm run test:native                     # 原生后台：DPAPI、凭据生命周期、mstsc 编排、逐进程内 API
+
+# Linux 后端测试，以及 Linux/WSL 本地打包（不依赖 .NET）
+cd linux && python3 -m unittest discover -s tests -v && python3 tools/build_release.py
 ```
 
 ### 自动构建与 GitHub Release
 
 - 每次推送到 `main`（或在 `main` 手动触发）都会运行 Windows 流水线：全部测试通过后才发布单文件 EXE，随后上传 14 天有效的 Actions 构建产物，并创建或更新 GitHub Release。Pull Request 只跑测试，不发布。
-- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.4.0`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
+- 流水线先运行 Ubuntu 测试并构建 Linux 便携归档，Windows 作业随后运行原有测试和 Windows 发布；成功后 Release 同时提供 `RemoteHelper.exe` 与 `RemoteHelper-linux-x64.tar.gz`。Linux 作业只运行自动化测试和打包，不启动真实 GTK 窗口或修改远端设备。
+- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.4.0`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
 - 维护者可查看 [构建记录](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)；使用者只需从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载，不需要登录 GitHub。
 
 **已经验证的层次**
@@ -156,6 +175,7 @@ npm run test:native                     # 原生后台：DPAPI、凭据生命周
 - 实际原生窗口冒烟（隔离数据目录）：1.4.0 最终单文件 EXE（52,486,096 字节）复制到**只含一个 `RemoteHelper.exe`** 的隔离目录启动，窗口 `1920×1200`（主屏 `2880×1800` 的 2/3）；日志记录 `START version=1.4.0`、`WINDOW`、`SPLASH painted ms=246`、`HOST READY`、`BRIDGE preflight /api/bootstrap -> 204`、`UI READY marked=true wait-ms=76`、`UI SHOWN ms=2856`，无缺失界面资源记录。实际窗口清楚显示 Remote Helper 工作台和新建连接入口；程序在外部数据目录创建 `records.json`、日志与 WebView2 缓存，应用目录启动前后仍只有该 EXE。此前 1.3.0 也完成了同样的隔离启动冒烟（`UI READY wait-ms=87`、`UI SHOWN ms=2792`）。
 - 真实 Ubuntu 设备回归（隔离数据、手动端到端验证，不进入自动化测试套件）：在已安装 Ubuntu 22.04.5、GNOME 42.9 的设备上确认 3389 的基线连接直接启动；移除 `gnome-remote-desktop` 并停止残留用户服务后，连接先观察到明确的准备超时；修复 PTY 标记读取后重新构建，由实际应用经 SSH 完成软件包安装、TLS 配置、凭据设置与服务启动，任务报告成功并自动启动 RDP 客户端，目视确认进入桌面。回归后核对原证书与私钥未被覆盖、GDM/Xorg 配置未改、临时脚本已清理。该回归使用一次性移除的测试环境，事后已将 apt 因反向依赖一并移除的桌面控制中心及元包补回；这不是用户设备自动准备会执行的卸载操作。
 - Jetson 无屏实机回归（手动端到端，不进入自动化测试套件）：在 Orin NX Super、Ubuntu 22.04.5、GNOME Remote Desktop 42.9、Xorg、已配置自动登录但无显示输出的设备上，由真实 `RemoteProvisioner` 完成密钥环恢复、虚拟显示、GDM 重启、RDP 配置与 3389 验证；实机确认出现 `DP-0 1920x1080`、密钥环已解锁、3389 监听，并由 Windows `mstsc.exe` 登录看到桌面。另核对受管 Xorg、`monitors.xml`、unit、helper 与仅 root 可读的凭据文件权限。该设备使用一次性测试凭据；适配不会在真实设备上无条件执行，也不代表其他镜像与板卡通过验证。测试设备随后实际重启：内核 boot id 改变、uptime 归零，开机解锁单元仍为 enabled 且 `Result=success`、`ExecMainStatus=0`，Login Keyring 处于未锁定状态，Xorg 仅列出 `DP-0 1920×1080`、3389 已监听，Windows `mstsc.exe` 重新登录并显示桌面。最终版本把用户布局写入改为桌面用户自行执行后，还在该设备的独立临时 HOME 实测首次写入（权限 0644、哈希匹配）与幂等复验，确认没有改动真实用户的布局文件并清理了临时目录。
+- Linux 原生客户端测试（Ubuntu 22.04 / WSLg）：后端单元测试覆盖 API 鉴权、记录与撤销、无密码普通连接、FreeRDP 两种参数模式、保险库防篡改、主机指纹、准备任务回调/去重、3389 已就绪时跳过 SSH 以及脚本与 Windows 来源一致性。手工在真实 GTK 窗口中添加、保存并连接了隔离演示记录，确认界面平台切换、Linux 命令回显、无密码由 FreeRDP 询问、启动命令提示与较矮窗口底栏。进一步以隔离测试记录和实机凭据由 Linux 原生界面连接两台实验设备：一台成功显示桌面并通过 FreeRDP 窗口打开 GNOME 概览、用文件管理器进入主目录；另一台成功登录并显示桌面。测试没有修改远端设备配置，报告、仓库和归档不含实机凭据。远端自动准备使用替身/端口探测测试，没有对真实常规 Ubuntu 设备执行安装验证；Orin NX 无屏路径不在 Linux 实现中。
 
 **仍需你按场景验收的边界**
 
@@ -164,7 +184,7 @@ npm run test:native                     # 原生后台：DPAPI、凭据生命周
 - 自动准备只覆盖 Ubuntu 22.04/24.04 的活跃 GNOME 会话，不适用于 Windows、其他 Linux 发行版、KDE、未登录桌面或非 22 的 SSH 端口；Jetson 无屏增强只适用于文档列出的固定原厂基线，不支持任意自定义 Xorg、已有非受管 `monitors.xml`、其他 GNOME 版本或 Wayland 会话。常规自动化测试仍不执行真实远端 apt/配置，真实设备结果见上节单次回归，不代表覆盖所有镜像或网络；设备缺少软件源、受限网络、系统级策略禁用用户服务、密钥环不可用或保存密码与登录密钥环密码不一致等情况可能失败，需结合设备状态排查。若 3389 已监听，程序按既有规则跳过 SSH，不会修复已变更的密码、密钥环或显示布局。
 - WebView2 的启动耗时依赖机器冷启动状态和磁盘缓存；15 秒仍未收到页面就绪标记时会显示页面并继续等待其自身初始化，不保证任何机器上都在固定毫秒内完成。机器休眠/锁屏、多显示器与 DPI 切换、长期驻留未做压力验证。
 - 真实多显示器/Dpi、长期驻留、休眠锁屏、并发多实例等场景未做长期稳定性验证；同一会话仅允许一个实例。
-- 本工具面向可信的个人 Windows 桌面；没有 MSI 安装包、托盘、开机自启、自动更新或 Linux/macOS 客户端。
+- 本工具面向可信的个人桌面；没有 MSI 安装包、托盘、开机自启、自动更新或 macOS 客户端。Linux 版以源码及便携归档交付，不提供系统级软件包、服务化常驻或 Orin NX 无屏自动配置；具体依赖和测试边界见 [Linux 说明](linux/README.md)。
 
 ## 目录结构
 
@@ -175,6 +195,7 @@ remote-helper/
 │  ├─ seed.json                 首次启动示例（仅演示地址，无密码；构建时嵌入 EXE）
 │  └─ ui/                       正式版工作台源码 (index.html + remote-core.js + app.js；构建时嵌入 EXE)
 ├─ src/RemoteHelper/            原生应用：Program、HostForm/WebView2 桥接、Backend、DPAPI/凭据、RemoteProvisioning、HeadlessGnome42Scripts
+├─ linux/                       Linux 原生客户端（GTK + WebKit2GTK + FreeRDP）、测试、打包与安装脚本
 ├─ tests/
 │  ├─ remote-core.test.js       共享地址解析内核
 │  ├─ app-ui-smoke.mjs          正式 UI（实际前端 + 模拟 fetch 契约）

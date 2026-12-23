@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+self="$(readlink -f -- "${BASH_SOURCE[0]}")"
+app_dir="$(cd -- "$(dirname -- "$self")" && pwd)"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "RemoteHelper: 需要 Python 3.10 或更高版本（Ubuntu 22.04 / 24.04 自带）。" >&2
+  exit 2
+fi
+if ! python3 -c 'import gi' >/dev/null 2>&1; then
+  echo "RemoteHelper: 缺少 GTK 3 Python 绑定。请安装：sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.0 freerdp2-x11（Ubuntu 24.04 使用 gir1.2-webkit2-4.1 freerdp3-x11）。" >&2
+  exit 2
+fi
+
+cd -- "$app_dir"
+exec python3 -m remote_helper "$@"

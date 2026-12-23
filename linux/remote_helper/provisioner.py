@@ -1,0 +1,362 @@
+"""SSH preparation for the regular Ubuntu GNOME desktop path.
+
+The shell scripts are extracted verbatim from the Windows implementation.
+Only this generic path is enabled on Linux. In particular, a bare Jetson Orin
+NX / GNOME 42 / Xorg machine is detected and rejected *before* any change;
+the pinned Xorg/keyring/GDM workaround remains a Windows-client feature.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import threading
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable
+
+from .backend import BackendError
+
+
+class ProvisionFailure(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class PrepareJob:
+    def __init__(self, job_id: str, record_id: str):
+        self.id = job_id
+        self.record_id = record_id
+        self.status = "running"
+        self.stage = "detect"
+        self.message = "正在连接设备并检查环境…"
+        self.error: dict[str, str] | None = None
+        self.launch: dict[str, Any] | None = None
+        self._gate = threading.RLock()
+
+    def progress(self, stage: str, message: str) -> None:
+        with self._gate:
+            self.stage = stage
+            self.message = message
+
+    def succeed(self, message: str, launch: dict[str, Any]) -> None:
+        with self._gate:
+            self.status = "succeeded"
+            self.stage = "verify"
+            self.message = message
+            self.launch = launch
+
+    def fail(self, code: str, message: str) -> None:
+        with self._gate:
+            self.status = "failed"
+            self.error = {"code": code, "message": message}
+
+    def public(self) -> dict[str, Any]:
+        with self._gate:
+            value: dict[str, Any] = {"id": self.id, "recordId": self.record_id, "status": self.status,
+                                     "stage": self.stage, "message": self.message}
+            if self.error is not None:
+                value["error"] = dict(self.error)
+            if self.launch is not None:
+                value["launch"] = self.launch
+            return value
+
+
+class _HostKeyPolicy:
+    """Trust-on-first-use with a per-machine pin stored in the private data directory."""
+
+    def __init__(self, owner: "SshProvisioner", host: str):
+        self.owner = owner
+        self.host = host
+        self.fingerprint = ""
+        self.pinned_before = ""
+
+    def missing_host_key(self, _client: Any, _hostname: str, key: Any) -> None:
+        fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode("ascii").rstrip("=")
+        self.fingerprint = fingerprint
+        known = self.owner.host_keys.get(self.host)
+        if known is not None:
+            if not hmac.compare_digest(str(known), fingerprint):
+                raise ProvisionFailure("SSH_HOST_KEY_CHANGED", "设备的 SSH 主机指纹与本机记录的不一致，已停止准备。若确认设备已重装系统，请删除本机的 SSH 指纹记录后再试。")
+            self.pinned_before = str(known)
+        else:
+            # MissingHostKeyPolicy is only installed after the caller agreed to
+            # TOFU semantics for this machine-private pin store.
+            self.pinned_before = ""
+
+
+class SshProvisioner:
+    SSH_PORT = 22
+
+    def __init__(self, data_dir: str | os.PathLike[str]):
+        self.data_dir = Path(data_dir)
+        self.pin_path = self.data_dir / "ssh_host_keys.json"
+        self.script_dir = Path(__file__).resolve().parent / "scripts"
+        for name in ("detect.sh", "install.sh", "configure.sh", "credentials.sh", "start.sh"):
+            if not (self.script_dir / name).is_file():
+                raise RuntimeError("缺少远程准备脚本：" + name)
+        self.host_keys: dict[str, str] = {}
+        try:
+            if self.pin_path.exists():
+                loaded = json.loads(self.pin_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self.host_keys = {str(k): str(v) for k, v in loaded.items()}
+        except Exception as exc:
+            raise RuntimeError("无法读取 SSH 主机指纹记录：" + str(exc)) from exc
+        self._pin_gate = threading.Lock()
+        self._jobs_gate = threading.RLock()
+        self._jobs: dict[str, PrepareJob] = {}
+        self._on_success: Callable[[str], dict[str, Any]] | None = None
+
+    def set_completion(self, callback: Callable[[str], dict[str, Any]]) -> None:
+        self._on_success = callback
+
+    def has_active(self, record_id: str) -> bool:
+        with self._jobs_gate:
+            return any(job.record_id == record_id and job.status == "running" for job in self._jobs.values())
+
+    def get(self, job_id: str) -> PrepareJob | None:
+        with self._jobs_gate:
+            return self._jobs.get(job_id)
+
+    def _pin(self, host: str, fingerprint: str) -> None:
+        with self._pin_gate:
+            self.host_keys[host] = fingerprint
+            temporary = self.data_dir / (".ssh_host_keys." + secrets.token_hex(4))
+            try:
+                fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    json.dump(self.host_keys, stream, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, self.pin_path)
+            finally:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+
+    def start(self, public_record: dict[str, Any], password: str, raw_record: dict[str, Any]) -> PrepareJob:
+        record_id = str(public_record["id"])
+        with self._jobs_gate:
+            if any(job.record_id == record_id and job.status == "running" for job in self._jobs.values()):
+                raise BackendError(409, "PREPARE_IN_PROGRESS", "该连接正在准备远程桌面，请等待当前任务完成。")
+            job = PrepareJob("p-" + secrets.token_hex(8), record_id)
+            self._jobs[job.id] = job
+        values = {"host": public_record["host"], "port": int(public_record["port"]),
+                  "username": public_record["username"].strip(), "password": password}
+        threading.Thread(target=self._run, args=(job, values), name="rh-prepare", daemon=True).start()
+        return job
+
+    def _run(self, job: PrepareJob, values: dict[str, Any]) -> None:
+        try:
+            message = self._prepare(job, values["host"], values["port"], values["username"], values["password"])
+            if self._on_success is None:
+                raise ProvisionFailure("PREPARE_FAILED", "本机后台缺少连接回调，未能打开远程桌面。")
+            launch = self._on_success(job.record_id)
+            job.succeed(message, launch)
+        except ProvisionFailure as exc:
+            job.fail(exc.code, str(exc))
+        except BackendError as exc:
+            job.fail(exc.code, str(exc))
+        except Exception:
+            traceback.print_exc()
+            job.fail("PREPARE_FAILED", "准备远程桌面时发生错误，设备可能只完成了部分配置。请查看本机日志后重试。")
+
+    @staticmethod
+    def _quote(value: str) -> str:
+        return "'" + value.replace("'", "'\"'\"'") + "'"
+
+    def _prepare(self, job: PrepareJob, host: str, port: int, username: str, password: str) -> str:
+        if port != 3389:
+            raise ProvisionFailure("UNSUPPORTED_RDP_PORT", "自动准备仅使用默认 RDP 端口 3389。")
+        if not password or any(ch in password for ch in "\r\n\0"):
+            raise ProvisionFailure("INVALID_PASSWORD", "自动准备需要保存不含换行符或空字符的设备密码。")
+        if self._port_open(host, port, 1.2):
+            job.progress("verify", "远程桌面端口已就绪，无需修改设备")
+            return "远程桌面已就绪，无需修改设备"
+        try:
+            import paramiko
+        except ImportError as exc:
+            raise ProvisionFailure("SSH_UNAVAILABLE", "本机缺少 Python SSH 组件（python3-paramiko），无法自动准备远程桌面。") from exc
+        client = paramiko.SSHClient()
+        policy = _HostKeyPolicy(self, host)
+        client.set_missing_host_key_policy(policy)
+        channel: Any = None
+        temporary: list[str] = []
+        connected = False
+        try:
+            job.progress("detect", "正在通过 SSH 检查系统与远程桌面状态…")
+            try:
+                client.connect(hostname=host, port=self.SSH_PORT, username=username, password=password,
+                               timeout=15, banner_timeout=15, auth_timeout=15, look_for_keys=False,
+                               allow_agent=False)
+                connected = True
+            except ProvisionFailure:
+                raise
+            except paramiko.AuthenticationException as exc:
+                raise ProvisionFailure("SSH_AUTH_FAILED", "SSH 登录失败。请检查设备的用户名和已保存密码，并确认设备允许密码方式登录 22 端口。") from exc
+            except (paramiko.SSHException, OSError, EOFError) as exc:
+                if policy.fingerprint and not policy.pinned_before and isinstance(exc, paramiko.SSHException):
+                    pass
+                raise ProvisionFailure("SSH_UNREACHABLE", "无法通过 SSH 连接到设备（22 端口）。请确认设备在线、网络可达且 SSH 服务已开启。") from exc
+            if policy.fingerprint and not policy.pinned_before:
+                self._pin(host, policy.fingerprint)
+
+            detect_path = self._upload(client, temporary, "detect.sh")
+            code, output = self._exec(client, "bash " + self._quote(detect_path), 20)
+            found = self._parse_detection(output)
+            error = found.get("ERR", "")
+            if error:
+                if error in ("OS_UNSUPPORTED", "OS_VERSION", "NO_OS_RELEASE"):
+                    raise ProvisionFailure("UNSUPPORTED_SYSTEM", "自动准备目前仅支持 Ubuntu 22.04 / 24.04 的 GNOME 桌面。")
+                if error in ("NO_DESKTOP_SESSION", "NO_DBUS", "NO_GNOME_SESSION"):
+                    raise ProvisionFailure("NO_GNOME_SESSION", "没有检测到设备上已登录的 GNOME 桌面会话。请先登录 Ubuntu 桌面，再重试连接。")
+                raise ProvisionFailure("PREPARE_FAILED", "无法识别设备当前的桌面环境，未做任何修改。")
+            if code != 0 or "installed" not in found or "rdp_port" not in found:
+                raise ProvisionFailure("PREPARE_FAILED", "无法检查设备当前的桌面环境，未做任何修改。")
+            installed = found["installed"] == "1"
+            if found["rdp_port"] == "1":
+                job.progress("verify", "远程桌面端口已就绪，无需修改设备")
+                return "远程桌面已就绪，无需修改设备"
+            gnome42_on_jetson = found.get("jetson") == "1" and found.get("grd_major") == "42" and found.get("xorg_running") == "1"
+            if gnome42_on_jetson:
+                # This is intentionally refused before installing/configuring
+                # anything. Linux v1 does not ship the pinned headless scripts.
+                raise ProvisionFailure("HEADLESS_LINUX_CLIENT_UNSUPPORTED", "这台 Jetson Orin NX 使用 GNOME 42 / Xorg，无屏自动准备需要在设备上配置虚拟显示、GDM 和开机密钥环恢复。当前 Linux 客户端不会修改这类设备；请先使用 Windows 版 RemoteHelper 完成一次性准备，或在设备上手动开启远程桌面后再普通连接。")
+            if installed and found.get("grdctl") != "1":
+                raise ProvisionFailure("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。")
+
+            channel = client.invoke_shell(width=200, height=50)
+            channel.settimeout(0.25)
+            if self._shell(channel, "stty -echo", 10) != 0:
+                raise ProvisionFailure("PREPARE_FAILED", "无法为远端凭据输入关闭终端回显，已停止自动准备。")
+            needs_sudo = not installed
+            if needs_sudo and self._shell(channel, "sudo -S -p '' -v", 10, password) != 0:
+                raise ProvisionFailure("SUDO_DENIED", "无法取得设备的 sudo 权限。请检查该用户的 sudo 权限和已保存密码。")
+            if not installed:
+                job.progress("install", "正在安装 GNOME 远程桌面，可能需要几分钟…")
+                install_path = self._upload(client, temporary, "install.sh")
+                rc = self._shell(channel, "sudo -n env DEBIAN_FRONTEND=noninteractive bash " + self._quote(install_path), 600)
+                if rc != 0:
+                    raise ProvisionFailure("PACKAGE_INSTALL_FAILED", "GNOME 远程桌面组件安装失败。请确认设备有可用的 Ubuntu 软件源，或稍后重试。")
+            job.progress("configure", "正在配置远程桌面登录与 TLS…" if installed else "正在启用远程桌面、保护连接并设置登录账户…")
+            configure_path = self._upload(client, temporary, "configure.sh")
+            if self._shell(channel, "bash " + self._quote(configure_path), 90) != 0:
+                raise ProvisionFailure("RDP_CONFIGURE_FAILED", "未能完成远程桌面配置。请确认当前登录的 GNOME 桌面会话仍然有效。")
+            credentials_path = self._upload(client, temporary, "credentials.sh")
+            if self._shell(channel, "bash " + self._quote(credentials_path) + " " + self._quote(username), 30, password) != 0:
+                raise ProvisionFailure("RDP_CONFIGURE_FAILED", "未能设置远程桌面登录账户。请确认当前 GNOME 会话有效且设备的密钥环已解锁。")
+            job.progress("start", "正在启动远程桌面服务…")
+            start_path = self._upload(client, temporary, "start.sh")
+            if self._shell(channel, "bash " + self._quote(start_path), 90) != 0:
+                raise ProvisionFailure("RDP_START_FAILED", "远程桌面服务启动失败。设备的桌面会话可能已退出，请重新登录桌面后再试。")
+            job.progress("verify", "正在确认远程桌面端口已就绪…")
+            for _ in range(30):
+                if self._port_open(host, port, 1.2):
+                    return "远程桌面已安装、启用并准备就绪" if not installed else "远程桌面已配置并准备就绪"
+                time.sleep(0.3)
+            raise ProvisionFailure("RDP_NOT_READY", "远程桌面服务已启动，但 3389 端口尚未接受连接。请确认设备的 GNOME 桌面仍处于登录状态后重试。")
+        finally:
+            try:
+                if connected and temporary:
+                    self._exec(client, "rm -f " + " ".join(self._quote(p) for p in temporary), 5)
+            except Exception:
+                pass
+            try:
+                if channel is not None:
+                    channel.close()
+            except Exception:
+                pass
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _parse_detection(output: str) -> dict[str, str]:
+        found: dict[str, str] = {}
+        for raw in output.splitlines():
+            line = raw.strip()
+            if line.startswith("ERR:"):
+                found["ERR"] = line[4:].strip()
+            elif line.startswith("DETECT "):
+                for part in line[7:].split():
+                    if "=" in part:
+                        key, value = part.split("=", 1)
+                        found[key] = value
+        return found
+
+    @staticmethod
+    def _exec(client: Any, command: str, timeout: int) -> tuple[int, str]:
+        _, stdout, stderr = client.exec_command(command, timeout=timeout)
+        stdout.channel.settimeout(timeout)
+        output = stdout.read().decode("utf-8", "replace")
+        code = stdout.channel.recv_exit_status()
+        return code, output
+
+    def _upload(self, client: Any, temporary: list[str], filename: str) -> str:
+        path = "/tmp/rh-prepare-" + secrets.token_hex(12) + ".sh"
+        data = (self.script_dir / filename).read_bytes().replace(b"\r\n", b"\n")
+        # Write through the exec channel (base64 decoded remotely): no SFTP
+        # subsystem is required and the same temporary-script strategy is used
+        # as the .NET client.  The scripts contain no account credentials.
+        encoded = base64.b64encode(data).decode("ascii")
+        command = "umask 077; base64 -d > " + self._quote(path)
+        stdin, stdout, stderr = client.exec_command(command, timeout=10)
+        stdin.write(encoded + "\n")
+        stdin.flush()
+        stdin.channel.shutdown_write()
+        code = stdout.channel.recv_exit_status()
+        if code != 0:
+            raise ProvisionFailure("PREPARE_FAILED", "无法上传远程准备脚本，未修改设备。")
+        temporary.append(path)
+        return path
+
+    @staticmethod
+    def _shell(channel: Any, command: str, timeout: int, secret_line: str | None = None) -> int:
+        ident = secrets.token_hex(16)
+        marker = "__RH_" + ident + "__"
+        line = command + "; rc=$?; printf '\\n__%s%s__:%s\\n' 'RH_' '" + ident + "' \"$rc\"\r"
+        channel.sendall(line)
+        if secret_line is not None:
+            time.sleep(0.45)
+            channel.sendall(secret_line + "\r")
+        output = ""
+        deadline = time.monotonic() + timeout
+        pattern = re.compile(re.escape(marker) + r":(\d+)\s*\r?\n")
+        while time.monotonic() < deadline:
+            try:
+                if channel.recv_ready():
+                    chunk = channel.recv(8192)
+                    if not chunk:
+                        break
+                    output = (output + chunk.decode("utf-8", "replace"))[-131072:]
+                    match = pattern.search(output)
+                    if match:
+                        return int(match.group(1))
+                elif channel.closed or channel.exit_status_ready():
+                    if not channel.recv_ready():
+                        break
+                else:
+                    time.sleep(0.03)
+            except (socket.timeout, TimeoutError):
+                continue
+        raise ProvisionFailure("PREPARE_TIMEOUT", "设备执行准备步骤超时或 SSH 会话中断，请确认设备网络和桌面会话正常后重试。")
+
+    @staticmethod
+    def _port_open(host: str, port: int, timeout: float) -> bool:
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False

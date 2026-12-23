@@ -1,0 +1,419 @@
+"""Local IPC backend implementing the same JSON contract as the Windows app.
+
+No socket is opened.  The WebKitGTK shell calls handle() in-process and the
+request token is compared in constant time.
+"""
+
+from __future__ import annotations
+
+import getpass
+import hmac
+import json
+import os
+import re
+import threading
+import time
+import traceback
+import urllib.parse
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .rdp import FreeRdpLauncher, LaunchError, display_host
+from .vault import SecretVault, VaultUnavailable
+
+_HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
+_RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect))?$")
+_PREPARE_ROUTE = re.compile(r"^/api/prepares/([^/]+)$")
+
+
+class BackendError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass
+class ApiResponse:
+    status: int
+    body: str
+    shutdown: bool = False
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _json(status: int, payload: Any, shutdown: bool = False) -> ApiResponse:
+    return ApiResponse(status, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), shutdown)
+
+
+def public_record(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": record["id"], "alias": record["alias"], "host": record["host"], "port": record["port"],
+        "username": record.get("username", ""), "group": record.get("group", "未分组"),
+        "pinned": bool(record.get("pinned", False)), "lastConnectedAt": record.get("lastConnectedAt"),
+        "useCount": int(record.get("useCount", 0)), "createdAt": record["createdAt"],
+        "hasPassword": bool(record.get("secret")), "autoPrepare": bool(record.get("autoPrepare", False)),
+    }
+
+
+def _parse_port(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("端口必须是 1–65535 的整数。")
+    if isinstance(value, int):
+        port = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        port = int(value.strip())
+    else:
+        raise ValueError("端口必须是 1–65535 的整数。")
+    if not 1 <= port <= 65535:
+        raise ValueError("端口必须是 1–65535 的整数。")
+    return port
+
+
+class Backend:
+    def __init__(self, data_dir: str | os.PathLike[str] | None = None, *, launcher: Any = None,
+                 vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None):
+        base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
+                    (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
+        self.data_dir = base.expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(self.data_dir, 0o700)
+        except OSError:
+            pass
+        self.log_dir = self.data_dir / "logs"
+        self.log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.log_path = self.log_dir / "host.log"
+        self.records_path = self.data_dir / "records.json"
+        self._gate = threading.RLock()
+        self._log_gate = threading.Lock()
+        self._undo: dict[str, dict[str, Any]] = {}
+        self._state: dict[str, Any] = {"version": 1, "records": []}
+        self.vault = vault or SecretVault(self.data_dir, vault_mode)
+        self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
+        if provisioner is None:
+            from .provisioner import SshProvisioner
+            provisioner = SshProvisioner(self.data_dir)
+        elif provisioner is False:
+            provisioner = None
+        elif isinstance(provisioner, type):
+            provisioner = provisioner(self.data_dir)
+        self.provisioner = provisioner
+        completion = getattr(self.provisioner, "set_completion", None)
+        if completion:
+            completion(self._complete_prepare_launch)
+        self._load()
+        self.log("START version=%s platform=linux vault=%s" % (__version__, self.vault.label))
+
+    def log(self, message: str) -> None:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with self._log_gate:
+            try:
+                fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as stream:
+                    stream.write(stamp + " " + message.replace("\r", " ").replace("\n", " ")[:2000] + "\n")
+            except OSError:
+                pass
+
+    def _load(self) -> None:
+        if not self.records_path.exists():
+            return
+        try:
+            with self.records_path.open("r", encoding="utf-8") as stream:
+                loaded = json.load(stream)
+            if not isinstance(loaded, dict) or not isinstance(loaded.get("records"), list):
+                raise ValueError("unexpected layout")
+            for item in loaded["records"]:
+                if not isinstance(item, dict) or not all(k in item for k in ("id", "host", "port", "createdAt")):
+                    raise ValueError("incomplete record")
+            self._state = loaded
+        except Exception as exc:
+            raise RuntimeError("无法读取本机连接记录；请检查 records.json 是否损坏或权限不足。") from exc
+
+    def _save(self) -> None:
+        temp = self.data_dir / ("records.json.%s.tmp" % uuid.uuid4().hex[:8])
+        data = json.dumps(self._state, ensure_ascii=False, indent=2) + "\n"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(temp, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, self.records_path)
+        except Exception:
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+            raise
+
+    def _find(self, record_id: str) -> dict[str, Any]:
+        for record in self._state["records"]:
+            if record.get("id") == record_id:
+                return record
+        raise BackendError(404, "NOT_FOUND", "找不到这条连接。")
+
+    @staticmethod
+    def _text(data: dict[str, Any], name: str, default: str = "") -> str:
+        value = data.get(name, default)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("字段格式不正确：" + name)
+        return value
+
+    def _assert_fields(self, record: dict[str, Any]) -> None:
+        record["host"] = record["host"].strip().strip("[]")
+        if not record["host"] or len(record["host"]) > 253:
+            raise ValueError("主机地址不能为空，且不能超过 253 个字符。")
+        if not _HOST.fullmatch(record["host"]):
+            raise ValueError("主机地址包含不支持的字符。")
+        record["port"] = _parse_port(record["port"])
+        for key, maximum, label in (("alias", 80, "连接名称"), ("username", 256, "用户名"), ("group", 30, "分组")):
+            value = record.get(key, "")
+            if len(value) > maximum:
+                raise ValueError(label + "过长。")
+            if any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in value):
+                raise ValueError(label + "包含控制字符。")
+
+    def _assert_auto_prepare(self, record: dict[str, Any]) -> None:
+        if not record.get("autoPrepare"):
+            return
+        if not record.get("username", "").strip():
+            raise ValueError("开启自动准备前，请填写设备登录用户名。")
+        if not record.get("secret"):
+            raise ValueError("开启自动准备需要保存设备登录密码，用于 SSH 安装和配置远程桌面。")
+        try:
+            password = self.vault.unprotect(record["secret"])
+        except VaultUnavailable as exc:
+            raise BackendError(503, "CREDENTIAL_UNAVAILABLE", str(exc)) from exc
+        if any(ch in password for ch in "\r\n\0"):
+            raise ValueError("自动准备暂不支持包含换行符或空字符的密码。")
+        if record["port"] != 3389:
+            raise ValueError("自动准备目前仅支持默认的 RDP 端口 3389。")
+
+    def _new_record(self, data: dict[str, Any]) -> dict[str, Any]:
+        host = self._text(data, "host").strip()
+        alias = self._text(data, "alias").strip() or host
+        group = self._text(data, "group").strip() or "未分组"
+        password = self._text(data, "password")
+        if len(password) > 1024:
+            raise ValueError("密码过长。")
+        record: dict[str, Any] = {
+            "id": "r-" + uuid.uuid4().hex[:12], "alias": alias, "host": host,
+            "port": _parse_port(data["port"]) if data.get("port") not in (None, "") else 3389,
+            "username": self._text(data, "username").strip(), "group": group,
+            "pinned": bool(data.get("pinned", False)), "lastConnectedAt": None, "useCount": 0,
+            "createdAt": now_ms(), "secret": None, "autoPrepare": bool(data.get("autoPrepare", False)),
+        }
+        self._assert_fields(record)
+        if password:
+            record["secret"] = self.vault.protect(password)
+        self._assert_auto_prepare(record)
+        return record
+
+    def _add(self, data: dict[str, Any]) -> dict[str, Any]:
+        record = self._new_record(data)
+        self._state["records"].append(record)
+        self._save()
+        return record
+
+    def _update(self, record_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        if self._active_prepare(record_id):
+            raise ValueError("该连接正在准备远程桌面，请等待完成后再修改。")
+        record = self._find(record_id)
+        candidate = dict(record)
+        for field in ("alias", "host", "username", "group"):
+            if field in patch:
+                candidate[field] = self._text(patch, field).strip()
+        if "port" in patch:
+            candidate["port"] = patch["port"]
+        if "pinned" in patch:
+            candidate["pinned"] = bool(patch["pinned"])
+        if "autoPrepare" in patch:
+            candidate["autoPrepare"] = bool(patch["autoPrepare"])
+        if not candidate["alias"]:
+            candidate["alias"] = candidate["host"]
+        if not candidate["group"]:
+            candidate["group"] = "未分组"
+        if "password" in patch:
+            password = self._text(patch, "password")
+            if len(password) > 1024:
+                raise ValueError("密码过长。")
+            candidate["secret"] = self.vault.protect(password) if password else None
+        self._assert_fields(candidate)
+        if candidate["host"] != record["host"]:
+            candidate.pop("sshHostKey", None)
+        self._assert_auto_prepare(candidate)
+        index = self._state["records"].index(record)
+        self._state["records"][index] = candidate
+        self._save()
+        return candidate
+
+    def _remove(self, record_id: str) -> dict[str, Any]:
+        if self._active_prepare(record_id):
+            raise ValueError("该连接正在准备远程桌面，请等待完成后再删除。")
+        record = self._find(record_id)
+        self._state["records"].remove(record)
+        self._save()
+        return record
+
+    def _active_prepare(self, record_id: str) -> bool:
+        if self.provisioner is None:
+            return False
+        active = getattr(self.provisioner, "has_active", None)
+        return bool(active(record_id)) if active else False
+
+    def _connect(self, record_id: str) -> ApiResponse:
+        record = self._find(record_id)
+        if record.get("autoPrepare"):
+            if self.provisioner is None:
+                raise BackendError(409, "AUTO_PREPARE_UNSUPPORTED", "当前 Linux 版暂不支持自动准备远程桌面。请关闭自动准备并直接连接一台已启用 RDP 的设备。")
+            self._assert_auto_prepare(record)
+            password = self._password(record)
+            job = self.provisioner.start(public_record(record), password, record)
+            return _json(202, {"ok": True, "preparing": True, "jobId": job.id, "record": public_record(record)})
+        return self._launch_record(record)
+
+    def _complete_prepare_launch(self, record_id: str) -> dict[str, Any]:
+        """Called on the preparation worker after SSH has made RDP ready."""
+        with self._gate:
+            record = self._find(record_id)
+            response = self._launch_record(record)
+            result = json.loads(response.body)
+            if response.status != 200 or not result.get("ok"):
+                error = result.get("error") or {}
+                raise BackendError(response.status, error.get("code", "LAUNCH_FAILED"), error.get("message", "远程桌面客户端启动失败。"))
+            return result
+
+    def _launch_record(self, record: dict[str, Any]) -> ApiResponse:
+        password = self._password(record, required=False)
+        username = record.get("username", "").strip() or getpass.getuser()
+        try:
+            self.launcher.launch(record["host"], int(record["port"]), username, password)
+        except LaunchError as exc:
+            raise BackendError(502, exc.code, str(exc)) from exc
+        record["lastConnectedAt"] = now_ms()
+        record["useCount"] = int(record.get("useCount", 0)) + 1
+        self._save()
+        target = display_host(record["host"]) + ":" + str(record["port"])
+        command = self.launcher.public_command(record["host"], record["port"], username, has_password=bool(password)) if hasattr(self.launcher, "public_command") else "xfreerdp /v:" + target
+        return _json(200, {"ok": True, "record": public_record(record), "command": command, "target": target})
+
+    def _password(self, record: dict[str, Any], *, required: bool = True) -> str:
+        if not record.get("secret"):
+            if not required:
+                return ""
+            raise BackendError(409, "MISSING_PASSWORD", "自动准备需要先在连接记录中保存设备密码。也可以关闭自动准备，连接时再输入凭据。")
+        try:
+            return self.vault.unprotect(record["secret"])
+        except VaultUnavailable as exc:
+            raise BackendError(503, "CREDENTIAL_UNAVAILABLE", str(exc)) from exc
+
+    @staticmethod
+    def _parse_body(body: Any) -> dict[str, Any]:
+        if body is None or body == "":
+            return {}
+        if isinstance(body, dict):
+            return body
+        if not isinstance(body, (str, bytes)):
+            raise BackendError(400, "INVALID_JSON", "请求内容不是有效的 JSON 对象。")
+        if len(body) > 1024 * 1024:
+            raise BackendError(413, "PAYLOAD_TOO_LARGE", "请求内容过大。")
+        try:
+            value = json.loads(body)
+        except Exception as exc:
+            raise BackendError(400, "INVALID_JSON", "请求内容不是有效的 JSON。") from exc
+        if not isinstance(value, dict):
+            raise BackendError(400, "INVALID_JSON", "请求内容必须是 JSON 对象。")
+        return value
+
+    def handle(self, method: str, target: str, token: str | None = None, body: Any = None) -> ApiResponse:
+        method = (method or "").upper()
+        target = target or ""
+        try:
+            if method == "GET" and target == "/api/health":
+                return _json(200, {"ok": True, "app": "remote-helper", "version": __version__, "platform": "linux"})
+            if not token or not hmac.compare_digest(str(token).encode("utf-8"), self._token_bytes):
+                return _json(401, {"ok": False, "error": {"code": "UNAUTHORIZED", "message": "会话令牌无效，请重新打开 RemoteHelper。"}})
+            return self._route(method, target, self._parse_body(body))
+        except BackendError as exc:
+            return _json(exc.status, {"ok": False, "error": {"code": exc.code, "message": str(exc)}})
+        except (ValueError, TypeError) as exc:
+            return _json(400, {"ok": False, "error": {"code": "INVALID_ARGUMENT", "message": str(exc) or "请求参数不正确。"}})
+        except Exception as exc:
+            self.log("ERROR " + type(exc).__name__ + ": " + str(exc)[:300])
+            self.log("TRACE " + traceback.format_exc().replace("\n", " | ")[-1800:])
+            return _json(500, {"ok": False, "error": {"code": "INTERNAL_ERROR", "message": "后台处理请求时发生内部错误，请查看本机日志。"}})
+
+    _token_bytes = b""
+
+    def set_token(self, token: str) -> None:
+        self._token_bytes = token.encode("utf-8")
+
+    def _route(self, method: str, target: str, body: dict[str, Any]) -> ApiResponse:
+        parsed = urllib.parse.urlsplit(target)
+        path = parsed.path
+        if method == "GET" and path == "/api/bootstrap":
+            with self._gate:
+                return _json(200, {
+                    "ok": True, "app": "remote-helper", "version": __version__, "platform": "linux",
+                    "engine": "FreeRDP", "credentialVault": self.vault.label,
+                    "defaultUsername": getpass.getuser(), "records": [public_record(r) for r in self._state["records"]],
+                })
+        if method == "POST" and path == "/api/shutdown":
+            return _json(200, {"ok": True}, shutdown=True)
+        prepare_match = _PREPARE_ROUTE.fullmatch(path)
+        if prepare_match:
+            if method != "GET":
+                return _json(405, {"ok": False, "error": {"code": "METHOD_NOT_ALLOWED", "message": "不支持这个请求方法。"}})
+            job_id = urllib.parse.unquote(prepare_match.group(1))
+            if self.provisioner is None:
+                return _json(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": "找不到这次环境准备任务。"}})
+            job = self.provisioner.get(job_id)
+            if job is None:
+                return _json(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": "找不到这次环境准备任务。"}})
+            return _json(200, {"ok": True, "job": job.public()})
+        match = _RECORD_ROUTE.fullmatch(path)
+        if match:
+            record_id = urllib.parse.unquote(match.group(1))
+            action = match.group(2) or ""
+            with self._gate:
+                if method == "PUT" and not action:
+                    record = self._update(record_id, body)
+                    self.log("PUT record=%s" % record["id"])
+                    return _json(200, {"ok": True, "record": public_record(record)})
+                if method == "DELETE" and not action:
+                    removed = self._remove(record_id)
+                    self._undo[record_id] = removed
+                    self.log("DELETE record=%s" % record_id)
+                    return _json(200, {"ok": True, "id": record_id})
+                if method == "POST" and action == "restore":
+                    restored = self._undo.pop(record_id, None)
+                    if restored is None:
+                        raise BackendError(404, "NOTHING_TO_RESTORE", "这条连接已经恢复，或撤销机会已失效。")
+                    if any(r.get("id") == restored["id"] for r in self._state["records"]):
+                        raise BackendError(409, "ALREADY_EXISTS", "这条连接已经存在。")
+                    self._state["records"].append(restored)
+                    self._save()
+                    self.log("RESTORE record=%s" % record_id)
+                    return _json(200, {"ok": True, "record": public_record(restored)})
+                if method == "POST" and action == "connect":
+                    response = self._connect(record_id)
+                    self.log("CONNECT record=%s -> %s" % (record_id, response.status))
+                    return response
+        if method == "POST" and path == "/api/records":
+            with self._gate:
+                record = self._add(body)
+                self.log("ADD record=%s" % record["id"])
+                return _json(201, {"ok": True, "record": public_record(record)})
+        if path == "/api/records" or path.startswith("/api/records/"):
+            return _json(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": "没有这个接口或连接记录。"}})
+        return _json(405, {"ok": False, "error": {"code": "METHOD_NOT_ALLOWED", "message": "不支持这个请求方法。"}})

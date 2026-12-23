@@ -1,0 +1,91 @@
+# Remote Helper Linux 原生客户端
+
+Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
+
+> 当前 Linux 客户端版本为 1.4.0，默认不会自动准备 Orin NX 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
+
+## 运行条件
+
+以 Ubuntu 22.04 / 24.04 x86_64 桌面为目标；已在 Ubuntu 22.04 的 WSLg 环境实际运行。
+
+```bash
+# Ubuntu 22.04
+sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.0 freerdp2-x11
+# Ubuntu 24.04（WebKit 4.1 与 FreeRDP 3）
+sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 freerdp3-x11
+# 可选：仅“自动准备远程桌面”的 SSH 路径需要
+sudo apt install python3-paramiko
+```
+
+需要 X11 或 Wayland 图形会话；WSLg 可直接使用。系统 Secret Service 密钥环可用时使用它保护本机主密钥；不可用或未运行密钥环服务时，回退到数据目录内权限 `0600` 的私有主密钥文件加 AES-256-GCM。后者只提供当前 Linux 用户权限边界，不等同于 Windows DPAPI。可通过 `REMOTE_HELPER_VAULT=file` 或 `secret:...` 明确选择模式，详见 `vault.py`。
+
+## 从本地构建包安装或直接运行
+
+```bash
+tar -xzf RemoteHelper-linux-x64.tar.gz
+cd RemoteHelper-linux
+./install.sh                 # 默认安装到 ~/.local，不修改现有连接记录
+remote-helper                # 若 ~/.local/bin 已在 PATH；也可用 ~/.local/bin/remote-helper
+```
+
+安装脚本复制应用到 `~/.local/lib/remote-helper`，创建 `~/.local/bin/remote-helper` 入口，并写入当前用户的应用菜单项。它不会调用 `sudo`，不会安装系统软件包。`./install.sh --prefix /绝对路径` 可更改当前用户安装前缀。更新时重跑脚本即可；旧应用目录被原子替换，连接记录与密钥位于独立数据目录，不随之删除。
+
+也可以完全不安装，在解压后的目录执行 `./remote-helper`。需要从源码重新构建分发包时，在 Linux 或 WSL 中运行：
+
+```bash
+cd linux
+python3 tools/build_release.py      # 输出 linux/dist/RemoteHelper-linux-x64.tar.gz
+```
+
+归档显式记录启动器、安装脚本与远端脚本的权限，避免在 Windows NTFS 上打包时丢失可执行位。手动卸载默认安装：删除 `~/.local/lib/remote-helper`、`~/.local/bin/remote-helper`、`~/.local/share/applications/remote-helper.desktop` 与 `~/.local/share/icons/hicolor/scalable/apps/remote-helper.svg`；需要同时清除连接记录时自行删除单独的 `~/.local/share/remote-helper` 数据目录。
+
+## 已实现的行为
+
+- 工作台与 Windows 共用前端：卡片、搜索、分组、置顶、快捷格式化、编辑、删除与撤销、平台切换。
+- 本机后端在同一个 Python 进程内被 WebKitGTK 调用，使用随机会话令牌；不启动 HTTP 服务，不监听端口。
+- **普通连接支持不保存密码**：已保存密码时仅经 `stdin` 交给 FreeRDP，不出现在命令行；未保存密码时不启用 `/from-stdin:force`，由 FreeRDP 在登录时询问。参数包括 `/cert:tofu`（首次使用即信任远程证书），因此与 Windows `mstsc.exe` 的证书交互不同。
+- 保存密码在 Linux 数据目录以 AES-256-GCM 密文保存；前端和公开 API 只返回 `hasPassword`，命令回显不含密码。
+- 启动时按主显示工作区的 2/3 选择窗口外框并居中，小屏按可用空间收缩。工作台在较矮窗口中保持底栏可见，启动命令提示分行显示，不挤压标题。
+- 默认数据目录 `~/.local/share/remote-helper`，可用 `REMOTE_HELPER_DATA_DIR` 指定隔离目录；界面资源可用 `REMOTE_HELPER_UI_DIR` 指定。
+
+## “自动准备远程桌面”的边界
+
+连接表单中的该选项**默认关闭**，仅在明确勾选时运行。Linux 版只携带并允许常规 Ubuntu GNOME 路径，脚本来自 Windows 实现中的 `detect.sh`、`install.sh`、`configure.sh`、`credentials.sh`、`start.sh`。
+
+| 阶段 | 行为 |
+| --- | --- |
+| 输入约束 | 必须保存设备用户名和密码，端口必须为 3389；密码不能包含换行符或 NUL。只保存普通连接时密码仍可留空。 |
+| 连接前 | 先 TCP 探测目标 3389；已接受连接则跳过 SSH 与所有设备修改。 |
+| SSH 入口 | 端口 22，密码认证；主机密钥采用首次信任并固定，变化即拒绝。 |
+| 常规桌面 | 目标需为 Ubuntu 22.04 / 24.04 且该账号有活跃 GNOME 会话；缺组件时 apt 安装 `gnome-remote-desktop`，启用 RDP、设置 TLS 与登录凭据并重启用户服务。 |
+| Jetson 无屏基线 | 检测到 Jetson、GNOME Remote Desktop 主版本 42、Xorg 正在运行时，在修改或安装前明确拒绝（`HEADLESS_LINUX_CLIENT_UNSUPPORTED`）。Linux 客户端不写虚拟显示、GDM、密钥环恢复组件或 root 凭据副本。 |
+
+**Orin NX / GNOME 42 / Xorg 无屏设备如需自动准备，仍应使用 Windows 版 RemoteHelper 的专用适配，或在设备上按该设备文档手动启用远程桌面；Linux 客户端可普通连接已经就绪的 RDP。** 自动准备会改变目标设备的软件包和桌面凭据设置；常规路径不提供事务回滚，需要用户明确授权并在可恢复的设备上使用。
+
+常规 Ubuntu 自动准备目前由单元测试和替身覆盖编排、错误分类与脚本提取，**没有对真实常规 Ubuntu 设备执行端到端安装回归**。Jetson 无屏自动配置仅由 Windows 版做过实机回归，不应把本 Linux 包的测试当成该设备配置验证。
+
+## 测试与验证层次
+
+```bash
+# Linux 后端与脚本契约，不需要 GTK、FreeRDP 或 paramiko 才能运行
+cd linux
+python3 -m unittest discover -s tests -v
+
+# 共享前端与 Windows 原有回归在仓库根目录
+npm run test:ui
+node --test tests/remote-core.test.js
+```
+
+Linux 单元测试覆盖本机 API 鉴权、记录 CRUD 与撤销、可选密码普通连接、自动准备输入约束（含编辑时打开开关沿用旧密码的校验）、端口就绪跳过 SSH、主机指纹固定、准备任务去重与回调、脚本提取一致性、FreeRDP 有无密码两种参数与立即退出错误、文件保险库防篡改。Windows 前端回归另覆盖共享界面。
+
+WSLg 手工回归覆盖真实 GTK 窗口、添加并保存带密码与不带密码记录、默认与调整后的窗口布局、启动命令提示和主机日志；已保存密码模式由运行中进程确认使用标准输入参数且命令行无密码，无密码分支的进程参数由单元测试确认。另在隔离数据目录装入两台实验设备的测试记录，通过 Linux 原生界面的连接按钮实际登录：一台通过 FreeRDP 窗口打开 GNOME 概览、启动文件管理器并进入主目录，另一台登录后显示远端桌面。凭据来自本机测试数据，未写入仓库、归档或测试截图；这些是单次手工回归，不替代其他发行版、证书提示或桌面环境的验收。系统 Secret Service 分支与真实 Ubuntu GNOME 自动准备不在已执行清单内。
+
+## 源码结构
+
+- `remote_helper/app.py`：GTK/WebKit2GTK 窗口、进程内桥接与导航限制；
+- `remote_helper/backend.py`：记录与准备任务 API；
+- `remote_helper/rdp.py`：FreeRDP 启动器与无密码交互分支；
+- `remote_helper/vault.py`：系统密钥库/私有密钥文件与 AES-GCM；
+- `remote_helper/provisioner.py`：常规 Ubuntu SSH 自动准备，主动拒绝 Jetson GNOME 42 无屏分支；
+- `remote_helper/scripts/`：由 `tools/extract_scripts.py --check` 校验与 Windows 来源一致的远端脚本；
+- `tools/build_release.py`、`install.sh`、`remote-helper`、`packaging/`：构建、当前用户安装、入口与菜单资源。

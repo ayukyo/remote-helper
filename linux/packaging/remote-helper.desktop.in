@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Remote Helper
+Comment=Local remote desktop workbench
+Exec=@@EXEC@@ %u
+Icon=@@ICON@@
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=true
+StartupWMClass=remote-helper

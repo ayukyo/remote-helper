@@ -16,6 +16,38 @@
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
   const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, form: null, ready: false, busy: false, fatal: false };
+  // Windows is the default so older embedded UI tests and the Windows host keep
+  // their original copy. The native Linux shell supplies platform=linux.
+  const nativePlatform = { linux: false, engine: 'Windows 远程桌面', defaultUsername: 'Administrator', vault: '' };
+  function executableName() { return nativePlatform.linux ? 'Remote Helper' : 'RemoteHelper.exe'; }
+  function desktopName() { return nativePlatform.linux ? 'Linux 远程桌面' : 'Windows 远程桌面'; }
+  function clientFallback(record) {
+    const target = hostForDisplay(record.host) + ':' + record.port;
+    return nativePlatform.linux ? 'xfreerdp /v:' + target : 'mstsc /v:' + target;
+  }
+  function applyPlatform(data) {
+    if (!data || data.platform !== 'linux') return;
+    nativePlatform.linux = true;
+    nativePlatform.engine = data.engine || 'FreeRDP';
+    nativePlatform.defaultUsername = data.defaultUsername || '当前用户';
+    nativePlatform.vault = data.credentialVault || '本机加密存储';
+    document.documentElement.dataset.platform = 'linux';
+    const platformButton = $('platform-button');
+    platformButton.dataset.platform = 'linux';
+    platformButton.textContent = 'Linux · ' + nativePlatform.engine;
+    const cache = $('cache-copy');
+    if (cache) cache.innerHTML = '<b>记录只在这台电脑。</b><br>无需安装、无需登录。密码由' + esc(nativePlatform.vault) + '以 AES-256-GCM 加密保存。';
+    const hero = $('hero-platform');
+    if (hero) hero.textContent = 'Linux';
+    const foot = $('platform-foot');
+    if (foot) foot.textContent = 'Linux · ' + nativePlatform.engine + ' · 原生桌面';
+    const placeholder = els.fUser.getAttribute('placeholder');
+    if (placeholder === '默认 Administrator') els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
+    const auto = $('auto-prepare-copy');
+    if (auto) auto.textContent = '通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389），需要设备已有可用的登录桌面。Linux 客户端仅自动配置常规桌面；Jetson Orin NX 无屏 / GNOME 42 基线请在 Windows 版完成一次性准备，或在设备上手动开启后普通连接。';
+    const privacy = $('privacy-copy');
+    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b>保存后由' + esc(nativePlatform.vault) + '以 AES-256-GCM 加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP，仅在常规 Ubuntu 桌面路径启用。不保存密码仍可普通连接。';
+  }
   const els = {
     nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
     quickSlot: $('quick-slot'), statTotal: $('stat-total'), statPinned: $('stat-pinned'),
@@ -35,7 +67,7 @@
 
   async function api(method, path, body) {
     if (!token) {
-      const e = new Error('缺少会话令牌，请关闭窗口后重新运行 RemoteHelper.exe。');
+      const e = new Error('缺少会话令牌，请关闭窗口后重新运行 ' + executableName() + '。');
       e.code = 'NO_TOKEN';
       throw e;
     }
@@ -58,7 +90,7 @@
     } catch (cause) {
       clearTimeout(timer);
       const aborted = cause && cause.name === 'AbortError';
-      const e = new Error(aborted ? '应用后台响应超时，请稍后重试。' : '无法连接到应用后台，请关闭窗口后重新运行 RemoteHelper.exe。');
+      const e = new Error(aborted ? '应用后台响应超时，请稍后重试。' : '无法连接到应用后台，请关闭窗口后重新运行 ' + executableName() + '。');
       e.code = aborted ? 'TIMEOUT' : 'NETWORK';
       throw e;
     }
@@ -161,7 +193,7 @@
         '</div>' +
       '</div>' +
       '<div class="card-addr">' + icon('globe', 14) + '<span>' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span></div>' +
-      '<div class="card-meta"><span class="u">' + esc(r.username || 'Administrator') + '</span><span class="dot"></span><span>Windows 远程桌面</span></div>' +
+      '<div class="card-meta"><span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span><span class="dot"></span><span>' + desktopName() + '</span></div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
           '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'edit', 11) + (hasCred ? '已存密码' : '连接时输入') + '</span>' +
@@ -264,6 +296,9 @@
       if (code === 'MISSING_PASSWORD') return '自动准备需要保存设备密码。请编辑连接并补充密码后重试。';
       if (code === 'RDP_NOT_READY') return '设备的远程桌面服务还没有在 3389 端口就绪。请确认桌面已登录、防火墙放行 3389 后重试。';
       if (code === 'PREPARE_TIMEOUT') return '准备操作等待超时，设备可能仍在完成安装。请稍后再试，不要同时反复操作设备。';
+      if (code === 'PREPARE_IN_PROGRESS') return '这台设备已经有一个准备任务在进行，请等待它结束，不要重复启动。';
+      if (code === 'HEADLESS_LINUX_CLIENT_UNSUPPORTED') return 'Linux 客户端仅自动准备常规 Ubuntu GNOME 桌面，不会改动 Orin NX 的 Xorg、GDM 或密钥环。可先在 Windows 版完成一次性无屏准备，或手动开启后使用普通连接。';
+      if (code === 'SSH_UNAVAILABLE') return '请安装发行版提供的 python3-paramiko 后重新启动客户端；也可以关闭自动准备，直接连接已开启远程桌面的设备。';
       if (code === 'UNSUPPORTED_DEVICE' || code === 'UNSUPPORTED_DESKTOP' || code === 'UNSUPPORTED_SYSTEM') return '自动准备仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面。也可以手动开启远程桌面后，用普通连接。';
       if (code === 'HEADLESS_GDM_UNSUPPORTED') return 'Jetson 无屏适配要求该 Ubuntu 账号已设置 GDM 自动登录并使用 Xorg。请先按设备基线核对登录设置，再重试。';
       if (code === 'HEADLESS_DISPLAY_UNSUPPORTED') return '设备没有可用显示输出，但已有自定义 Xorg 或显示布局。本程序不会覆盖它们，请先按设备文档核对或还原。';
@@ -275,8 +310,8 @@
       if (code === 'DISPLAY_RESTART_FAILED' || code === 'DISPLAY_NOT_READY') return '显示配置已准备，但图形会话尚未就绪。请等待设备完成登录后重试；如需人工排查，原配置备份位于 /var/backups/remote-helper/headless-gnome42。';
       return '请根据失败原因处理设备后重试；本次没有自动打开远程桌面。';
     }
-    if (code === 'CREDENTIAL_UNAVAILABLE') return '请确认当前 Windows 用户可以保存凭据，然后重试；也可以清除已保存的密码，改由 Windows 安全提示输入。';
-    if (code === 'LAUNCH_FAILED') return '请确认这台电脑可以正常运行 Windows 远程桌面（mstsc.exe），然后重试。';
+    if (code === 'CREDENTIAL_UNAVAILABLE') return nativePlatform.linux ? '请确认当前用户仍能访问密钥环或私有密钥文件（~/.local/share/remote-helper）；如果系统密钥环已更换，请重新保存该连接的密码。' : '请确认当前 Windows 用户可以保存凭据，然后重试；也可以清除已保存的密码，改由 Windows 安全提示输入。';
+    if (code === 'LAUNCH_FAILED' || code === 'RDP_CLIENT_ERROR') return nativePlatform.linux ? '请确认已安装 FreeRDP 且当前是图形桌面会话（DISPLAY 或 WAYLAND_DISPLAY 可用），然后重试；也可查看 data 目录中的 logs/freerdp.log。' : '请确认这台电脑可以正常运行 Windows 远程桌面（mstsc.exe），然后重试。';
     return '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。';
   }
   function showConnectionFailure(err, title, record) {
@@ -355,20 +390,20 @@
     if (btn) btn.focus();
   }
 
-  // ── 连接：由应用后台调用 Windows 凭据管理器和 mstsc ───
+  // ── 连接：由应用后台交给系统远程桌面客户端 ───
   function launchToastHtml(record, command) {
-    const hint = record.hasPassword ? '' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>';
-    return '<div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
-      '<div class="toast-body"><div class="toast-title">已启动 Windows 远程桌面</div>' +
+    const hint = record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>');
+    return '<div class="toast-row"><div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
+      '<div class="toast-body"><div class="toast-title">已启动 ' + desktopName() + '</div>' +
       '<div class="toast-sub">' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
-      '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button>' +
+      '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>' +
       '<div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div>';
   }
   function showLaunchToast(record, command) {
     const el = document.createElement('div');
     el.className = 'toast';
     el.dataset.kind = 'launch';
-    el.innerHTML = '<div class="toast-row">' + launchToastHtml(record, command) + '</div>';
+    el.innerHTML = launchToastHtml(record, command);
     els.toastLayer.appendChild(el);
     setTimeout(() => dismissToast(el), 9000);
     return el;
@@ -427,7 +462,7 @@
           state.launchingId = null;
           state.preparingId = null;
           render();
-          showLaunchToast(launched, job.launch.command || ('mstsc /v:' + hostForDisplay(launched.host) + ':' + launched.port));
+          showLaunchToast(launched, job.launch.command || clientFallback(launched));
         } catch (err) {
           dismissToast(preparingToast);
           throw err;
@@ -437,7 +472,7 @@
         state.launchingId = null;
         state.preparingId = null;
         render();
-        showLaunchToast(data.record, data.command || ('mstsc /v:' + hostForDisplay(record.host) + ':' + record.port));
+        showLaunchToast(data.record, data.command || clientFallback(record));
       }
     } catch (err) {
       state.launchingId = null;
@@ -860,7 +895,7 @@
     this.textContent = '正在退出…';
     try {
       await api('POST', '/api/shutdown', {});
-      document.body.innerHTML = '<div class="canvas"><div class="dialog" style="margin:auto;width:min(520px,100%)"><div class="dlg-eyebrow">REMOTE HELPER</div><h3>Remote Helper 已退出</h3><p class="fatal-note">保存的连接仍保留在这台电脑；已打开的远程桌面窗口由 Windows 管理，不受影响。<br>需要再次连接时，重新运行 RemoteHelper.exe。</p></div></div>';
+    document.body.innerHTML = '<div class="canvas"><div class="dialog" style="margin:auto;width:min(520px,100%)"><div class="dlg-eyebrow">REMOTE HELPER</div><h3>Remote Helper 已退出</h3><p class="fatal-note">保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。<br>需要再次连接时，重新运行 ' + esc(executableName()) + '。</p></div></div>';
     } catch (err) {
       this.textContent = '退出应用';
       showError(err, '退出应用失败');
@@ -916,7 +951,7 @@
     function markReady() { document.documentElement.dataset.rhReady = '1'; }
     render();
     if (!token) {
-      const message = '请关闭此窗口，重新运行 RemoteHelper.exe 打开桌面应用。';
+      const message = '请关闭此窗口，重新运行 ' + executableName() + ' 打开桌面应用。';
       els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon('globe', 24, 1.8) + '</div><b>正在等待应用会话</b><span>' + esc(message) + '</span></div>';
       showFatal('未找到应用会话令牌', message);
       markReady();
@@ -924,6 +959,7 @@
     }
     try {
       const data = await api('GET', '/api/bootstrap');
+      applyPlatform(data);
       state.records = Array.isArray(data.records) ? data.records : [];
       state.ready = true;
       render();
