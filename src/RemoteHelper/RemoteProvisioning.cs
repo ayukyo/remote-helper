@@ -51,8 +51,9 @@ internal static class RemotePortProbe
 }
 
 /// <summary>
-/// 以已保存的设备账号经 SSH 准备 Ubuntu 桌面。只补齐 RDP 必需的软件包、用户级配置和服务，
-/// 不改 GDM/Xorg/显示器/登录设置。密码只经 SSH 加密通道送入远端终端读取，不进入命令行、文件或日志。
+/// 以已保存的设备账号经 SSH 准备 Ubuntu 桌面。常规路径只补齐 RDP 必需的软件包和用户级配置；
+/// Jetson Orin NX / GNOME 42 / Xorg 无屏且使用原厂基线时，另外配置虚拟显示和仅 root 可读的开机密钥环恢复。
+/// 不修改 GDM 登录配置或其他型号的 Xorg。密码只经 SSH 加密通道送入远端终端读取，不进入命令行或日志。
 /// </summary>
 internal sealed class RemoteProvisioner : IRemotePreparer
 {
@@ -102,7 +103,7 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             }
             ct.ThrowIfCancellationRequested();
 
-            string detectPath = UploadScript(client, temporary, DetectScript);
+            string detectPath = UploadScript(client, temporary, BuildDetectScript());
             CommandResult detect = RunCommand(client, "bash " + Quote(detectPath), TimeSpan.FromSeconds(20));
             Dictionary<string, string> found = ParseDetection(detect.Output);
             string error = found.TryGetValue("ERR", out string? err) ? err : "";
@@ -125,22 +126,107 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             }
             if (installed && !grdctl)
                 throw Fail("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。");
+
+            bool gnome42OnJetson = found.TryGetValue("jetson", out string? jetson) && jetson == "1"
+                && found.TryGetValue("grd_major", out string? major) && major == "42"
+                && found.TryGetValue("xorg_running", out string? xorgRunning) && xorgRunning == "1";
+            int uid = 0;
+            int monitorCount = -1;
+            bool keyringLocked = false;
+            bool unlockPresent = false;
+            bool needsHeadlessDisplay = false;
+            bool needsKeyring = false;
+            if (gnome42OnJetson)
+            {
+                if (!found.TryGetValue("uid", out string? uidValue) || !int.TryParse(uidValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uid) || uid <= 0)
+                    throw Fail("PREPARE_FAILED", "无法确认 Jetson 上的桌面用户，未做任何修改。");
+                if (!found.TryGetValue("gdm_ready", out string? gdmReady) || gdmReady != "1")
+                    throw Fail("HEADLESS_GDM_UNSUPPORTED", "这台 Jetson 未处于自动登录的 Xorg 基线，未做任何修改。请先按设备基线配置该用户的 GDM 自动登录和 Xorg 会话，再重试。");
+                if (!found.TryGetValue("keyring_locked", out string? locked) || (locked != "0" && locked != "1"))
+                    throw Fail("KEYRING_UNAVAILABLE", "无法读取 Jetson 的登录密钥环状态，未做任何修改。请确认桌面已登录且用户会话总线可用后重试。");
+                if (!found.TryGetValue("monitor_count", out string? countValue) || !int.TryParse(countValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out monitorCount))
+                    throw Fail("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。");
+                keyringLocked = locked == "1";
+                unlockPresent = found.TryGetValue("unlock_present", out string? present) && present == "1";
+                if (monitorCount == 0)
+                {
+                    string xorgState = found.TryGetValue("xorg_state", out string? xs) ? xs : "";
+                    string monitorsState = found.TryGetValue("monitors_xml", out string? ms) ? ms : "";
+                    if (xorgState is not ("stock" or "managed") || monitorsState is not ("absent" or "managed"))
+                        throw Fail("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。");
+                    needsHeadlessDisplay = true;
+                }
+                needsKeyring = keyringLocked || !unlockPresent;
+            }
+
             shell = client.CreateShellStream("xterm", 200, 50, 0, 0, 8192);
             ShellResult echoOff = RunInShell(shell, "stty -echo", 10000);
             if (echoOff.ExitCode != 0)
                 throw Fail("PREPARE_FAILED", "无法为远端凭据输入关闭终端回显，已停止自动准备。");
 
-            if (!installed)
+            bool needsSudo = !installed || needsKeyring || needsHeadlessDisplay;
+            if (needsSudo)
             {
-                progress("install", "正在安装 GNOME 远程桌面，可能需要几分钟…");
                 ShellResult sudo = RunInShell(shell, "sudo -S -p '' -v", 10000, request.Password);
                 if (sudo.ExitCode != 0)
                     throw Fail("SUDO_DENIED", "无法取得设备的 sudo 权限。请检查该用户的 sudo 权限和已保存密码。");
+            }
+            if (!installed)
+            {
+                progress("install", "正在安装 GNOME 远程桌面，可能需要几分钟…");
                 string installPath = UploadScript(client, temporary, InstallScript);
                 ct.ThrowIfCancellationRequested();
                 ShellResult install = RunInShell(shell, "sudo -n env DEBIAN_FRONTEND=noninteractive bash " + Quote(installPath), 600000);
                 if (install.ExitCode != 0)
                     throw Fail("PACKAGE_INSTALL_FAILED", "GNOME 远程桌面组件安装失败。请确认设备有可用的 Ubuntu 软件源，或稍后重试。");
+            }
+            ct.ThrowIfCancellationRequested();
+
+            if (gnome42OnJetson)
+            {
+                if (needsKeyring)
+                {
+                    progress("keyring", "正在准备并解锁设备登录密钥环…");
+                    string keyringPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildInstallKeyring(uid));
+                    ct.ThrowIfCancellationRequested();
+                    ShellResult keyring = RunInShell(shell, "sudo -n bash " + Quote(keyringPath), 130000, request.Password);
+                    if (keyring.ExitCode != 0)
+                    {
+                        if (keyring.ExitCode == 61)
+                            throw Fail("KEYRING_EXISTING_UNKNOWN", "设备已有不同的密钥环恢复文件或权限异常，未覆盖它们。请先按设备文档检查已有解锁组件，再重试。");
+                        if (keyring.ExitCode == 65)
+                            throw Fail("KEYRING_UNLOCK_FAILED", "未能解锁设备的登录密钥环，未修改显示配置。请确认保存的设备密码与登录密钥环密码一致；本机已解锁过密钥环时，可先在设备上更改密钥环密码后重试。");
+                        throw Fail("KEYRING_INSTALL_FAILED", "未能安装登录密钥环恢复组件，未修改显示配置。请检查设备上 systemd、python3 与 D-Bus 是否正常。");
+                    }
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                if (needsHeadlessDisplay)
+                {
+                    progress("display", "正在配置 Jetson 虚拟显示，准备重启图形会话…");
+                    string displayPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildConfigureDisplay(uid));
+                    ShellResult display = RunInShell(shell, "sudo -n bash " + Quote(displayPath), 60000);
+                    if (display.ExitCode != 0)
+                        throw Fail("HEADLESS_DISPLAY_CONFIG_FAILED", "未能安全写入 Jetson 无屏显示基线，未重启图形会话（校验码 " + display.ExitCode + "）。请检查设备基线或已有自定义显示配置；本程序不会覆盖未知配置。");
+                    string monitorsPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildConfigureMonitors(uid));
+                    ShellResult monitors = RunInShell(shell, "bash " + Quote(monitorsPath), 20000);
+                    if (monitors.ExitCode != 0)
+                        throw Fail("HEADLESS_MONITORS_CONFIG_FAILED", "未能写入 Jetson 虚拟显示的桌面布局，未重启图形会话（校验码 " + monitors.ExitCode + "）。请检查用户配置目录权限或已有的自定义显示布局；本程序不会覆盖未知配置。");
+                    ct.ThrowIfCancellationRequested();
+                    progress("display", "无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…");
+                    ShellResult restart = RunInShell(shell, "sudo -n systemctl restart gdm3", 60000);
+                    if (restart.ExitCode != 0)
+                        throw Fail("DISPLAY_RESTART_FAILED", "无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。");
+                    string waitPath = UploadScript(client, temporary, HeadlessGnome42Scripts.WaitForDisplayScript);
+                    ShellResult ready = RunInShell(shell, "bash " + Quote(waitPath), 65000);
+                    if (ready.ExitCode != 0)
+                        throw Fail("DISPLAY_NOT_READY", "无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。");
+                    progress("keyring", "正在为新图形会话恢复登录密钥环…");
+                    string restorePath = UploadScript(client, temporary, HeadlessGnome42Scripts.RestoreKeyringScript);
+                    ShellResult restore = RunInShell(shell, "sudo -n bash " + Quote(restorePath), 110000);
+                    if (restore.ExitCode != 0)
+                        throw Fail("KEYRING_RESTORE_FAILED", "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。");
+                }
             }
             ct.ThrowIfCancellationRequested();
 
@@ -168,7 +254,7 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             {
                 ct.ThrowIfCancellationRequested();
                 if (RemotePortProbe.IsOpenAsync(request.Host, request.RdpPort, ct).GetAwaiter().GetResult())
-                    return new PrepareOutcome("verify", installed ? "远程桌面已安装、启用并准备就绪" : "远程桌面已启用并准备就绪", false, !installed, true, true, true);
+                    return new PrepareOutcome("verify", gnome42OnJetson ? "远程桌面及所需的显示与登录环境已准备就绪" : installed ? "远程桌面已安装、启用并准备就绪" : "远程桌面已启用并准备就绪", false, !installed, true, true, true);
                 ct.WaitHandle.WaitOne(300);
             }
             throw Fail("RDP_NOT_READY", "远程桌面服务已启动，但 3389 端口尚未接受连接。请确认设备的 GNOME 桌面仍处于登录状态后重试。");
@@ -216,7 +302,7 @@ internal sealed class RemoteProvisioner : IRemotePreparer
         string script = basename + ".sh";
         temporary.Add(b64);
         temporary.Add(script);
-        string payload = Convert.ToBase64String(new UTF8Encoding(false).GetBytes(content));
+        string payload = Convert.ToBase64String(new UTF8Encoding(false).GetBytes(HeadlessGnome42Scripts.NormalizeLf(content)));
         const int chunkLength = 1500;
         for (int offset = 0; offset < payload.Length; offset += chunkLength)
         {
@@ -303,7 +389,13 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             : null;
     }
 
-    // 所有脚本均以固定内容上传到随机命名的 /tmp 文件，不插入密码，也不记录远端输出。
+    internal static string BuildDetectScript() => DetectScript
+        .Replace("__STOCK_XORG_SHA256__", HeadlessGnome42Scripts.StockXorgSha256, StringComparison.Ordinal)
+        .Replace("__XORG_MANAGED_SHA256__", HeadlessGnome42Scripts.ManagedXorgSha256, StringComparison.Ordinal)
+        .Replace("__MONITORS_MANAGED_SHA256__", HeadlessGnome42Scripts.ManagedMonitorsSha256, StringComparison.Ordinal);
+
+    // 所有脚本均上传到随机命名的 /tmp 文件，不插入密码，也不记录远端输出。
+    // 只有 Jetson / GNOME Remote Desktop 42 / Xorg 的组合会读取额外字段，常规 GNOME 路径保持原行为。
     private const string DetectScript = """
 #!/bin/sh
 set -u
@@ -322,6 +414,7 @@ uid="$(id -u)"
 runtime="/run/user/$uid"
 if [ ! -d "$runtime" ] || [ ! -S "$runtime/bus" ]; then echo 'ERR:NO_DESKTOP_SESSION'; exit 1; fi
 if ! pgrep -u "$uid" -x gnome-shell >/dev/null 2>&1; then echo 'ERR:NO_GNOME_SESSION'; exit 1; fi
+export XDG_RUNTIME_DIR="$runtime"
 installed=0
 if dpkg-query -W -f='${Status}' gnome-remote-desktop 2>/dev/null | grep -q 'install ok installed'; then installed=1; fi
 grdctl=0
@@ -332,7 +425,83 @@ if command -v ss >/dev/null 2>&1; then
 elif awk 'NR > 1 && $4 == "0A" { split($2, a, ":"); if (a[length(a)] == "0D3D") found=1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
   rdp_port=1
 fi
-printf 'DETECT installed=%s grdctl=%s rdp_port=%s\n' "$installed" "$grdctl" "$rdp_port"
+jetson=0
+if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin NX' /sys/firmware/devicetree/base/model; then jetson=1; fi
+grd_major=0
+if [ "$installed" = 1 ]; then
+  version="$(dpkg-query -W -f='${Version}' gnome-remote-desktop 2>/dev/null)"
+  version="${version#*:}"
+  version_major="${version%%.*}"
+  case "$version_major" in
+    ''|*[!0-9]*) ;;
+    *) grd_major="$version_major" ;;
+  esac
+fi
+xorg_running=0
+if pgrep -x Xorg >/dev/null 2>&1; then xorg_running=1; fi
+gdm_ready=0
+if [ -r /etc/gdm3/custom.conf ]; then
+  gdm_ready="$(awk -v user="$(id -un)" '
+    /^[[:space:]]*\[/ {
+      section=$0
+      gsub(/[][[:space:]]/, "", section)
+      next
+    }
+    section == "daemon" {
+      line=$0
+      sub(/[[:space:]]*#.*/, "", line)
+      if (index(line, "=") == 0) next
+      key=substr(line, 1, index(line, "=") - 1)
+      value=substr(line, index(line, "=") + 1)
+      gsub(/[[:space:]]/, "", key)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+      gsub(/^"|"$/, "", value)
+      if (key == "AutomaticLoginEnable") enable=tolower(value)
+      if (key == "AutomaticLogin") login=value
+      if (key == "WaylandEnable") wayland=tolower(value)
+    }
+    END { print ((enable == "true" && login == user && wayland == "false") ? 1 : 0) }
+  ' /etc/gdm3/custom.conf 2>/dev/null || echo 0)"
+fi
+xorg_state=missing
+if [ -L /etc/X11/xorg.conf ]; then
+  xorg_state=unsafe
+elif [ -f /etc/X11/xorg.conf ]; then
+  xorg_sum="$(sha256sum /etc/X11/xorg.conf 2>/dev/null | awk '{print $1}')"
+  case "$xorg_sum" in
+    __STOCK_XORG_SHA256__) xorg_state=stock ;;
+    __XORG_MANAGED_SHA256__) xorg_state=managed ;;
+    *) xorg_state=other ;;
+  esac
+fi
+monitors_xml=absent
+if [ -L "$HOME/.config" ] || [ -L "$HOME/.config/monitors.xml" ]; then
+  monitors_xml=unsafe
+elif [ -f "$HOME/.config/monitors.xml" ]; then
+  monitors_sum="$(sha256sum "$HOME/.config/monitors.xml" 2>/dev/null | awk '{print $1}')"
+  if [ "$monitors_sum" = "__MONITORS_MANAGED_SHA256__" ]; then monitors_xml=managed; else monitors_xml=other; fi
+fi
+monitor_count=-1
+if command -v xrandr >/dev/null 2>&1 && [ -r "$runtime/gdm/Xauthority" ]; then
+  listed="$(DISPLAY=:0 XAUTHORITY="$runtime/gdm/Xauthority" timeout 5 xrandr --listmonitors 2>/dev/null)"
+  count="$(printf '%s\n' "$listed" | awk '/^Monitors:/ { print $2; exit }')"
+  case "$count" in
+    ''|*[!0-9]*) ;;
+    *) monitor_count="$count" ;;
+  esac
+fi
+keyring_locked=-1
+if command -v busctl >/dev/null 2>&1; then
+  locked="$(busctl --user --no-pager get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null)"
+  if [ "$locked" = "b true" ]; then keyring_locked=1; fi
+  if [ "$locked" = "b false" ]; then keyring_locked=0; fi
+fi
+unlock_present=0
+if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \
+   [ -e /usr/local/libexec/gnome-rdp-keyring-unlock ] || [ -L /usr/local/libexec/gnome-rdp-keyring-unlock ] || \
+   [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
+printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
+  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
 exit 0
 """;
 

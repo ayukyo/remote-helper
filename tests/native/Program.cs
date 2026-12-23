@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using RemoteHelper;
@@ -26,6 +27,9 @@ internal static class Program
         Directory.CreateDirectory(dir);
         return dir;
     }
+
+    private static string Utf8Sha256(string value)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 
     private static void Run(string name, Action body)
     {
@@ -402,6 +406,39 @@ internal static class Program
             Check(RemoteProvisioner.TryReadShellExitCode(failure, marker) == 32, "传递远端非零退出码");
             Check(!RemoteProvisioner.TryReadShellExitCode(new StringBuilder("__RH_" + id + "__:999999999999\n"), marker).HasValue, "拒绝溢出退出码");
             Check(!RemoteProvisioner.TryReadShellExitCode(new StringBuilder("__RH_other__:0\r\n"), marker).HasValue, "不匹配其他命令的标记");
+        });
+
+        Run("Orin NX 无屏脚本只匹配原厂或受管 Xorg，并核对完整文件哈希", () =>
+        {
+            string xorg = HeadlessGnome42Scripts.NormalizeLf(HeadlessGnome42Scripts.XorgConfig) + "\n";
+            string monitors = HeadlessGnome42Scripts.NormalizeLf(HeadlessGnome42Scripts.MonitorsConfig) + "\n";
+            Check(Utf8Sha256(xorg) == HeadlessGnome42Scripts.ManagedXorgSha256, "受管 Xorg 哈希与生成内容一致");
+            Check(Utf8Sha256(monitors) == HeadlessGnome42Scripts.ManagedMonitorsSha256, "受管 monitors 哈希与生成内容一致");
+            Check(Utf8Sha256(xorg) != HeadlessGnome42Scripts.StockXorgSha256, "原厂与受管 Xorg 不混淆");
+
+            string display = HeadlessGnome42Scripts.BuildConfigureDisplay(1000);
+            string layout = HeadlessGnome42Scripts.BuildConfigureMonitors(1000);
+            string detect = RemoteProvisioner.BuildDetectScript();
+            Check(!display.Contains('@') && !layout.Contains('@') && !detect.Contains('@') && !display.Contains('\r') && !layout.Contains('\r'), "检测、root 基线和用户布局脚本无未替换占位符或 CRLF");
+            Check(display.Contains(HeadlessGnome42Scripts.StockXorgSha256) && display.Contains(HeadlessGnome42Scripts.ManagedXorgSha256) && display.Contains("*) exit 72 ;;"), "root 脚本只接受已知原厂或受管 Xorg");
+            Check(display.Contains("xorg.conf.orig") && display.Contains("monitors.xml.absent") && display.Contains("mktemp /etc/X11/.xorg.conf.rh.XXXXXX") && !display.Contains("<monitors version=\"2\">"), "root 脚本先留备份且不再写入用户可写目录");
+            Check(layout.Contains("uid=\"$(id -u)\"") && layout.Contains("[ \"$uid\" = 1000 ]") && layout.Contains(HeadlessGnome42Scripts.ManagedMonitorsSha256) && layout.Contains("mv -f -- \"$tmp\" \"$monitors\"") && !layout.Contains("sudo") && !layout.Contains("systemctl"), "monitors 由桌面用户自行核验并安装");
+            Check(detect.Contains("Jetson Orin NX") && detect.Contains("version%%.*") && detect.Contains("key == \"WaylandEnable\"") && detect.Contains("wayland == \"false\"") && detect.Contains("listmonitors") && detect.Contains("unlock_present") && !detect.Contains("keyring_password"), "无屏检测识别型号、版本、自动登录、显示与密钥环状态");
+        });
+
+        Run("Orin NX 开机密钥环恢复只接受受管组件，凭据从终端而非参数读取", () =>
+        {
+            string unit = HeadlessGnome42Scripts.BuildUnit(1000);
+            string install = HeadlessGnome42Scripts.BuildInstallKeyring(1000);
+            Check(!unit.Contains('@') && !install.Contains('@') && !install.Contains('\r') && !unit.Contains('\r'), "密钥环 unit 与安装脚本无未替换占位符或 CRLF");
+            Check(unit.Contains("User=1000") && unit.Contains("XDG_RUNTIME_DIR=/run/user/1000") && unit.Contains("LoadCredential=keyring-password:/etc/gnome-rdp/keyring-password") && unit.Contains("WantedBy=graphical.target"), "unit 以桌面用户运行且仅 systemd 注入根密钥");
+            Check(install.IndexOf("IFS= read -r -s keyring_password", StringComparison.Ordinal) < install.IndexOf("[ -n \"$keyring_password\" ]", StringComparison.Ordinal) && install.Contains("unset keyring_password") && !install.Contains("set -x") && !install.Contains("sys.argv"), "密码在终端关闭回显后读入并在退出时清除");
+            Check(install.Contains("cmp -s \"$tmp/helper\" \"$helper\"") && install.Contains("cmp -s \"$tmp/unit\" \"$unit\"") && install.Contains("\"$(stat -c '%u:%a' \"$secret_dir\")\" = \"0:700\"") && install.Contains("\"$(stat -c '%u:%a' \"$secret\")\" = \"0:600\"") && install.Contains("else\n  exit 61"), "部分或未知密钥环组件拒绝覆盖");
+            Check(install.Contains("rollback_fresh") && install.Contains("if [ \"$fresh\" = 1 ]; then rollback_fresh; fi") && install.Contains("systemctl enable gnome-rdp-keyring-unlock.service") && install.Contains("systemctl daemon-reload"), "首次安装失败可回滚且恢复组件可开机启动");
+            Check(HeadlessGnome42Scripts.KeyringHelper.Contains("os.environ[\"CREDENTIALS_DIRECTORY\"]") && HeadlessGnome42Scripts.KeyringHelper.Contains("SO_PEERCRED") && !HeadlessGnome42Scripts.KeyringHelper.Contains("sys.argv"), "helper 从临时凭据目录读取密码并核对密钥环服务身份");
+            bool badUid = false;
+            try { HeadlessGnome42Scripts.BuildInstallKeyring(-1); } catch (ArgumentOutOfRangeException) { badUid = true; }
+            Check(badUid, "非法 uid 被生成器拒绝");
         });
 
         Run("自动准备失败保留记录并给出原因，不启动不计数，可以重试", () =>

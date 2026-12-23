@@ -445,9 +445,9 @@
     <label class="clear-pw" id="clear-pw-row" for="f-clear-password"><input type="checkbox" id="f-clear-password"><span>清除已保存的密码</span></label>
     <label class="auto-prepare" for="f-auto-prepare">
       <input type="checkbox" id="f-auto-prepare">
-      <span class="auto-prepare-copy"><b>自动准备远程桌面（可选）</b><small>设备缺少远程桌面时，通过 SSH 22 使用已保存的账号密码准备。仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面和 RDP 端口 3389；缺包时安装并开启 TLS，不改显示或登录方式，可能需要几分钟。</small></span>
+      <span class="auto-prepare-copy"><b>自动准备远程桌面（可选）</b><small>通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389）。一般仅配置用户级远程桌面；Jetson Orin NX 无屏原厂基线还会配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。</small></span>
     </label>
-      <div class="privacy"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><span><b>密码不会写进前端页面。</b>保存后使用 Windows DPAPI（仅当前登录用户）加密在本机；连接时由应用后台写入 Windows 凭据管理器。开启自动准备时，也会用该账号密码通过 SSH 登录设备，不会把密码写入设备。不保存密码仍可普通连接，由 Windows 安全提示向你索取。</span></div>
+      <div class="privacy"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><span><b>密码不会写进前端页面。</b>保存后用 Windows DPAPI 加密在本机；连接时由后台写入 Windows 凭据管理器。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。</span></div>
     <div class="dlg-err" id="form-err" role="alert"></div>
 
     <div class="dlg-foot">

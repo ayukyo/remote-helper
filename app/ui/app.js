@@ -265,6 +265,14 @@
       if (code === 'RDP_NOT_READY') return '设备的远程桌面服务还没有在 3389 端口就绪。请确认桌面已登录、防火墙放行 3389 后重试。';
       if (code === 'PREPARE_TIMEOUT') return '准备操作等待超时，设备可能仍在完成安装。请稍后再试，不要同时反复操作设备。';
       if (code === 'UNSUPPORTED_DEVICE' || code === 'UNSUPPORTED_DESKTOP' || code === 'UNSUPPORTED_SYSTEM') return '自动准备仅支持 Ubuntu 22.04 / 24.04 的活跃 GNOME 桌面。也可以手动开启远程桌面后，用普通连接。';
+      if (code === 'HEADLESS_GDM_UNSUPPORTED') return 'Jetson 无屏适配要求该 Ubuntu 账号已设置 GDM 自动登录并使用 Xorg。请先按设备基线核对登录设置，再重试。';
+      if (code === 'HEADLESS_DISPLAY_UNSUPPORTED') return '设备没有可用显示输出，但已有自定义 Xorg 或显示布局。本程序不会覆盖它们，请先按设备文档核对或还原。';
+      if (code === 'HEADLESS_DISPLAY_PROBE_FAILED' || code === 'KEYRING_UNAVAILABLE') return '请确认设备仍处于已登录的 Xorg 桌面，且该用户的 D-Bus 会话可用，再重试。';
+      if (code === 'KEYRING_EXISTING_UNKNOWN') return '设备上已有未知或不完整的密钥环恢复组件，本程序没有覆盖。请先检查已有组件或权限后重试。';
+      if (code === 'KEYRING_UNLOCK_FAILED' || code === 'KEYRING_RESTORE_FAILED') return '请确认保存的设备密码与该账号的登录密钥环密码一致，再重试。若设备已经重启或会话已重建，请先在设备上解锁桌面。';
+      if (code === 'KEYRING_INSTALL_FAILED') return '请检查设备上的 systemd、python3、可用磁盘和 D-Bus 会话；首次安装失败会撤销本次组件，修正后可重试。';
+      if (code === 'HEADLESS_DISPLAY_CONFIG_FAILED' || code === 'HEADLESS_MONITORS_CONFIG_FAILED') return '请检查设备的 Xorg 基线、显示布局与用户配置目录权限。本程序不会覆盖未知配置，修正后可重试。';
+      if (code === 'DISPLAY_RESTART_FAILED' || code === 'DISPLAY_NOT_READY') return '显示配置已准备，但图形会话尚未就绪。请等待设备完成登录后重试；如需人工排查，原配置备份位于 /var/backups/remote-helper/headless-gnome42。';
       return '请根据失败原因处理设备后重试；本次没有自动打开远程桌面。';
     }
     if (code === 'CREDENTIAL_UNAVAILABLE') return '请确认当前 Windows 用户可以保存凭据，然后重试；也可以清除已保存的密码，改由 Windows 安全提示输入。';
