@@ -57,7 +57,7 @@ def find_vnc_dir() -> Path:
     for candidate in candidates:
         if (candidate / "viewer.html").is_file() and (candidate / "core" / "rfb.js").is_file():
             return candidate.resolve()
-    raise RuntimeError("找不到 Remote Helper 的内嵌 VNC 预览资源（app/vnc）。")
+    raise RuntimeError("找不到 Remote Helper 的内嵌 VNC 远程桌面资源（app/vnc）。")
 
 
 def _run_process(adb: str, args: list[str], timeout: float) -> AdbResult:
@@ -127,7 +127,7 @@ class AdbVncConnector:
 
     @staticmethod
     def _default_opener(session: AdbVncSession) -> None:
-        raise AdbVncError(503, "VNC_VIEWER_FAILED", "内置 VNC 预览窗口当前不可用，请重启 Remote Helper 后重试。")
+        raise AdbVncError(503, "VNC_VIEWER_FAILED", "内置 VNC 远程桌面窗口当前不可用，请重启 Remote Helper 后重试。")
 
     def _resolve_adb(self) -> str:
         override = (self.adb_path or os.environ.get("REMOTE_HELPER_ADB") or "").strip()
@@ -228,12 +228,12 @@ class AdbVncConnector:
                     if isinstance(exc, AdbVncError):
                         raise
                     self.log("ADB-VNC viewer open failed: %s: %s" % (type(exc).__name__, exc))
-                    raise AdbVncError(500, "VNC_VIEWER_FAILED", "内置 VNC 预览窗口启动失败：" + str(exc)) from exc
+                    raise AdbVncError(500, "VNC_VIEWER_FAILED", "内置 VNC 远程桌面窗口启动失败：" + str(exc)) from exc
             except AdbVncError:
                 raise
             except Exception as exc:
                 self.log("ADB-VNC start failed: %s: %s" % (type(exc).__name__, exc))
-                raise AdbVncError(500, "VNC_START_FAILED", "本机 VNC 预览服务启动失败：" + str(exc)) from exc
+                raise AdbVncError(500, "VNC_START_FAILED", "本机 VNC 远程桌面服务启动失败：" + str(exc)) from exc
             finally:
                 if not handed and not forward_cleaned:
                     if server is not None:

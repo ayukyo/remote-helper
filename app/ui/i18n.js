@@ -261,20 +261,20 @@
 
     // RK 设备（USB ADB · 内置 VNC）
     '连接类型': 'Connection type',
-    'RK 设备预览': 'RK device preview',
+    'RK 远程桌面': 'RK Remote Desktop',
     'USB ADB · 内置 VNC': 'USB ADB · Built-in VNC',
     'RK 设备': 'RK device',
     '内置 VNC · 跟随设备分辨率': 'Built-in VNC · Device resolution',
-    'VNC 预览': 'VNC preview',
-    '已打开 RK 设备预览': 'RK device preview opened',
-    '内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发。': 'Built-in VNC preview opened. Closing the window releases the ADB port forward automatically.',
+    'VNC 桌面': 'VNC desktop',
+    '已打开 RK 远程桌面': 'RK Remote Desktop opened',
+    '内置 VNC 远程桌面已打开；关闭窗口后将自动释放 ADB 端口转发。': 'Built-in VNC remote desktop opened. Closing the window releases the ADB port forward automatically.',
     'ADB 序列号': 'ADB serial',
     'VNC 端口': 'VNC port',
     '序列号': 'Serial',
     '例如 0123456789ABCDEF': 'e.g. 0123456789ABCDEF',
     '例如 RK 调试板': 'e.g. RK dev board',
-    '通过 USB ADB 连接 RK 设备，并使用内置 VNC 预览。': 'Connect to an RK device over USB ADB with built-in VNC preview.',
-    'USB ADB 直连：填写 RK 板卡的 ADB 序列号。连接时自动通过本机 ADB 转发，并使用内置 VNC 预览；画面分辨率跟随 RK 端 Weston 设置，无需在 RK 上安装客户端。': 'Direct USB ADB: enter the RK board’s ADB serial. Remote Helper creates a local ADB port forward and opens the built-in VNC preview at the resolution configured on the RK device (Weston); no client is needed on the RK device.',
+    '通过 USB ADB 连接 RK 设备，并打开内置 VNC 远程桌面。': 'Connect to an RK device over USB ADB and open the built-in VNC remote desktop.',
+    'USB ADB 直连：填写 RK 板卡的 ADB 序列号。连接时自动通过本机 ADB 转发，并打开内置 VNC 远程桌面，支持鼠标与键盘直接操作；画面分辨率跟随 RK 端 Weston 设置，无需在 RK 上安装客户端。': 'Direct USB ADB: enter the RK board’s ADB serial. Remote Helper creates a local ADB port forward and opens the built-in VNC remote desktop with direct mouse and keyboard input, at the resolution configured on the RK device (Weston); no client is needed on the RK device.',
     'ADB 序列号包含不支持的字符。': 'The ADB serial contains unsupported characters.',
     'ADB 序列号包含不支持的字符。示例：0123456789ABCDEF': 'The ADB serial contains unsupported characters. Example: 0123456789ABCDEF',
     '请填写 ADB 序列号': 'Enter the ADB serial',
@@ -285,9 +285,9 @@
     '无法通过 ADB 连接这台 RK 设备。请确认设备在线、USB 调试已开启且 ADB 驱动正常，然后重试。': 'Couldn’t connect to this RK device over ADB. Confirm that it is online, USB debugging is enabled, and the ADB driver works, then try again.',
     '无法创建到 RK 设备 VNC（5900）的 ADB 端口转发。请确认设备上的 Weston VNC 已启动并监听相应端口。': 'Couldn’t create an ADB port forward to the RK device’s VNC service (5900). Check that Weston VNC is running and listening on that port.',
     'ADB 命令执行超时，请检查 USB 连接后重试。': 'The ADB command timed out. Check the USB connection and try again.',
-    '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。': 'The local VNC preview service couldn’t start. Check the local 127.0.0.1 loopback network and firewall, then try again.',
-    '无法启动内置 VNC 预览通道。请确认内置 ADB 工具可用、USB 连接正常后重试。': 'Couldn’t start the built-in VNC preview channel. Make sure the bundled ADB tool is available and the USB connection works, then try again.',
-    '无法打开内置 VNC 预览窗口。请确认本机 WebView 组件可用，并查看本机日志。': 'Couldn’t open the built-in VNC preview window. Make sure the local WebView component is available and check the local logs.'
+    '本机 VNC 远程桌面服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。': 'The local VNC remote desktop service couldn’t start. Check the local 127.0.0.1 loopback network and firewall, then try again.',
+    '无法启动内置 VNC 远程桌面通道。请确认内置 ADB 工具可用、USB 连接正常后重试。': 'Couldn’t start the built-in VNC remote desktop channel. Make sure the bundled ADB tool is available and the USB connection works, then try again.',
+    '无法打开内置 VNC 远程桌面窗口。请确认本机 WebView 组件可用，并查看本机日志。': 'Couldn’t open the built-in VNC remote desktop window. Make sure the local WebView component is available and check the local logs.'
   };
 
   const patterns = [

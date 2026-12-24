@@ -7,7 +7,7 @@ using Microsoft.Web.WebView2.WinForms;
 namespace RemoteHelper;
 
 /// <summary>
-/// 内置 RK / Weston VNC 预览窗口。页面资源由本进程通过虚拟 HTTPS 源直接应答，
+/// 内置 RK / Weston VNC 远程桌面窗口。页面资源由本进程通过虚拟 HTTPS 源直接应答，
 /// VNC 字节经 WebMessage 桥接与 adb forward 的 TCP 连接收发；不监听任何本机端口。
 /// 窗口关闭即释放对应桥接连接与 adb forward。
 /// </summary>
@@ -32,7 +32,7 @@ internal sealed class VncViewerForm : Form
         using (var iconBytes = new MemoryStream(EmbeddedAssets.ReadApplicationIcon(), writable: false))
         using (var source = new Icon(iconBytes))
             Icon = (Icon)source.Clone();
-        Text = "Remote Helper · RK 预览 · " + session.Alias;
+        Text = "Remote Helper · RK 远程桌面 · " + session.Alias;
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
         BackColor = Color.FromArgb(10, 14, 19);
@@ -84,7 +84,7 @@ internal sealed class VncViewerForm : Form
     {
         try
         {
-            if (!EmbeddedAssets.HasVnc) throw new InvalidOperationException("程序内嵌的 VNC 预览资源不完整，请重新下载完整的 RemoteHelper.exe。");
+            if (!EmbeddedAssets.HasVnc) throw new InvalidOperationException("程序内嵌的 VNC 远程桌面资源不完整，请重新下载完整的 RemoteHelper.exe。");
             await _webView.EnsureCoreWebView2Async(_environment);
             if (_closed || IsDisposed) return;
             CoreWebView2 core = _webView.CoreWebView2;
@@ -123,7 +123,7 @@ internal sealed class VncViewerForm : Form
                 }
                 _log("VNC NAVIGATION FAILED serial=" + _session.Serial + " status=" + e.WebErrorStatus);
                 if (_closed || IsDisposed) return;
-                MessageBox.Show(this, "内置 VNC 预览页面加载失败（" + e.WebErrorStatus + "）。\r\n请关闭此窗口后重试连接。", "Remote Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "内置 VNC 远程桌面页面加载失败（" + e.WebErrorStatus + "）。\r\n请关闭此窗口后重试连接。", "Remote Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 RequestClose();
             };
             core.Navigate(_session.ViewerUrl);
@@ -132,7 +132,7 @@ internal sealed class VncViewerForm : Form
         {
             _log("VNC WINDOW init failed: " + ex.GetType().Name + ": " + ex.Message);
             if (_closed || IsDisposed) return;
-            MessageBox.Show(this, "无法启动内置 VNC 预览窗口。\r\n\r\n" + ex.Message, "Remote Helper", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "无法启动内置 VNC 远程桌面窗口。\r\n\r\n" + ex.Message, "Remote Helper", MessageBoxButtons.OK, MessageBoxIcon.Error);
             RequestClose();
         }
     }

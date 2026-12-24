@@ -205,7 +205,7 @@
       '<div class="card-meta">' + (isVnc ? '<span class="u">USB ADB</span><span class="dot"></span><span>内置 VNC · 跟随设备分辨率</span>' : '<span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span>') + '</div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
-          (isVnc ? '<span class="cred adb">' + icon('monitor', 11) + 'VNC 预览</span>' : '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'key', 11) + (hasCred ? '已存密码' : '未存密码') + '</span>') +
+          (isVnc ? '<span class="cred adb">' + icon('monitor', 11) + 'VNC 桌面</span>' : '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'key', 11) + (hasCred ? '已存密码' : '未存密码') + '</span>') +
           '<span class="when">' + esc(RH.relativeTime(r.lastConnectedAt, undefined, I18n.language)) + '</span>' +
         '</div>' +
         '<button type="button" class="connect-btn" data-action="connect" data-id="' + esc(r.id) + '"' + (launching ? ' disabled' : '') + '>' + (launching ? '<span class="spin"></span>' + (r.id === state.preparingId ? '准备中' : '启动中') : '连接' + icon('arrow', 14, 2.3)) + '</button>' +
@@ -325,10 +325,10 @@
     if (code === 'ADB_TIMEOUT') return 'ADB 命令执行超时，请检查 USB 连接后重试。';
     if (code === 'VNC_START_FAILED') {
       return nativePlatform.linux
-        ? '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。'
-        : '无法启动内置 VNC 预览通道。请确认内置 ADB 工具可用、USB 连接正常后重试。';
+        ? '本机 VNC 远程桌面服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。'
+        : '无法启动内置 VNC 远程桌面通道。请确认内置 ADB 工具可用、USB 连接正常后重试。';
     }
-    if (code === 'VNC_VIEWER_FAILED') return '无法打开内置 VNC 预览窗口。请确认本机 WebView 组件可用，并查看本机日志。';
+    if (code === 'VNC_VIEWER_FAILED') return '无法打开内置 VNC 远程桌面窗口。请确认本机 WebView 组件可用，并查看本机日志。';
     return '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。';
   }
   function showConnectionFailure(err, title, record) {
@@ -410,9 +410,9 @@
   // ── 连接：由应用后台交给系统远程桌面客户端 ───
   function launchToastHtml(record, command) {
     const isVnc = isVncRecord(record);
-    const hint = isVnc ? '<div class="toast-sub">内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发。</div>' : (record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>'));
+    const hint = isVnc ? '<div class="toast-sub">内置 VNC 远程桌面已打开；关闭窗口后将自动释放 ADB 端口转发。</div>' : (record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>'));
     return '<div class="toast-row"><div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
-      '<div class="toast-body"><div class="toast-title">' + (isVnc ? '已打开 RK 设备预览' : '已启动远程桌面连接') + '</div>' +
+      '<div class="toast-body"><div class="toast-title">' + (isVnc ? '已打开 RK 远程桌面' : '已启动远程桌面连接') + '</div>' +
       '<div class="toast-sub" data-no-translate>' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
       '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>' +
       '<details class="toast-details"><summary>启动命令</summary><div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div></details>';
@@ -648,11 +648,11 @@
     els.fPortLabel.textContent = vnc ? 'VNC 端口' : '端口';
     els.fPort.placeholder = vnc ? '5900' : '3389';
     els.fAlias.placeholder = vnc ? '例如 RK 调试板' : '留空则用地址';
-    els.kindHint.textContent = vnc ? 'USB ADB 直连：填写 RK 板卡的 ADB 序列号。连接时自动通过本机 ADB 转发，并使用内置 VNC 预览；画面分辨率跟随 RK 端 Weston 设置，无需在 RK 上安装客户端。' : '';
+    els.kindHint.textContent = vnc ? 'USB ADB 直连：填写 RK 板卡的 ADB 序列号。连接时自动通过本机 ADB 转发，并打开内置 VNC 远程桌面，支持鼠标与键盘直接操作；画面分辨率跟随 RK 端 Weston 设置，无需在 RK 上安装客户端。' : '';
     els.kindHint.classList.toggle('show', vnc);
     if (state.form && state.form.mode === 'add') {
       els.dlgSub.hidden = false;
-      els.dlgSub.textContent = vnc ? '通过 USB ADB 连接 RK 设备，并使用内置 VNC 预览。' : '填写设备地址，其他项可选填。';
+      els.dlgSub.textContent = vnc ? '通过 USB ADB 连接 RK 设备，并打开内置 VNC 远程桌面。' : '填写设备地址，其他项可选填。';
     }
   }
   function switchFormKind(kind) {

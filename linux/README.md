@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.8.2，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面；还可通过 USB ADB 连接 RK 板卡，在应用内 VNC 窗口中预览。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
+> 当前 Linux 客户端版本为 1.8.3，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面；还可通过 USB ADB 连接 RK 板卡，在应用内 VNC 窗口中直接使用鼠标与键盘操作远程桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
 
 ## 运行条件
 
@@ -17,7 +17,7 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 freerdp3-x
 sudo apt install python3-paramiko
 ```
 
-需要 X11 或 Wayland 图形会话；WSLg 可直接使用。在 Wayland 会话和 WSLg 中直接运行 `./remote-helper`，GTK 会优先选择原生 Wayland 后端，窗口按系统缩放渲染，高 DPI 下文字和图标保持清晰；外部脚本若强制设置 `GDK_BACKEND=x11`，WSLg 会把整窗放大而显得模糊，遇到这种情况去掉该变量（`env -u GDK_BACKEND ./remote-helper`）。连接后的远程桌面由系统 FreeRDP（`xfreerdp`）单独开窗。系统 Secret Service 密钥环可用时使用它保护本机主密钥；不可用或未运行密钥环服务时，回退到数据目录内权限 `0600` 的私有主密钥文件加 AES-256-GCM。后者只提供当前 Linux 用户权限边界，不等同于 Windows DPAPI。可通过 `REMOTE_HELPER_VAULT=file` 或 `secret:...` 明确选择模式，详见 `vault.py`。RK USB ADB 预览随包携带 `platform-tools` 的 `adb`；若系统 ADB 版本与服务端冲突可自行替换打包的 ADB。设备需已开启 USB 调试并授权本机指纹，RK 端需已运行带 VNC 后端的 Weston（例如默认的 5900 端口、1920×1080 虚拟输出）。本工具不修改 RK 端 Weston 配置，也不支持任意串口或网络 ADB。
+需要 X11 或 Wayland 图形会话；WSLg 可直接使用。在 Wayland 会话和 WSLg 中直接运行 `./remote-helper`，GTK 会优先选择原生 Wayland 后端，窗口按系统缩放渲染，高 DPI 下文字和图标保持清晰；外部脚本若强制设置 `GDK_BACKEND=x11`，WSLg 会把整窗放大而显得模糊，遇到这种情况去掉该变量（`env -u GDK_BACKEND ./remote-helper`）。连接后的远程桌面由系统 FreeRDP（`xfreerdp`）单独开窗。系统 Secret Service 密钥环可用时使用它保护本机主密钥；不可用或未运行密钥环服务时，回退到数据目录内权限 `0600` 的私有主密钥文件加 AES-256-GCM。后者只提供当前 Linux 用户权限边界，不等同于 Windows DPAPI。可通过 `REMOTE_HELPER_VAULT=file` 或 `secret:...` 明确选择模式，详见 `vault.py`。RK USB ADB 远程桌面随包携带 `platform-tools` 的 `adb`；若系统 ADB 版本与服务端冲突可自行替换打包的 ADB。设备需已开启 USB 调试并授权本机指纹，RK 端需已运行带 VNC 后端的 Weston（例如默认的 5900 端口、1920×1080 虚拟输出）。本工具不修改 RK 端 Weston 配置，也不支持任意串口或网络 ADB。
 
 ## 从本地构建包安装或直接运行
 
@@ -43,7 +43,7 @@ python3 tools/build_release.py      # 输出 linux/dist/RemoteHelper-linux-x64.t
 
 - 工作台与 Windows 共用前端：卡片、搜索、分组、置顶、快捷格式化、编辑、删除与撤销、平台切换。
 - 本机后端在同一个 Python 进程内被 WebKitGTK 调用，使用随机会话令牌；不启动 HTTP 服务，不监听端口。
-- **RK 设备 USB ADB 预览**：新增连接时选择「RK 设备（USB ADB）」，填写 ADB 序列号即可。连接时先校验设备状态，再动态转发到设备的 VNC 端口（默认 5900），在内置窗口中显示画面；关闭预览会移除本次转发。该路径使用仅绑定 `127.0.0.1` 的临时 VNC/WebSocket 桥接端口（随机端口、随机令牌、校验会话 Origin），与主工作台 API 的进程内桥接分开；不需要在 RK 上安装任何客户端，也不依赖系统 VNC Viewer。
+- **RK 远程桌面（USB ADB · 内置 VNC）**：新增连接时选择「RK 远程桌面」，填写 ADB 序列号即可。连接时先校验设备状态，再动态转发到设备的 VNC 端口（默认 5900），在内置窗口中显示画面并传递鼠标与键盘输入；关闭远程桌面会移除本次转发。该路径使用仅绑定 `127.0.0.1` 的临时 VNC/WebSocket 桥接端口（随机端口、随机令牌、校验会话 Origin），与主工作台 API 的进程内桥接分开；不需要在 RK 上安装任何客户端，也不依赖系统 VNC Viewer。
 - **普通连接支持不保存密码**：已保存密码时仅经 `stdin` 交给 FreeRDP，不出现在命令行；未保存密码时不启用 `/from-stdin:force`，由 FreeRDP 在登录时询问。参数包括 `/cert:tofu`（首次使用即信任远程证书），因此与 Windows `mstsc.exe` 的证书交互不同。
 - 保存密码在 Linux 数据目录以 AES-256-GCM 密文保存；前端和公开 API 只返回 `hasPassword`，命令回显不含密码。
 - 启动时按主显示工作区的 2/3 选择窗口外框并居中，小屏按可用空间收缩。工作台在较矮窗口中保持底栏可见，启动命令提示分行显示，不挤压标题。

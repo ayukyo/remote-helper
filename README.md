@@ -17,14 +17,14 @@
 
 ## 立即使用（Windows 10 / 11 x64）
 
-当前构建版本 **1.8.2** 是 **WinForms + WebView2 原生桌面应用**。界面、示例、noVNC 资源与 Windows ADB 工具已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
+当前构建版本 **1.8.3** 是 **WinForms + WebView2 原生桌面应用**。界面、示例、noVNC 资源与 Windows ADB 工具已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
 
 1. 打开 [GitHub Releases](https://github.com/ayukyo/remote-helper/releases/latest)，在最新正式版的 **Assets** 下载 `RemoteHelper.exe`。它是免安装单文件，不需要再解压；从源码构建时 EXE 生成在 `dist\RemoteHelper.exe`。
 2. 把单独的 **`RemoteHelper.exe`** 放到任意本地文件夹并双击。首次启动从程序内置种子载入示例 `demo@192.0.2.47:3389`（「示例工作站」，无密码）；之后只从本机数据目录读取你保存的连接，升级替换 EXE 不会清空记录；
 3. 点击卡片上的「连接」，工具将启动系统远程桌面客户端。未保存密码时，在 **Windows 安全提示**里输入密码；
 4. 想免去每次输入：点卡片铅笔 → 填写「密码」→「保存修改」。密码只以 DPAPI 密文保存在本机。
 5. 需要连接 Ubuntu 桌面时，编辑该连接，勾选「自动准备远程桌面」。首次连接可能安装软件包并配置 TLS；Jetson Orin NX 无屏基线还可能需要配置虚拟显示并重启图形会话，所需时间取决于设备网络。
-6. 连接 RK 板卡时，点「新增连接」→选择 **「RK 设备（USB ADB）」**→填写板卡的 **ADB 序列号**（例如 `adb devices` 中显示的序列号；别名和 VNC 端口可选）→「保存并连接」。工具使用自带的 Windows ADB 校验设备并动态转发，内置 VNC 窗口直接显示 RK 端 Weston 的画面；默认 VNC 端口 `5900`。Windows 版预览全程通过应用内桥接完成，不开启本机监听端口，普通用户无需管理员权限或防火墙放行。RK 端需已启用 USB 调试并授权当前电脑，并运行了启用 VNC 后端的 Weston（常见为无认证的 5900 端口）；远程分辨率由 RK 端 Weston 配置决定，本工具不修改设备桌面设置。关闭预览窗口会释放本次 ADB 转发；拔线或断连时在 RK 上重新执行 `adb devices` 并确认授权即可重试。
+6. 连接 RK 板卡时，点「新增连接」→选择 **「RK 远程桌面」**（副标题「USB ADB · 内置 VNC」）→填写板卡的 **ADB 序列号**（例如 `adb devices` 中显示的序列号；别名和 VNC 端口可选）→「保存并连接」。工具使用自带的 Windows ADB 校验设备并动态转发，内置 VNC 窗口直接显示 RK 端 Weston 的画面，并支持鼠标与键盘直接操作；默认 VNC 端口 `5900`。Windows 版连接全程通过应用内桥接完成，不开启本机监听端口，普通用户无需管理员权限或防火墙放行。RK 端需已启用 USB 调试并授权当前电脑，并运行了启用 VNC 后端的 Weston（常见为无认证的 5900 端口）；远程分辨率由 RK 端 Weston 配置决定，本工具不修改设备桌面设置。关闭远程桌面窗口会释放本次 ADB 转发；拔线或断连时在 RK 上重新执行 `adb devices` 并确认授权即可重试。
 
 也可以在源码目录双击 **`RemoteHelper.cmd`**：如果已经发布过 `dist\win-x64\RemoteHelper.exe` 就直接启动；否则会检查 .NET 10 SDK，自动执行发布脚本再启动。只下载 Releases 里的 EXE 时不需要这一步。
 
@@ -46,6 +46,7 @@ tar -xzf dist/RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 
 ### 版本更新说明
 
+- **1.8.3**：右侧 RK 连接类型同步改为「RK 远程桌面」，副标题保持「USB ADB · 内置 VNC」。内置 VNC 窗口标题、设备卡片标牌、连接成功通知与表单说明统一使用「远程桌面」称呼，并明确支持鼠标与键盘直接操作；中英文文案与回归测试同步更新。
 - **1.8.2**：修正侧栏底部语言切换与平台选择器的排版：桌面布局下两者占满同一内容宽度、等高且左右边缘对齐，中英文按钮等宽，选中态更清晰；紧凑顶栏（≤840px）两个选择器保持等高水平居中。RDP 连接类型按协议改称「标准远程桌面」（副标题「RDP · 默认 3389」），避免暗示目标设备运行 Windows；连接成功通知同步改为「已启动远程桌面连接」。
 - **1.8.1**：Windows 版 RK 设备（USB ADB）预览改为 WebView2 进程内桥接：预览页由进程内虚拟 HTTPS 源应答，画面与键鼠输入经 WebMessage ↔ VNC 桥接走本次 `adb forward`，应用不再开启本机 127.0.0.1 回环监听端口，普通用户无需管理员权限或防火墙放行；关闭预览仍自动释放转发。Linux 版保留带令牌保护的仅回环 WebSocket 桥接，中英文失败提示同步更新。
 - **1.8.0**：新增「RK 设备（USB ADB）」连接类型：保存 ADB 序列号，一键校验并转发到 RK 端 VNC，在应用内打开预览窗口。Windows EXE 随包内置 Windows ADB 与 noVNC 资源，Linux 便携归档随包携带 Linux ADB；不需要系统预装 VNC Viewer。界面根据连接类型隐藏 RDP 专用的用户名、密码与自动准备选项，编辑时锁定连接类型，连接失败给出可操作原因。Windows 与 Linux 原生后端均支持，共用界面与中英文文案同步更新。
@@ -68,7 +69,7 @@ tar -xzf dist/RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 
 - **保存常用主机**：别名、主机/IP、端口、用户名、可选密码、分组、置顶；
 - **一键连接**：以系统 `mstsc /v:主机[:端口]` 启动远程桌面客户端，不在应用内渲染远程画面；
-- **RK 设备 USB ADB 预览**：连接类型选择「RK 设备（USB ADB）」，保存序列号与 VNC 端口（默认 5900）。连接时通过随包 ADB 执行设备状态校验、`adb forward` 动态端口转发，并在内置 VNC 窗口显示 RK 桌面。Windows 版由进程内虚拟 HTTPS 源应答预览页面，经 WebView2 WebMessage 与进程内 VNC 桥接访问本次 ADB 转发，应用自身不监听本机端口，不需要管理员权限或防火墙放行；Linux 版仍使用带一次性会话令牌与 Origin 校验的仅回环 WebSocket 桥接。断开预览即移除转发；
+- **RK 远程桌面（USB ADB · 内置 VNC）**：连接类型选择「RK 远程桌面」，保存序列号与 VNC 端口（默认 5900）。连接时通过随包 ADB 执行设备状态校验、`adb forward` 动态端口转发，并在内置 VNC 窗口显示 RK 桌面、传递鼠标与键盘输入。Windows 版由进程内虚拟 HTTPS 源应答远程桌面页面，经 WebView2 WebMessage 与进程内 VNC 桥接访问本次 ADB 转发，应用自身不监听本机端口，不需要管理员权限或防火墙放行；Linux 版仍使用带一次性会话令牌与 Origin 校验的仅回环 WebSocket 桥接。断开远程桌面即移除转发；
 - **密码保护**：密码用 Windows DPAPI（当前用户范围）加密后写入本机 `records.json`；界面和 API 只返回 `hasPassword`；
 - **系统凭据集成**：连接时把凭据部署到当前用户的 Windows 凭据管理器 `TERMSRV/...`，不把密码放到 `mstsc` 命令行；仅启动成功后计数；首次启动失败清理本次新写入的凭据，已部署记录启动失败不会误删已有凭据；
 - **新增 / 编辑 / 删除与撤销**：新增可「保存并连接」；编辑留空密码表示保留，也可以勾选清除；更新主机、端口或密码会清理旧目标已部署凭据，删除可立即撤销但撤销后需重新部署凭据；
@@ -146,14 +147,14 @@ RemoteHelper.exe (WinForms，内置界面、种子与 .NET 运行时)
 └─ 主工作台 API 与 Windows RK 预览均不监听本地 TCP 端口
 ```
 
-- **进程内桥接**：主工作台界面和 API 都使用虚拟 HTTPS 源，不依赖本机回环网络，也不把本地文件夹映射给 WebView。界面只应答固定的内嵌资源、默认 HTML 与品牌图标，API 使用独立虚拟源；后台只接受该 API Host 与界面 Origin。RK 预览另开受控的 VNC WebView 窗口，只加载内嵌 noVNC 页面：Windows 版通过虚拟 HTTPS 源（`vnc.remote-helper.local`，仅应答 GET）提供该页面的嵌入资源，页面经 WebView2 WebMessage（随机 bridge id、仅同一窗口、限制单条消息大小）与进程内 VNC 桥接交换数据，桥接按本次会话连接 `adb forward` 分配的本地转发端口（该端口由随包 `adb.exe` 监听，仅供本机出站连接）。应用自身不开启监听端口，不依赖本机回环入站放行，也不需要管理员权限。Linux 版继续使用带随机令牌的 `127.0.0.1` 回环 WebSocket 桥接。所有 WebView 都只放行自身允许的源并拒绝新窗口、权限请求；Windows 预览窗口额外禁用右键菜单。跨源预检、实际请求和错误响应都限定对应视图源。
+- **进程内桥接**：主工作台界面和 API 都使用虚拟 HTTPS 源，不依赖本机回环网络，也不把本地文件夹映射给 WebView。界面只应答固定的内嵌资源、默认 HTML 与品牌图标，API 使用独立虚拟源；后台只接受该 API Host 与界面 Origin。RK 远程桌面另开受控的 VNC WebView 窗口，只加载内嵌 noVNC 页面：Windows 版通过虚拟 HTTPS 源（`vnc.remote-helper.local`，仅应答 GET）提供该页面的嵌入资源，页面经 WebView2 WebMessage（随机 bridge id、仅同一窗口、限制单条消息大小）与进程内 VNC 桥接交换数据，桥接按本次会话连接 `adb forward` 分配的本地转发端口（该端口由随包 `adb.exe` 监听，仅供本机出站连接）。应用自身不开启监听端口，不依赖本机回环入站放行，也不需要管理员权限。Linux 版继续使用带随机令牌的 `127.0.0.1` 回环 WebSocket 桥接。所有 WebView 都只放行自身允许的源并拒绝新窗口、权限请求；Windows 远程桌面窗口额外禁用右键菜单。跨源预检、实际请求和错误响应都限定对应视图源。
 - **会话令牌**：每次启动用密码学随机数生成，除公开健康检查外的 API 都要求它；不写入磁盘，也不放到日志或 DOM 中。
 - **静态数据保护**：DPAPI 保护密码不被直接读取，但同一 Windows 用户下已运行的程序仍可能在运行时调用解密；不能防范已控制该用户会话的恶意软件。请把数据目录和日志当作本机私密数据。
 - **凭据管理器影响范围**：保存并连接会写入或覆盖当前用户同目标的 `TERMSRV/...` 凭据；修改端点/密码或删除会清理旧目标凭据。若之前手动保存过同一目标的凭据，请知悉可能被更新或移除。
 - **自动准备的信任边界**：首次见到某连接记录的 SSH 指纹即保存并在后续准备时固定比对，不提供带外核验或人工确认。只对明确勾选自动准备的连接运行时准备；远端状态被其他工具修改后可能改变结果。Jetson 无屏适配还会在设备上保留仅 root 可读的登录密钥环密码副本，并安装由 systemd 开机调用的本地 helper；其影响范围高于常规用户级 RDP 配置。
 - **RDP 本身**：`mstsc` 负责证书提示、会话加密与登录；工具不会自动接受 RDP 证书，也不在自身内解密或代理远程画面。
-- **RK VNC 预览**：ADB 转发目标由保存的设备 VNC 端口决定，默认连接设备 Weston 提供的 VNC 服务；该服务可能未启用认证或 TLS，仅应在受信任的本机 USB 调试环境使用。预览时 noVNC 画面停留在本机应用内，不写入记录或日志；ADB 可执行文件在首次预览时从 EXE 提取到用户数据目录，校验资源摘要后再使用。工具不会自动安装 USB 驱动，也不会自动打开设备端 VNC 或修改 Weston 参数。
-- **Linux 原生客户端**：GTK/WebKit2GTK 通过受令牌保护的进程内桥接调用 Python 后端，主工作台不监听本地端口；只有 RK VNC 预览期间会临时开启仅绑定回环地址的 WebSocket/VNC 桥接。保存密码使用系统密钥环保护的主密钥或回退的本机私有密钥文件（AES-256-GCM）；后一种模式的隔离强度受当前用户权限边界限制。FreeRDP 使用 `/cert:tofu` 处理远程证书，行为与 Windows `mstsc` 的证书提示不完全相同。详见 [Linux 说明](linux/README.md)。
+- **RK VNC 远程桌面**：ADB 转发目标由保存的设备 VNC 端口决定，默认连接设备 Weston 提供的 VNC 服务；该服务可能未启用认证或 TLS，仅应在受信任的本机 USB 调试环境使用。连接时 noVNC 画面停留在本机应用内，不写入记录或日志；ADB 可执行文件在首次连接时从 EXE 提取到用户数据目录，校验资源摘要后再使用。工具不会自动安装 USB 驱动，也不会自动打开设备端 VNC 或修改 Weston 参数。
+- **Linux 原生客户端**：GTK/WebKit2GTK 通过受令牌保护的进程内桥接调用 Python 后端，主工作台不监听本地端口；只有 RK VNC 远程桌面连接期间会临时开启仅绑定回环地址的 WebSocket/VNC 桥接。保存密码使用系统密钥环保护的主密钥或回退的本机私有密钥文件（AES-256-GCM）；后一种模式的隔离强度受当前用户权限边界限制。FreeRDP 使用 `/cert:tofu` 处理远程证书，行为与 Windows `mstsc` 的证书提示不完全相同。详见 [Linux 说明](linux/README.md)。
 
 ## 构建、测试与验证范围
 
@@ -180,7 +181,7 @@ cd linux && python3 -m unittest discover -s tests -v && python3 tools/build_rele
 
 - 每次推送到 `main`（或在 `main` 手动触发）都会运行 Windows 流水线：全部测试通过后才发布单文件 EXE，随后上传 14 天有效的 Actions 构建产物，并创建或更新 GitHub Release。Pull Request 只跑测试，不发布。
 - 流水线先运行 Ubuntu 测试并构建 Linux 便携归档，Windows 作业随后运行原有测试和 Windows 发布；成功后 Release 同时提供 `RemoteHelper.exe` 与 `RemoteHelper-linux-x64.tar.gz`。Linux 作业只运行自动化测试和打包，不启动真实 GTK 窗口或修改远端设备。
-- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.8.2`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
+- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.8.3`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
 - 维护者可查看 [构建记录](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)；使用者只需从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载，不需要登录 GitHub。
 
 **已经验证的层次**

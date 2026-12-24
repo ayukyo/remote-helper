@@ -4,7 +4,7 @@ import RFB from './core/rfb.js';
 
 const TEXT = {
   zh: {
-    documentTitle: 'RK 设备预览',
+    documentTitle: 'RK 远程桌面',
     connectingStatus: '正在连接…',
     connectedStatus: (w, h) => `已连接 · ${w}×${h}`,
     disconnectedStatus: '已断开',
@@ -15,14 +15,14 @@ const TEXT = {
     errorTitle: 'VNC 连接中断',
     errorDetail: '无法继续接收设备桌面。请检查 USB 连接和设备端 Weston VNC 服务后重试。',
     securityTitle: 'VNC 握手失败',
-    securityDetail: '设备端返回了无法识别的安全协商结果。此预览仅支持设备端 Weston VNC 的默认无认证会话。',
+    securityDetail: '设备端返回了无法识别的安全协商结果。此远程桌面仅支持设备端 Weston VNC 的默认无认证会话。',
     reload: '重新加载',
     fullscreen: '全屏',
     exitFullscreen: '退出全屏',
     hint: '鼠标与键盘输入会直接发送到 RK 设备 · 关闭窗口即断开连接',
   },
   en: {
-    documentTitle: 'RK device preview',
+    documentTitle: 'RK Remote Desktop',
     connectingStatus: 'Connecting…',
     connectedStatus: (w, h) => `Connected · ${w}×${h}`,
     disconnectedStatus: 'Disconnected',
@@ -33,7 +33,7 @@ const TEXT = {
     errorTitle: 'VNC connection interrupted',
     errorDetail: 'The device desktop is no longer reachable. Check the USB connection and Weston VNC on the device, then retry.',
     securityTitle: 'VNC handshake failed',
-    securityDetail: 'The device returned an unsupported security negotiation. This preview only supports the default unauthenticated Weston VNC session.',
+    securityDetail: 'The device returned an unsupported security negotiation. This remote desktop only supports the default unauthenticated Weston VNC session.',
     reload: 'Reload',
     fullscreen: 'Fullscreen',
     exitFullscreen: 'Exit fullscreen',
@@ -206,7 +206,7 @@ function start() {
     target = new BridgeChannel();
   } else {
     if (!token || !/^[0-9a-f]{32,128}$/i.test(token)) {
-      setDisconnected(t.errorTitle, lang === 'en' ? 'The preview token is missing or malformed. Reopen the connection from Remote Helper.' : '预览令牌缺失或格式不正确，请回到 Remote Helper 重新连接。');
+      setDisconnected(t.errorTitle, lang === 'en' ? 'The remote desktop session token is missing or malformed. Reopen the connection from Remote Helper.' : '远程桌面会话令牌缺失或格式不正确，请回到 Remote Helper 重新连接。');
       return;
     }
     target = `ws://${window.location.host}/ws?token=${encodeURIComponent(token)}`;

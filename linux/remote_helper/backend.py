@@ -388,7 +388,7 @@ class Backend:
 
     def _launch_record(self, record: dict[str, Any]) -> ApiResponse:
         if record.get("kind") == ADB_VNC_KIND:
-            raise BackendError(400, "INVALID_ARGUMENT", "USB ADB 连接需要通过内置 VNC 预览打开。")
+            raise BackendError(400, "INVALID_ARGUMENT", "USB ADB 连接需要通过内置 VNC 远程桌面打开。")
         password = self._password(record, required=False)
         username = record.get("username", "").strip() or getpass.getuser()
         try:

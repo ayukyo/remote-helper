@@ -295,8 +295,8 @@ class DesktopApp:
             window = None
             try:
                 if self._closed or self.window is None:
-                    raise RuntimeError("主窗口已关闭，无法打开内置 VNC 预览。")
-                window = Gtk.Window(title="Remote Helper · RK 预览 · " + session.alias)
+                    raise RuntimeError("主窗口已关闭，无法打开内置 VNC 远程桌面。")
+                window = Gtk.Window(title="Remote Helper · RK 远程桌面 · " + session.alias)
                 window.set_role("remote-helper-vnc")
                 window.set_icon_name("remote-helper")
                 window.set_default_size(1200, 790)
@@ -387,9 +387,9 @@ class DesktopApp:
 
         GLib.idle_add(create)
         if not done.wait(12.0):
-            raise RuntimeError("打开内置 VNC 预览窗口超时。")
+            raise RuntimeError("打开内置 VNC 远程桌面窗口超时。")
         if "error" in result:
-            raise RuntimeError("打开内置 VNC 预览窗口失败：" + str(result["error"])) from result["error"]
+            raise RuntimeError("打开内置 VNC 远程桌面窗口失败：" + str(result["error"])) from result["error"]
 
     def _on_delete(self, *_args) -> bool:
         return False

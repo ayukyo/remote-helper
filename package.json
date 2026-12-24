@@ -1,8 +1,8 @@
 {
   "name": "remote-helper",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "private": true,
-  "description": "Native Windows remote desktop workbench (WinForms + WebView2) with DPAPI-protected host records, one-click mstsc connections, optional Ubuntu GNOME RDP preparation and USB ADB VNC preview for RK boards.",
+  "description": "Native Windows remote desktop workbench (WinForms + WebView2) with DPAPI-protected host records, one-click mstsc connections, optional Ubuntu GNOME RDP preparation and USB ADB VNC remote desktop for RK boards.",
   "license": "MIT",
   "scripts": {
     "build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Task Publish",

@@ -4,7 +4,7 @@ using System.Text;
 
 namespace RemoteHelper;
 
-/// <summary>RK 设备连接过程中的用户可见错误（USB/ADB 状态、端口转发或内置预览服务）。</summary>
+/// <summary>RK 设备连接过程中的用户可见错误（USB/ADB 状态、端口转发或内置远程桌面服务）。</summary>
 internal sealed class AdbVncException : Exception
 {
     public int Status { get; }
@@ -20,7 +20,7 @@ internal sealed class AdbVncException : Exception
 internal sealed record AdbCommandResult(int ExitCode, string StdOut, string StdErr);
 
 /// <summary>
-/// 一次 RK / USB ADB 远程会话：持有 adb forward 与预览窗口的关闭入口。
+/// 一次 RK / USB ADB 远程会话：持有 adb forward 与远程桌面窗口的关闭入口。
 /// 预览画面在 WebView 内通过进程内消息桥接读取 adb forward，不开启本机监听端口。
 /// 窗口关闭或应用退出时统一释放，避免留下本机端口转发。
 /// </summary>
@@ -66,7 +66,7 @@ internal sealed class AdbVncSession : IDisposable
 }
 
 /// <summary>
-/// 使用随 EXE 内嵌的 ADB 工具按 USB 序列号连接 RK 设备：校验 get-state → forward tcp:0 → 启动进程内 VNC 预览。
+/// 使用随 EXE 内嵌的 ADB 工具按 USB 序列号连接 RK 设备：校验 get-state → forward tcp:0 → 启动进程内 VNC 远程桌面。
 /// 不依赖系统 PATH，也不要求目标电脑预装 ADB 或 VNC 客户端。
 /// </summary>
 internal sealed class AdbVncConnector : IDisposable
@@ -83,7 +83,7 @@ internal sealed class AdbVncConnector : IDisposable
 
     public Action<string> Log { get; set; } = _ => { };
     public Action<AdbVncSession> ViewerOpener { get; set; } =
-        _ => throw new AdbVncException(503, "VNC_VIEWER_FAILED", "内置 VNC 预览窗口当前不可用，请重启 Remote Helper 后重试。");
+        _ => throw new AdbVncException(503, "VNC_VIEWER_FAILED", "内置 VNC 远程桌面窗口当前不可用，请重启 Remote Helper 后重试。");
 
     public AdbVncConnector(string dataDir, string? adbPathOverride = null,
         Func<string, IReadOnlyList<string>, int, AdbCommandResult>? runner = null)
@@ -136,7 +136,7 @@ internal sealed class AdbVncConnector : IDisposable
                     forwardCleaned = true;
                     if (ex is AdbVncException) throw;
                     Log($"ADB-VNC viewer open failed: {ex.GetType().Name}: {ex.Message}");
-                    throw new AdbVncException(500, "VNC_VIEWER_FAILED", "内置 VNC 预览窗口启动失败：" + ex.Message);
+                    throw new AdbVncException(500, "VNC_VIEWER_FAILED", "内置 VNC 远程桌面窗口启动失败：" + ex.Message);
                 }
             }
             catch (AdbVncException)
@@ -146,7 +146,7 @@ internal sealed class AdbVncConnector : IDisposable
             catch (Exception ex)
             {
                 Log($"ADB-VNC start failed: {ex.GetType().Name}: {ex.Message}");
-                throw new AdbVncException(500, "VNC_START_FAILED", "本机 VNC 预览桥接启动失败：" + ex.Message);
+                throw new AdbVncException(500, "VNC_START_FAILED", "本机 VNC 远程桌面桥接启动失败：" + ex.Message);
             }
             finally
             {

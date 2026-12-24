@@ -59,7 +59,7 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.8.2',
+      version: '1.8.3',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -347,6 +347,8 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#kind-rdp').classList.contains('active')"), true, '默认仍是 RDP');
     await click(c, '#kind-adb-vnc');
     assert.equal(await ev(c, "document.querySelector('#kind-adb-vnc').classList.contains('active')"), true);
+    assert.equal(await text(c, '#kind-adb-vnc b'), 'RK 远程桌面');
+    assert.equal(await text(c, '#kind-adb-vnc small'), 'USB ADB · 内置 VNC');
     assert.equal(await ev(c, "document.querySelector('#kind-rdp').disabled"), false, '新增时可切换类型');
     assert.equal(await text(c, '#f-address-label'), 'ADB 序列号');
     assert.equal(await text(c, '#f-port-label'), 'VNC 端口');
@@ -377,9 +379,9 @@ async function main() {
     assert.equal(created.hasPassword, false);
     assert.equal(created.autoPrepare, false);
     assert.equal(await text(c, '.card[data-id="new-1"] .tag.vnc'), 'RK 设备');
-    assert.equal(await text(c, '.card[data-id="new-1"] .card-cred, .card[data-id="new-1"] .cred'), 'VNC 预览');
+    assert.equal(await text(c, '.card[data-id="new-1"] .card-cred, .card[data-id="new-1"] .cred'), 'VNC 桌面');
     assert.match(await text(c, '.card[data-id="new-1"] .card-meta'), /USB ADB[\s\S]*内置 VNC · 跟随设备分辨率/);
-    assert.match(await text(c, '.toast[data-kind="launch"]'), /已打开 RK 设备预览[\s\S]*内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发[\s\S]*adb -s 0123456789ABCDEF forward tcp:0 tcp:5900/);
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /已打开 RK 远程桌面[\s\S]*内置 VNC 远程桌面已打开；关闭窗口后将自动释放 ADB 端口转发[\s\S]*adb -s 0123456789ABCDEF forward tcp:0 tcp:5900/);
     assert.equal(await ev(c, "document.body.innerText.includes('undefined')"), false, '不渲染缺失字段');
 
     await waitMs(c, 80);
@@ -770,7 +772,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.8.2');
+    assert.equal(await text(c, '#about-version'), '1.8.3');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -1000,6 +1002,8 @@ async function main() {
     assert.equal(await text(c, '#dlg-title'), 'Add device');
     assert.equal(await text(c, '#kind-rdp b'), 'Standard Remote Desktop');
     assert.equal(await text(c, '#kind-rdp small'), 'RDP · Default port 3389');
+    assert.equal(await text(c, '#kind-adb-vnc b'), 'RK Remote Desktop');
+    assert.equal(await text(c, '#kind-adb-vnc small'), 'USB ADB · Built-in VNC');
     assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'GPU 工位 07');
     assert.equal(await ev(c, "document.querySelector('#f-address').value"), 'demo@192.0.2.88:3390');
     await switchLanguage(c, 'zh');
