@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.8.3，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面；还可通过 USB ADB 连接 RK 板卡，在应用内 VNC 窗口中直接使用鼠标与键盘操作远程桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
+> 当前 Linux 客户端版本为 1.8.4，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面；还可通过 USB ADB 连接 RK 板卡，在应用内 VNC 窗口中直接使用鼠标与键盘操作远程桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
 
 ## 运行条件
 

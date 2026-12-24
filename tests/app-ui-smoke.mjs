@@ -59,7 +59,7 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.8.3',
+      version: '1.8.4',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -772,7 +772,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.8.3');
+    assert.equal(await text(c, '#about-version'), '1.8.4');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
