@@ -841,12 +841,19 @@ async function main() {
     assert.equal(await text(c, '#pw-hint'), '');
     assert.ok((await text(c, '#auto-prepare-copy')).length > 80, '自动准备的完整说明仍可查阅');
     assert.ok((await text(c, '#privacy-copy')).length > 80, '密码与权限完整说明仍可查阅');
-    assert.equal(await ev(c, "document.querySelector('#f-password').placeholder"), '可留空，之后需要时再输入');
+    assert.equal(await ev(c, "document.querySelector('#f-password').placeholder"), '可留空');
+    const peekGeometry = `(() => {
+      const input = document.querySelector('#f-password'), peek = document.querySelector('#peek');
+      const i = input.getBoundingClientRect(), b = peek.getBoundingClientRect();
+      return { wrapped: input.parentElement.classList.contains('input-wrap') && input.parentElement.contains(peek), relative: getComputedStyle(input.parentElement).position, inside: b.left >= i.left && b.right <= i.right && b.top >= i.top && b.bottom <= i.bottom };
+    })()`;
+    assert.deepEqual(await ev(c, peekGeometry), { wrapped: true, relative: 'relative', inside: true }, '显示密码按钮锚定在输入框内');
 
     await click(c, '.policy-detail summary');
     await waitFor(c, `document.querySelector('.policy-detail').open`, 'auto-prepare details open');
     await click(c, '.privacy summary');
     await waitFor(c, `document.querySelector('.privacy details').open`, 'privacy details open');
+    assert.equal(await ev(c, `(() => { const input = document.querySelector('#f-password').getBoundingClientRect(), peek = document.querySelector('#peek').getBoundingClientRect(); return peek.left >= input.left && peek.right <= input.right && peek.top >= input.top && peek.bottom <= input.bottom; })()`), true, '展开说明及滚动后显示密码按钮仍在输入框内');
     const bottom = await ev(c, `(() => {
       const d = document.querySelector('.dialog'); d.scrollTop = d.scrollHeight;
       const note = d.querySelector('.privacy').getBoundingClientRect(), foot = d.querySelector('.dlg-foot').getBoundingClientRect();
@@ -859,6 +866,11 @@ async function main() {
     assert.ok(bottom.noteBottom <= bottom.footTop + 1, '滚到底部后说明可完整露出且不被操作栏遮挡');
     await pressOn(c, 'body', 'Escape');
     await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'compact form closed');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'compact form reopened');
+    assert.deepEqual(await ev(c, `(() => { const d = document.querySelector('#form'); return { scrollTop: d.scrollTop, openDetails: d.querySelectorAll('details[open]').length, titleTop: d.querySelector('#dlg-title').getBoundingClientRect().top, dialogTop: d.getBoundingClientRect().top }; })()`).then(v => ({ scrollTop: v.scrollTop, openDetails: v.openDetails, titleVisible: v.titleTop >= v.dialogTop })), { scrollTop: 0, openDetails: 0, titleVisible: true }, '再次打开的新增表单回到顶部，帮助说明恢复默认收起');
+    await pressOn(c, 'body', 'Escape');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'reopened compact form closed');
 
     await ev(c, "window.__mock.failConnect = true");
     await click(c, '.card[data-id="seed-win-build"] [data-action="connect"]');
@@ -1051,8 +1063,107 @@ async function main() {
     await waitFor(linux, `document.querySelector('.privacy details').open`, 'privacy details');
     assert.match(await text(linux, '#privacy-copy'), /System keyring \+ AES-256-GCM/);
     assert.match(await text(linux, '#privacy-copy'), /Jetson Orin NX[\s\S]*keyring-password/);
+    assert.match(await text(linux, '#privacy-copy'), /front-end page\. Saved passwords are encrypted in the private local data directory by System keyring/, '英文说明按句分隔，加粗句与正文之间保留空格');
+    assert.equal(await ev(linux, "window.RemoteHelperI18n.t('本机 0600 密钥文件 + AES-256-GCM')"), 'local 0600 key file + AES-256-GCM');
     assert.deepEqual(await untranslated(linux), [], 'Linux 隐私说明没有遗漏的中文');
     await switchLanguage(linux, 'zh');
+  });
+
+  await scenario('紧凑窗口：双语卡片底栏不遮挡操作，连接类型与密码提示完整可读', async open => {
+    const c = await open();
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, '720 cards');
+    const inputFits = input => ev(c, `(() => {
+      const input = document.querySelector(${q(input)}), cs = getComputedStyle(input), ps = getComputedStyle(input, '::placeholder');
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.font = (ps.fontWeight || cs.fontWeight) + ' ' + (ps.fontSize || cs.fontSize) + ' ' + (ps.fontFamily || cs.fontFamily);
+      const needed = ctx.measureText(input.placeholder).width;
+      const available = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      return { placeholder: input.placeholder, needed, available };
+    })()`);
+    for (const lang of ['zh', 'en']) {
+      await switchLanguage(c, lang);
+      const boards = await ev(c, `(() => {
+        const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+        return { noX: document.documentElement.scrollWidth <= document.documentElement.clientWidth, cards: Array.from(document.querySelectorAll('#grid .card')).map(card => {
+          const foot = rect(card.querySelector('.card-foot')), meta = rect(card.querySelector('.foot-meta')), btn = rect(card.querySelector('.connect-btn'));
+          const cred = rect(card.querySelector('.cred')), when = rect(card.querySelector('.when'));
+          const apart = (a, b) => a.right <= b.left + 0.6 || b.right <= a.left + 0.6 || a.bottom <= b.top + 0.6 || b.bottom <= a.top + 0.6;
+          return { id: card.dataset.id, overlap: !apart(meta, btn), metaInFoot: meta.left >= foot.left - 0.6 && meta.right <= foot.right + 0.6 && meta.bottom <= foot.bottom + 0.6,
+            credInFoot: cred.left >= foot.left - 0.6 && cred.right <= foot.right + 0.6, whenInFoot: when.left >= foot.left - 0.6 && when.right <= foot.right + 0.6,
+            credOverlap: !apart(cred, when) };
+        }) };
+      })()`);
+      assert.equal(boards.noX, true, `${lang} 紧凑工作台无横向滚动`);
+      for (const card of boards.cards) {
+        assert.equal(card.overlap, false, `${lang} ${card.id}: 卡片元信息与连接按钮不重叠`);
+        assert.equal(card.metaInFoot, true, `${lang} ${card.id}: 元信息保持在自己的卡片内`);
+        assert.equal(card.credInFoot && card.whenInFoot, true, `${lang} ${card.id}: 存取状态与时间不越出卡片`);
+        assert.equal(card.credOverlap, false, `${lang} ${card.id}: 存取状态与时间相互不遮挡`);
+      }
+
+      await click(c, '#new-btn');
+      await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, lang + ' add form');
+      const form = await ev(c, `(() => {
+        const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, hit: el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }; };
+        const d = document.querySelector('.dialog'), dr = rect(d), primary = rect(document.querySelector('#primary-btn'));
+        return { top: dr.top, bottom: dr.bottom, noX: d.scrollWidth <= d.clientWidth, noY: d.scrollHeight <= d.clientHeight + 1, primaryInside: primary.top >= 0 && primary.bottom <= 520 && primary.hit,
+          kinds: Array.from(document.querySelectorAll('.kind-btn')).map(btn => {
+            const box = rect(btn), label = rect(btn.querySelector('b')), small = rect(btn.querySelector('small'));
+            return { id: btn.id, left: box.left, right: box.right, labelLeft: label.left, labelRight: label.right, smallLeft: small.left, smallRight: small.right,
+              labelNoOverflow: btn.querySelector('b').scrollWidth <= btn.querySelector('b').clientWidth + 1,
+              smallHidden: getComputedStyle(btn.querySelector('small')).display === 'none', smallNoOverflow: btn.querySelector('small').scrollWidth <= btn.querySelector('small').clientWidth + 1 };
+          }) };
+      })()`);
+      assert.equal(form.noX, true, lang + ' 表单无横向溢出');
+      assert.equal(form.noY, true, lang + ' 默认表单无需滚动');
+      assert.ok(form.top >= 0 && form.bottom <= 520, lang + ' 表单完整位于窗口内');
+      assert.equal(form.primaryInside, true, lang + ' 主操作可见可点击');
+      assert.equal(form.kinds.length, 2);
+      assert.ok(form.kinds[0].right <= form.kinds[1].left + 0.6, lang + ' 两种连接类型互不覆盖');
+      for (const kind of form.kinds) {
+        assert.ok(kind.labelLeft >= kind.left && kind.labelRight <= kind.right - 2, lang + ' ' + kind.id + ': 类型标题在自己的按钮内');
+        assert.equal(kind.labelNoOverflow, true, lang + ' ' + kind.id + ': 类型标题不横向溢出');
+        if (!kind.smallHidden) {
+          assert.ok(kind.smallLeft >= kind.left && kind.smallRight <= kind.right - 2, lang + ' ' + kind.id + ': 补充说明在自己的按钮内');
+          assert.equal(kind.smallNoOverflow, true, lang + ' ' + kind.id + ': 补充说明不横向溢出');
+        }
+      }
+      const addHint = await inputFits('#f-password');
+      assert.ok(addHint.needed <= addHint.available + 0.5, `${lang} 密码占位提示完整: ${JSON.stringify(addHint)}`);
+      await click(c, '#dlg-close');
+      await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, lang + ' add form closed');
+
+      await click(c, '.card[data-id="seed-orin-nx"] [data-action="edit"]');
+      await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, lang + ' edit form');
+      const editHint = await inputFits('#f-password');
+      assert.equal(editHint.placeholder, lang === 'zh' ? '留空保持不变' : 'Keep current');
+      assert.ok(editHint.needed <= editHint.available + 0.5, `${lang} 编辑密码占位提示完整: ${JSON.stringify(editHint)}`);
+      await click(c, '#dlg-close');
+      await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, lang + ' edit form closed');
+    }
+  });
+
+  await scenario('Linux 英文冷启动：默认用户名取 Linux 本机用户，不退回 Windows Administrator', async open => {
+    const seed = await open({ platform: 'linux' });
+    await waitFor(seed, `document.querySelectorAll('#grid .card').length === 5`, 'seed linux cards');
+    await switchLanguage(seed, 'en');
+    await waitMs(seed, 100);
+    seed.close();
+    const c = await open({ platform: 'linux' });
+    await waitFor(c, `document.documentElement.dataset.rhReady === '1' && document.documentElement.lang === 'en'`, 'english linux cold start');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cold start cards');
+    assert.equal(await ev(c, "document.querySelector('#f-user').placeholder"), 'Default: nvidia');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'cold start form');
+    assert.equal(await ev(c, "document.querySelector('#f-user').placeholder"), 'Default: nvidia');
+    assert.equal(await text(c, '.auto-prepare label b'), 'Set up Remote Desktop automatically');
+    assert.match(await text(c, '#auto-prepare-copy'), /Ubuntu 22\.04[\s\S]*SSH[\s\S]*Jetson Orin NX/);
+    assert.match(await text(c, '#privacy-copy'), /System keyring \+ AES-256-GCM/);
+    assert.deepEqual(await untranslated(c), [], 'Linux 英文冷启动没有残留中文或英文被重复翻译');
+    await switchLanguage(c, 'zh');
+    assert.equal(await ev(c, "document.querySelector('#f-user').placeholder"), '默认 nvidia');
+    await click(c, '#dlg-close');
   });
 }
 

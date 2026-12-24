@@ -163,12 +163,12 @@
   .card-meta { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12px; color: #7a8490; }
   .card-meta .u { color: #47535f; font-weight: 600; }
   .card-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: #b9c0c8; }
-  .card-foot { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding-top: 16px; }
-  .foot-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .card-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px 6px; margin-top: auto; padding-top: 16px; }
+  .foot-meta { display: flex; align-items: center; flex-wrap: wrap; flex: 1 1 auto; gap: 4px 8px; min-width: 0; }
   .cred { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #13805f; background: var(--green-soft); padding: 2px 7px 2px 6px; border-radius: 6px; white-space: nowrap; }
   .cred.missing { color: #a4680c; background: #fff2da; }
   .when { font-size: 11.5px; color: #8b949e; white-space: nowrap; }
-  .connect-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px 0 14px; border-radius: 10px; border: 0; background: var(--blue-soft); color: var(--blue-deep); font: inherit; font-size: 12.5px; font-weight: 680; cursor: pointer; transition: all .15s; white-space: nowrap; }
+  .connect-btn { display: inline-flex; align-items: center; flex: none; gap: 6px; height: 34px; margin-left: auto; padding: 0 13px 0 14px; border-radius: 10px; border: 0; background: var(--blue-soft); color: var(--blue-deep); font: inherit; font-size: 12.5px; font-weight: 680; cursor: pointer; transition: all .15s; white-space: nowrap; }
   .connect-btn svg { transition: transform .15s; }
   .card:hover .connect-btn, .card.active .connect-btn, .connect-btn:hover { background: var(--blue); color: #fff; box-shadow: 0 8px 14px -8px rgba(36,86,240,.7); }
   .card:hover .connect-btn svg, .card.active .connect-btn svg { transform: translateX(2px); }
@@ -332,7 +332,7 @@
     .dialog h3 { font-size: 19px; }
     .dlg-sub { margin-top: 2px; }
     .kind-switch { gap: 6px; margin-bottom: 7px; }
-    .kind-btn { gap: 7px; padding: 3px 8px; border-radius: 10px; }
+    .kind-btn { gap: 6px; padding: 3px 6px; border-radius: 10px; }
     .kind-ico { width: 24px; height: 24px; border-radius: 7px; }
     .kind-ico svg { width: 15px; height: 15px; }
     .kind-copy b { font-size: 12px; }
@@ -394,8 +394,8 @@
   .kind-ico { flex: none; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: #fff; color: #5e6b7b; border: 1px solid var(--line); }
   .kind-btn.active .kind-ico { color: var(--blue-deep); border-color: #c9d7ff; }
   .kind-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-  .kind-copy b { font-size: 12.5px; font-weight: 680; line-height: 1.35; white-space: nowrap; }
-  .kind-copy small { font-size: 10.5px; color: #7b8797; line-height: 1.4; white-space: nowrap; }
+  .kind-copy b { min-width: 0; font-size: 12.5px; font-weight: 680; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+  .kind-copy small { min-width: 0; font-size: 10.5px; color: #7b8797; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
   .kind-hint { display: none; margin: 0 0 12px; padding: 8px 10px; border-radius: 10px; background: #f2f7ff; border: 1px solid #dbe6ff; color: #435577; font-size: 11.5px; line-height: 1.65; }
   .kind-hint.show { display: block; }
   .tag.vnc { background: #e6f7f3; color: #0e7a63; }
@@ -517,8 +517,10 @@
       </div>
         <div class="field password">
         <label for="f-password">密码 <small id="pw-hint"></small></label>
-        <input id="f-password" type="password" autocomplete="off" placeholder="可留空，之后需要时再输入">
-        <button type="button" class="peek" id="peek">显示</button>
+        <div class="input-wrap">
+          <input id="f-password" type="password" autocomplete="off" placeholder="可留空">
+          <button type="button" class="peek" id="peek">显示</button>
+        </div>
       </div>
     </div>
 
@@ -530,7 +532,7 @@
         <details class="policy-detail"><summary>支持范围与注意事项</summary><p id="auto-prepare-copy">通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389）。一般仅配置用户级远程桌面；Jetson Orin NX 无屏原厂基线还会配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。</p></details>
       </div>
     </div>
-    <div class="privacy" id="privacy-box"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><details><summary>密码与权限说明</summary><p id="privacy-copy"><b>密码不会写进前端页面。</b>保存后用 Windows DPAPI 加密在本机；连接时由后台写入 Windows 凭据管理器。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。</p></details></div>
+    <div class="privacy" id="privacy-box"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><details><summary>密码与权限说明</summary><p id="privacy-copy"><b>密码不会写进前端页面。</b> 保存后用 Windows DPAPI 加密在本机；连接时由后台写入 Windows 凭据管理器。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。</p></details></div>
     <div class="dlg-err" id="form-err" role="alert"></div>
 
     <div class="dlg-foot">

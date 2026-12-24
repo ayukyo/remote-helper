@@ -36,12 +36,14 @@
     const platformButton = $('platform-button');
     platformButton.dataset.platform = 'linux';
     platformButton.textContent = 'Linux · ' + nativePlatform.engine;
-    const placeholder = els.fUser.getAttribute('placeholder');
-    if (placeholder === '默认 Administrator') els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
+    // 始终写入中文源值；已记住的英文界面可能已把初始占位提示翻译成英文，
+    // 不能用当前属性值判断平台是否已生效。语言观察器会把这里的改动再翻译。
+    els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
     const auto = $('auto-prepare-copy');
     if (auto) auto.textContent = '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。';
     const privacy = $('privacy-copy');
-    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b>保存后由' + esc(nativePlatform.vault) + '加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
+    // 加粗句与后续文本是两个节点；保留空格以便英文分别翻译后仍按句子分隔。
+    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b> 保存后由' + esc(nativePlatform.vault) + '加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
   }
   const els = {
     nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
@@ -722,6 +724,9 @@
     if (mode === 'edit' && !rec) return;
     const initialKind = mode === 'edit' && rec ? (isVncRecord(rec) ? 'adb-vnc' : 'rdp') : (opts.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp');
     state.form = { mode: mode, recordId: recordId, kind: initialKind };
+    // 每次打开都是独立表单：不沿用上次展开的帮助说明或滚动位置。
+    els.form.querySelectorAll('details').forEach(details => { details.open = false; });
+    els.form.scrollTop = 0;
     els.formErr.textContent = '';
     els.fAddress.classList.remove('invalid');
     els.fAlias.classList.remove('invalid');
@@ -742,7 +747,7 @@
       els.fPort.value = rec.port;
       els.fUser.value = rec.username || '';
       els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '';
-      els.fPassword.placeholder = rec.hasPassword ? '留空则保持原密码' : '可留空，之后需要时再输入';
+      els.fPassword.placeholder = rec.hasPassword ? '留空保持不变' : '可留空';
       els.clearPwRow.classList.toggle('show', !isVncRecord(rec) && !!rec.hasPassword);
       els.fAutoPrepare.checked = !!rec.autoPrepare;
       els.primaryLabel.dataset.idle = '保存修改';
@@ -758,7 +763,7 @@
       els.fUser.value = initialKind === 'adb-vnc' ? '' : (pre ? (pre.username || '') : '');
       els.fPassword.value = initialKind === 'adb-vnc' ? '' : (pre && pre.password ? pre.password : '');
       els.pwHint.textContent = '';
-      els.fPassword.placeholder = '可留空，之后需要时再输入';
+      els.fPassword.placeholder = '可留空';
       els.primaryLabel.dataset.idle = '保存并连接';
       els.saveOnly.style.display = '';
     }
