@@ -21,7 +21,7 @@ function mockServer(expectedToken, platform = 'windows') {
   const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], failNext: null, roundTripDelay: 20,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     records: [
       { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true, hasPassword: true, lastConnectedAt: now - 8 * minute, createdAt: now - 9 * day },
       { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
@@ -58,6 +58,7 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
+      version: '1.7.0',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -119,6 +120,11 @@ function mockServer(expectedToken, platform = 'windows') {
       return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/shutdown') { store.stopped = true; return reply(200, { ok: true }); }
+    if (method === 'POST' && url === '/api/open-project') {
+      if (store.failOpen) return fail(500, 'OPEN_FAILED', '无法打开项目主页，请在浏览器中访问 https://github.com/ayukyo/remote-helper。');
+      store.opened.push('https://github.com/ayukyo/remote-helper');
+      return reply(200, { ok: true, url: 'https://github.com/ayukyo/remote-helper' });
+    }
     return fail(404, 'NOT_FOUND', '未知路由');
   };
 }
@@ -178,6 +184,11 @@ const count = (c, sel) => ev(c, `document.querySelectorAll(${q(sel)}).length`);
 const click = (c, sel) => ev(c, `(() => { const el = document.querySelector(${q(sel)}); if (!el) throw new Error('missing click target: ' + ${q(sel)}); if (el.disabled) throw new Error('click target is disabled: ' + ${q(sel)}); el.click(); return true; })()`);
 const setInput = (c, sel, value) => ev(c, `(() => { const el = document.querySelector(${q(sel)}); if (!el) throw new Error('missing input: ' + ${q(sel)}); el.focus(); el.value = ${q(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); return el.value; })()`);
 const pressOn = (c, sel, key) => ev(c, `(() => { const el = document.querySelector(${q(sel)}); if (!el) throw new Error('missing key target: ' + ${q(sel)}); el.dispatchEvent(new KeyboardEvent('keydown', { key: ${q(key)}, bubbles: true, cancelable: true })); return true; })()`);
+async function pressKey(c, key, code, vk, modifiers = 0) {
+  await c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers });
+  await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers });
+}
+const activeId = c => ev(c, 'document.activeElement && document.activeElement.id');
 const calls = c => ev(c, 'window.__mock.calls');
 const mockRecords = c => ev(c, 'window.__mock.records');
 async function waitMs(c, ms) {
@@ -254,7 +265,7 @@ async function main() {
     await click(c, '#new-btn');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
     assert.equal(await text(c, '#dlg-title'), '添加设备');
-    assert.equal(await text(c, '#dlg-sub'), '粘贴地址即可，其余可以留空。');
+    assert.equal(await text(c, '#dlg-sub'), '填写设备地址，其他项可选填。');
     assert.equal(await text(c, '#pw-hint'), '');
     assert.equal(await text(c, '#primary-label'), '保存并连接');
     await setInput(c, '#f-address', 'demo@192.0.2.47:3400');
@@ -497,7 +508,7 @@ async function main() {
     await click(c, '#new-btn');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
     assert.equal(await text(c, '#dlg-title'), '添加设备');
-    assert.equal(await text(c, '#dlg-sub'), '粘贴地址即可，其余可以留空。');
+    assert.equal(await text(c, '#dlg-sub'), '填写设备地址，其他项可选填。');
     assert.equal(await count(c, '.auto-prepare details, .privacy details'), 2);
     assert.equal(await ev(c, "Array.from(document.querySelectorAll('.auto-prepare details, .privacy details')).every(d => !d.open)"), true, '支持范围与密码说明默认收起');
     assert.equal(await text(c, '.auto-prepare details > summary'), '支持范围与注意事项');
@@ -656,6 +667,52 @@ async function main() {
     await waitFor(c, `document.body.innerText.includes('Remote Helper 已退出')`, 'stopped screen');
     assert.match(await ev(c, 'document.body.innerText'), /需要再次连接时，重新运行 RemoteHelper\.exe/);
     assert.equal((await calls(c)).some(x => x.url === '/api/shutdown' && x.method === 'POST'), true);
+  });
+
+  await scenario('关于：版本与项目链接；点击由后台打开，Esc 关闭，英文完整', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#about-btn');
+    await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
+    assert.equal(await text(c, '#about-version'), '1.7.0');
+    assert.equal(await text(c, '#about-title'), 'Remote Helper');
+    assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
+    // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'about-project', 'Tab 从关闭回到项目主页');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'about-close', 'Tab 在对话框内循环');
+    await pressKey(c, 'Tab', 'Tab', 9, 8);
+    assert.equal(await activeId(c), 'about-project', 'Shift+Tab 反向循环');
+    assert.equal(await ev(c, "document.querySelector('#about-layer').classList.contains('open')"), true, 'Tab 不会关闭对话框');
+    await click(c, '#about-project');
+    await waitFor(c, `window.__mock.opened.length === 1`, 'project opened');
+    assert.deepEqual(await ev(c, 'window.__mock.opened'), ['https://github.com/ayukyo/remote-helper']);
+    const openCall = (await calls(c)).filter(x => x.url === '/api/open-project').pop();
+    assert.equal(openCall.method, 'POST');
+    assert.equal(openCall.token, TOKEN);
+    await ev(c, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await waitFor(c, `!document.querySelector('#about-layer').classList.contains('open')`, 'about closed');
+    assert.equal(await ev(c, "document.activeElement && document.activeElement.id"), 'about-btn', '关闭后焦点回到关于');
+
+    await ev(c, 'window.__mock.failOpen = true');
+    await click(c, '#about-btn');
+    await click(c, '#about-project');
+    await waitFor(c, `document.querySelector('.toast') && document.querySelector('.toast').textContent.includes('打开项目主页失败')`, 'open failure toast');
+    await click(c, '.toast [data-toast="close"]');
+    await waitFor(c, `!document.querySelector('.toast')`, 'toast dismissed');
+    await click(c, '#about-close');
+
+    await click(c, '[data-language="en"]');
+    await waitFor(c, `document.documentElement.lang === 'en'`, 'language en');
+    await waitMs(c, 120);
+    await click(c, '#about-btn');
+    assert.equal(await text(c, '#about-version-label'), 'Version');
+    assert.equal(await text(c, '.about-hero .dlg-sub'), 'Remote desktop connection manager.');
+    assert.equal(await text(c, '#about-close'), 'Close');
+    assert.deepEqual(await untranslated(c), [], '英文关于没有遗漏的中文');
+    await click(c, '#about-close');
+    await ev(c, "localStorage.removeItem('remote-helper.language')");
   });
 
   await scenario('紧凑窗口：默认表单无需滚动，展开说明后可读完，失败弹窗不溢出', async open => {

@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.6.0，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
+> 当前 Linux 客户端版本为 1.7.0，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持按需自动准备常规 Ubuntu GNOME 桌面，以及固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布。
 
 ## 运行条件
 
@@ -17,7 +17,7 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 freerdp3-x
 sudo apt install python3-paramiko
 ```
 
-需要 X11 或 Wayland 图形会话；WSLg 可直接使用。系统 Secret Service 密钥环可用时使用它保护本机主密钥；不可用或未运行密钥环服务时，回退到数据目录内权限 `0600` 的私有主密钥文件加 AES-256-GCM。后者只提供当前 Linux 用户权限边界，不等同于 Windows DPAPI。可通过 `REMOTE_HELPER_VAULT=file` 或 `secret:...` 明确选择模式，详见 `vault.py`。
+需要 X11 或 Wayland 图形会话；WSLg 可直接使用。在 Wayland 会话和 WSLg 中直接运行 `./remote-helper`，GTK 会优先选择原生 Wayland 后端，窗口按系统缩放渲染，高 DPI 下文字和图标保持清晰；外部脚本若强制设置 `GDK_BACKEND=x11`，WSLg 会把整窗放大而显得模糊，遇到这种情况去掉该变量（`env -u GDK_BACKEND ./remote-helper`）。连接后的远程桌面由系统 FreeRDP（`xfreerdp`）单独开窗。系统 Secret Service 密钥环可用时使用它保护本机主密钥；不可用或未运行密钥环服务时，回退到数据目录内权限 `0600` 的私有主密钥文件加 AES-256-GCM。后者只提供当前 Linux 用户权限边界，不等同于 Windows DPAPI。可通过 `REMOTE_HELPER_VAULT=file` 或 `secret:...` 明确选择模式，详见 `vault.py`。
 
 ## 从本地构建包安装或直接运行
 

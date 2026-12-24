@@ -72,7 +72,9 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.6.0";
+    public const string AppVersion = "1.7.0";
+    /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
+    public const string ProjectUrl = "https://github.com/ayukyo/remote-helper";
     /// <summary>只读界面所在的虚拟源；由进程内资源拦截提供内嵌页面，不访问本地文件夹。</summary>
     public const string VirtualHost = "remote-helper.local";
     /// <summary>API 使用独立的未映射虚拟源，跨源请求由 WebResourceRequested 在进程内应答。</summary>
@@ -104,6 +106,7 @@ public sealed class Backend
     private readonly Action<string> _credentialCleaner;
     private readonly Func<string, int, CancellationToken, Task<bool>> _tcpProbe;
     private readonly IRemotePreparer _preparer;
+    private readonly Action<string> _externalOpener;
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
     private readonly VaultState _state;
@@ -119,7 +122,8 @@ public sealed class Backend
         Func<string, int>? launcher = null,
         Action<string>? credentialCleaner = null,
         Func<string, int, CancellationToken, Task<bool>>? tcpProbe = null,
-        IRemotePreparer? preparer = null)
+        IRemotePreparer? preparer = null,
+        Action<string>? externalOpener = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -128,6 +132,7 @@ public sealed class Backend
         _credentialCleaner = credentialCleaner ?? NativeCred.DeleteGeneric;
         _tcpProbe = tcpProbe ?? RemotePortProbe.IsOpenAsync;
         _preparer = preparer ?? new RemoteProvisioner();
+        _externalOpener = externalOpener ?? OpenExternal;
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
         _state = LoadState(seedPath);
@@ -464,6 +469,11 @@ public sealed class Backend
         });
         if (process is null) throw new Win32Exception("无法启动 Windows 远程桌面程序 mstsc.exe。");
         return process.Id;
+    }
+
+    private static void OpenExternal(string url)
+    {
+        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
     }
 
     private Record ConnectRecord(string id)
@@ -812,6 +822,20 @@ public sealed class Backend
         if (method == "POST" && path == "/api/shutdown")
         {
             return new ApiResponse { Status = 200, Body = JsonSerializer.Serialize(new { ok = true }, ApiJson), Shutdown = true };
+        }
+        if (method == "POST" && path == "/api/open-project")
+        {
+            try
+            {
+                _externalOpener(ProjectUrl);
+                Log("POST /api/open-project -> 200");
+                return Json(200, new { ok = true, url = ProjectUrl });
+            }
+            catch (Exception ex)
+            {
+                Log("POST /api/open-project -> 500 " + ex.GetType().Name);
+                return Error(500, "OPEN_FAILED", "无法打开项目主页，请在浏览器中访问 " + ProjectUrl + "。");
+            }
         }
 
         Match prepare = PrepareRoute.Match(path);

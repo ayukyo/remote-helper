@@ -197,7 +197,7 @@
   .keys kbd { font: 600 10px var(--sans); background: #fff; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; color: #66717d; }
   .link-btn { border: 0; background: transparent; padding: 0; font: inherit; color: #6c7682; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #c5cbd2; }
   .link-btn:hover { color: var(--ink); }
-  .ghost-foot { display: inline-flex; align-items: center; gap: 10px; }
+  .ghost-foot { display: inline-flex; align-items: center; gap: 16px; }
 
   /* ── 通知与连接凭条 ── */
   .toast-layer { position: fixed; right: 34px; bottom: 32px; z-index: 60; display: flex; flex-direction: column; gap: 10px; align-items: flex-end; pointer-events: none; }
@@ -314,6 +314,15 @@
   .failure-code { margin-top: 9px; font: 500 10px/1.5 var(--mono); letter-spacing: .05em; color: #929ba5; overflow-wrap: anywhere; }
   .failure-dialog .dlg-foot { flex-wrap: wrap; margin-top: 20px; }
   .failure-dialog .dlg-foot .right { margin-left: auto; }
+  .about-dialog { width: min(420px, 100%); }
+  .about-hero { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+  .about-hero .brand-mark { width: 44px; height: 44px; border-radius: 12px; }
+  .about-hero .brand-mark svg { width: 44px; height: 44px; }
+  .about-meta { margin: 0; display: grid; gap: 10px; }
+  .about-meta > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-bottom: 9px; border-bottom: 1px solid #f0f1ee; }
+  .about-meta > div:last-child { border-bottom: 0; padding-bottom: 0; }
+  .about-meta dt { font-size: 12px; color: #7c8691; }
+  .about-meta dd { margin: 0; font-size: 13px; color: #26303a; text-align: right; overflow-wrap: anywhere; }
 
   @media (max-height: 600px) {
     .dialog { padding: 16px 22px 8px; }
@@ -394,7 +403,7 @@
 
     <main class="main">
       <section class="hero">
-        <div class="hero-copy"><h1>想连哪台设备？</h1><p>点一下「连接」就好，其余都记在本机。</p></div>
+        <div class="hero-copy"><h1>想连哪台设备？</h1><p>选择设备并连接。记录与密码保存在本机。</p></div>
       </section>
 
       <div class="toolbar">
@@ -423,7 +432,7 @@
           <span><kbd>/</kbd>搜索</span>
           <span><kbd>N</kbd>新建</span>
         </div>
-      <span class="ghost-foot"><button type="button" class="link-btn" id="reset-btn">退出应用</button></span>
+        <span class="ghost-foot"><button type="button" class="link-btn" id="about-btn">关于</button><button type="button" class="link-btn" id="reset-btn">退出应用</button></span>
       </div>
     </main>
   </div>
@@ -436,7 +445,7 @@
     <div class="dlg-top">
       <div>
         <h3 id="dlg-title">添加设备</h3>
-        <p class="dlg-sub" id="dlg-sub">粘贴地址即可，其余可以留空。</p>
+        <p class="dlg-sub" id="dlg-sub">填写设备地址，其他项可选填。</p>
       </div>
       <button type="button" class="dlg-close" id="dlg-close" aria-label="关闭"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
@@ -507,6 +516,27 @@
     <div class="dlg-foot">
       <button type="button" class="btn subtle" id="failure-copy">复制原因</button>
       <div class="right"><button type="button" class="btn" id="failure-close">关闭</button><button type="button" class="btn primary" id="failure-retry">重新尝试</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="about-layer" aria-hidden="true">
+  <div class="dialog about-dialog" role="dialog" aria-modal="true" aria-labelledby="about-title">
+    <div class="about-hero">
+      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 1024 1024" focusable="false"><defs><radialGradient id="about-brand-disc" cx="35%" cy="25%" r="85%"><stop offset="0" stop-color="#fffef8"/><stop offset=".52" stop-color="#fff4d8"/><stop offset="1" stop-color="#ffda92"/></radialGradient></defs><circle cx="360" cy="164" r="310" fill="#77e4ff" fill-opacity=".22"/><circle cx="512" cy="512" r="330" fill="url(#about-brand-disc)"/><circle cx="512" cy="512" r="318" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="11"/><path d="M0 0 L0 310 L83 238 L145 372 L217 338 L155 206 L264 206 Z" fill="#1746d2" stroke="#1746d2" stroke-width="24" stroke-linejoin="round" transform="translate(724 304) rotate(75) scale(.96)"/></svg></div>
+      <div>
+        <h3 id="about-title">Remote Helper</h3>
+        <p class="dlg-sub">远程桌面连接管理工具。</p>
+      </div>
+    </div>
+    <dl class="about-meta">
+      <div><dt id="about-version-label">版本</dt><dd id="about-version" data-no-translate>—</dd></div>
+      <div><dt>项目主页</dt><dd><button type="button" class="link-btn" id="about-project" data-no-translate>github.com/ayukyo/remote-helper</button></dd></div>
+      <div><dt>许可证</dt><dd data-no-translate>MIT License</dd></div>
+    </dl>
+    <div class="dlg-foot">
+      <span></span>
+      <div class="right"><button type="button" class="btn" id="about-close">关闭</button></div>
     </div>
   </div>
 </div>

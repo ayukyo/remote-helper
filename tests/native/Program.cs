@@ -337,6 +337,24 @@ internal static class Program
             Check(res.Status == 200 && res.Shutdown && Body(res).GetProperty("ok").GetBoolean(), "shutdown");
         });
 
+        Run("关于：项目链接固定且由本机打开器处理", () =>
+        {
+            string dir = NewDir();
+            var opened = new List<string>();
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (_, _, _) => { }, _ => 1, _ => { },
+                externalOpener: url => opened.Add(url));
+            Check(Req(backend, "POST", "/api/open-project", "{}", token: null).Status == 401, "未授权不能打开项目主页");
+            var ok = Req(backend, "POST", "/api/open-project", "{}");
+            Check(ok.Status == 200 && Body(ok).GetProperty("url").GetString() == Backend.ProjectUrl, "返回固定项目地址", ok.Body);
+            Check(opened.Count == 1 && opened[0] == "https://github.com/ayukyo/remote-helper", "只打开固定项目地址", string.Join(",", opened));
+            Check(Req(backend, "GET", "/api/open-project").Status == 405, "只接受 POST");
+            var failing = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (_, _, _) => { }, _ => 1, _ => { },
+                externalOpener: _ => throw new InvalidOperationException("no browser"));
+            var failed = Req(failing, "POST", "/api/open-project", "{}");
+            Check(failed.Status == 500 && Body(failed).GetProperty("error").GetProperty("code").GetString() == "OPEN_FAILED"
+                && Body(failed).GetProperty("error").GetProperty("message").GetString()!.Contains(Backend.ProjectUrl), "打开失败返回可读错误", failed.Body);
+        });
+
         Run("自动准备仅接受完整凭据与默认 RDP 端口，失败校验不落盘", () =>
         {
             string dir = NewDir();

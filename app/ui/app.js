@@ -19,7 +19,7 @@
   const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, form: null, ready: false, busy: false, fatal: false };
   // Windows is the default so older embedded UI tests and the Windows host keep
   // their original copy. The native Linux shell supplies platform=linux.
-  const nativePlatform = { linux: false, engine: 'Windows 远程桌面', defaultUsername: 'Administrator', vault: '' };
+  const nativePlatform = { linux: false, engine: 'Windows 远程桌面', defaultUsername: 'Administrator', vault: '', version: '' };
   function executableName() { return nativePlatform.linux ? 'Remote Helper' : 'RemoteHelper.exe'; }
   function desktopName() { return nativePlatform.linux ? 'Linux 远程桌面' : 'Windows 远程桌面'; }
   function clientFallback(record) {
@@ -27,6 +27,7 @@
     return nativePlatform.linux ? 'xfreerdp /v:' + target : 'mstsc /v:' + target;
   }
   function applyPlatform(data) {
+    nativePlatform.version = data && data.version ? String(data.version) : '';
     if (!data || data.platform !== 'linux') return;
     nativePlatform.linux = true;
     nativePlatform.engine = data.engine || 'FreeRDP';
@@ -54,7 +55,9 @@
     clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password'), fAutoPrepare: $('f-auto-prepare'),
     failureLayer: $('failure-layer'), failureTitle: $('failure-title'), failureContext: $('failure-context'),
     failureReason: $('failure-reason'), failureHint: $('failure-hint'), failureCode: $('failure-code'),
-    failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry')
+    failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
+    aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
+    aboutProject: $('about-project'), aboutVersion: $('about-version')
   };
 
   // 应用界面由只读虚拟目录提供；后台 API 位于独立的虚拟源，不监听 TCP 端口。
@@ -233,7 +236,7 @@
     }
     if (!filtered.length) {
       const isSearch = state.query.trim();
-      els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon(isSearch ? 'globe' : 'layers', 24, 1.8) + '</div><b>' + (isSearch ? '没有找到匹配的设备' : '还没有设备') + '</b><span>' + (isSearch ? '换个关键词试试。' : '添加地址，下次点一下就能连接。') + '</span>' + (isSearch ? '<button type="button" data-action="clear-search">清空搜索</button>' : '<button type="button" data-action="new">新建连接</button>') + '</div>';
+      els.grid.innerHTML = '<div class="empty"><div class="orb">' + icon(isSearch ? 'globe' : 'layers', 24, 1.8) + '</div><b>' + (isSearch ? '没有找到匹配的设备' : '还没有设备') + '</b><span>' + (isSearch ? '换个关键词试试。' : '添加设备地址即可连接。') + '</span>' + (isSearch ? '<button type="button" data-action="clear-search">清空搜索</button>' : '<button type="button" data-action="new">新建连接</button>') + '</div>';
     } else {
       els.grid.innerHTML = filtered.map(r => cardHtml(r, r.id === opts?.focusId)).join('') +
         '<button type="button" class="add-tile" data-action="new" aria-label="添加设备"><span class="plus"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><b>添加设备</b></button>';
@@ -617,7 +620,7 @@
       return null;
     }
     if (!parsed) {
-      els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">没认出这个地址，试试 用户@主机。</span>';
+      els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">无法识别这个地址。格式：用户@主机。</span>';
       return null;
     }
     if (sync) {
@@ -673,7 +676,7 @@
       const pre = opts.prefill;
       els.dlgTitle.textContent = '添加设备';
       els.dlgSub.hidden = false;
-      els.dlgSub.textContent = '粘贴地址即可，其余可以留空。';
+      els.dlgSub.textContent = '填写设备地址，其他项可选填。';
       els.fAddress.value = pre ? addressFor(pre, true) : '';
       els.fAlias.value = pre && pre.alias ? pre.alias : '';
       els.fPort.value = pre ? pre.port : '';
@@ -719,7 +722,7 @@
     const parsed = RH.parseAddress(raw);
     if (!parsed) {
       els.fAddress.classList.add('invalid');
-      els.addressErr.textContent = '没认出这个地址，示例：demo@192.0.2.47';
+      els.addressErr.textContent = '无法识别这个地址。示例：demo@192.0.2.47';
       els.addressErr.classList.add('show');
       els.fAddress.focus();
       return;
@@ -785,7 +788,7 @@
         closeForm(true);
         render({ focusId: saved.id });
         if (!connectAfter) {
-          simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">已保存到本机</div><div class="toast-sub">' + esc(saved.alias) + ' 随时可以一键连接</div></div></div>', 2600);
+          simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">已保存到本机</div><div class="toast-sub" data-no-translate>' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2600);
         }
       }
     } catch (err) {
@@ -892,7 +895,40 @@
     }
   });
 
+  function openAbout() {
+    if (!state.ready) return;
+    els.aboutVersion.textContent = nativePlatform.version || '未知';
+    els.aboutLayer.classList.add('open');
+    els.aboutLayer.setAttribute('aria-hidden', 'false');
+    els.aboutClose.focus();
+  }
+  function closeAbout() {
+    if (!els.aboutLayer.classList.contains('open')) return;
+    els.aboutLayer.classList.remove('open');
+    els.aboutLayer.setAttribute('aria-hidden', 'true');
+    els.aboutBtn.focus();
+  }
+  async function openProject() {
+    try { await api('POST', '/api/open-project'); }
+    catch (err) { showError(err, '打开项目主页失败'); }
+  }
+  els.aboutBtn.addEventListener('click', openAbout);
+  els.aboutClose.addEventListener('click', closeAbout);
+  els.aboutLayer.addEventListener('mousedown', e => { if (e.target === els.aboutLayer) closeAbout(); });
+  els.aboutProject.addEventListener('click', openProject);
+
   document.addEventListener('keydown', async e => {
+    if (els.aboutLayer.classList.contains('open')) {
+      if (e.key === 'Escape') { e.preventDefault(); closeAbout(); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(els.aboutLayer.querySelectorAll('button')).filter(el => !el.disabled);
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
+      }
+      return;
+    }
     if (els.failureLayer.classList.contains('open')) {
       if (e.key === 'Escape') { e.preventDefault(); closeConnectionFailure(true); }
       return;

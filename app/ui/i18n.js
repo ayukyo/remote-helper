@@ -14,7 +14,7 @@
     '本机客户端': 'Local client',
     '记录与密码仅保存在本机': 'Records and passwords stay on this device',
     '想连哪台设备？': 'Which device do you want?',
-    '点一下「连接」就好，其余都记在本机。': 'Click Connect. Everything else is remembered here.',
+    '选择设备并连接。记录与密码保存在本机。': 'Choose a device and connect. Records and passwords stay on this device.',
     '搜索名称、地址或用户名…': 'Search by name, address, or username…',
     '搜索设备': 'Search devices',
     '清空搜索': 'Clear search',
@@ -58,7 +58,7 @@
     '没有找到匹配的设备': 'No matching devices',
     '还没有设备': 'No devices yet',
     '换个关键词试试。': 'Try another search.',
-    '添加地址，下次点一下就能连接。': 'Add an address to connect in one click.',
+    '添加设备地址即可连接。': 'Add a device address to connect.',
     '添加地址': 'Add an address',
     '回车连接': 'Enter to connect',
     '回车完善信息': 'Enter for details',
@@ -158,7 +158,7 @@
     '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。': 'Check that the device is on and reachable on the network, and that Remote Desktop is enabled, then try again.',
 
     // 新建 / 编辑连接
-    '粘贴地址即可，其余可以留空。': 'Paste an address. Everything else is optional.',
+    '填写设备地址，其他项可选填。': 'Enter a device address. Everything else is optional.',
     '设备地址': 'Device address',
     'demo@192.0.2.47 或 demo:密码@192.0.2.47': 'demo@192.0.2.47 or demo:password@192.0.2.47',
     '名称': 'Name',
@@ -192,12 +192,12 @@
     '保存修改': 'Save changes',
     '保存': 'Save',
     '处理中…': 'Working…',
-    '没认出这个地址，试试 用户@主机。': 'Couldn’t read that address. Try user@host.',
+    '无法识别这个地址。格式：用户@主机。': 'Couldn’t read that address. Format: user@host.',
     '用户': 'User',
     '主机': 'Host',
     '密码已包含': 'Password included',
     '请填写设备地址': 'Enter a device address',
-    '没认出这个地址，示例：demo@192.0.2.47': 'Couldn’t read that address. Example: demo@192.0.2.47',
+    '无法识别这个地址。示例：demo@192.0.2.47': 'Couldn’t read that address. Example: demo@192.0.2.47',
     '端口需要是 1–65535 之间的数字': 'Enter a port number from 1 to 65535',
     '自动准备需要通过 SSH 登录设备，请先填写用户名': 'Automatic setup needs SSH access to the device. Enter a username first.',
     '自动准备需要保存设备密码，请填写密码后重试': 'Automatic setup requires a saved device password. Enter the password and try again.',
@@ -209,6 +209,13 @@
     '退出应用失败': 'Couldn’t exit the app',
     'Remote Helper 已退出': 'Remote Helper has exited',
     '保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。': 'Saved connections remain on this computer. Any open Remote Desktop windows are managed by the desktop and stay open.',
+    '关于': 'About',
+    '远程桌面连接管理工具。': 'Remote desktop connection manager.',
+    '版本': 'Version',
+    '项目主页': 'Project',
+    '许可证': 'License',
+    '未知': 'Unknown',
+    '打开项目主页失败': 'Couldn’t open the project page',
 
     // 后台返回的原因（保留诊断信息，不改写用户名、路径或错误代码）
     'Windows 远程桌面启动失败（模拟）。': 'Windows Remote Desktop failed to start (simulated).',
@@ -256,7 +263,6 @@
   const patterns = [
     [/^已启动 (.+)$/, (m) => 'Started ' + (EN[m[1]] || m[1])],
     [/^已删除「(.+)」$/, (m) => 'Deleted “' + m[1] + '”'],
-    [/^(.+?) 随时可以一键连接$/, (m) => m[1] + ' is ready to connect in one click'],
     [/^默认 (.+)$/, (m) => 'Default: ' + (EN[m[1]] || m[1])],
     [/^无法启动 FreeRDP：(.+)$/, (m) => 'Couldn’t start FreeRDP: ' + m[1]],
     [/^无法初始化本机密码保护：(.+)$/, (m) => 'Couldn’t initialize local password protection: ' + m[1]],
@@ -271,6 +277,7 @@
     [/^请关闭此窗口，重新运行 (.+?) 打开桌面应用。$/, (m) => 'Close this window and reopen ' + m[1] + ' to start the desktop app.'],
     [/^需要再次连接时，重新运行 (.+?)。$/, (m) => 'To connect again, reopen ' + m[1] + '.'],
     [/^应用后台返回错误（HTTP (\d+)）。$/, (m) => 'The app backend returned an error (HTTP ' + m[1] + ').'],
+    [/^无法打开项目主页，请在浏览器中访问 (.+)。$/, (m) => 'Couldn’t open the project page. Open ' + m[1] + ' in your browser.'],
     [/^保存后由(.+?)加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 \/etc\/gnome-rdp\/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。$/, (m) => 'Saved passwords are encrypted in the private local data directory by ' + (EN[m[1]] || m[1]) + '; when connecting, only the backend passes them to FreeRDP over standard input, never on the command line. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.']
   ];
 

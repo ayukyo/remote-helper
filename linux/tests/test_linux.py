@@ -62,12 +62,34 @@ class BackendTests(unittest.TestCase):
 
         self.addCleanup(setattr, self, "vault", self.vault)
         self.launcher = Launcher()
-        self.backend = Backend(self.tmp.name, vault=self.vault, launcher=self.launcher, provisioner=False)
+        self.opened = []
+        self.backend = Backend(self.tmp.name, vault=self.vault, launcher=self.launcher, provisioner=False,
+                               opener=self.opened.append)
         self.backend.set_token("test-token")
 
     def request(self, method, target, body=None):
         response = self.backend.handle(method, target, "test-token", None if body is None else json.dumps(body))
         return response.status, json.loads(response.body)
+
+    def test_open_project_is_authenticated_and_uses_fixed_url(self):
+        unauthorized = self.backend.handle("POST", "/api/open-project", "wrong", None)
+        self.assertEqual(unauthorized.status, 401)
+        self.assertEqual(self.opened, [])
+        status, data = self.request("POST", "/api/open-project")
+        self.assertEqual((status, data["url"]), (200, "https://github.com/ayukyo/remote-helper"))
+        self.assertEqual(self.opened, ["https://github.com/ayukyo/remote-helper"])
+        self.assertEqual(self.request("GET", "/api/open-project")[0], 405)
+
+        def boom(_url):
+            raise OSError("xdg-open missing")
+
+        failing = Backend(self.tmp.name, vault=self.vault, launcher=self.launcher, provisioner=False, opener=boom)
+        failing.set_token("test-token")
+        response = failing.handle("POST", "/api/open-project", "test-token", None)
+        self.assertEqual(response.status, 500)
+        error = json.loads(response.body)["error"]
+        self.assertEqual(error["code"], "OPEN_FAILED")
+        self.assertIn("https://github.com/ayukyo/remote-helper", error["message"])
 
     def test_bootstrap_auth_and_crud_persistence(self):
         status, health = self.request("GET", "/api/health")

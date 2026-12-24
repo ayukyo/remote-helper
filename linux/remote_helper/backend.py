@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 import traceback
@@ -23,6 +24,13 @@ from typing import Any
 from . import __version__
 from .rdp import FreeRdpLauncher, LaunchError, display_host
 from .vault import SecretVault, VaultUnavailable
+
+PROJECT_URL = "https://github.com/ayukyo/remote-helper"
+
+
+def _open_external(url: str) -> None:
+    subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 _HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
 _RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect))?$")
@@ -77,7 +85,8 @@ def _parse_port(value: Any) -> int:
 
 class Backend:
     def __init__(self, data_dir: str | os.PathLike[str] | None = None, *, launcher: Any = None,
-                 vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None):
+                 vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None,
+                 opener: Any = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -96,6 +105,7 @@ class Backend:
         self._state: dict[str, Any] = {"version": 1, "records": []}
         self.vault = vault or SecretVault(self.data_dir, vault_mode)
         self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
+        self.opener = opener or _open_external
         if provisioner is None:
             from .provisioner import SshProvisioner
             provisioner = SshProvisioner(self.data_dir)
@@ -370,6 +380,15 @@ class Backend:
                 })
         if method == "POST" and path == "/api/shutdown":
             return _json(200, {"ok": True}, shutdown=True)
+        if method == "POST" and path == "/api/open-project":
+            try:
+                self.opener(PROJECT_URL)
+            except Exception as exc:
+                self.log("OPEN_PROJECT_FAILED " + type(exc).__name__)
+                raise BackendError(500, "OPEN_FAILED",
+                                   "无法打开项目主页，请在浏览器中访问 " + PROJECT_URL + "。") from exc
+            self.log("OPEN_PROJECT")
+            return _json(200, {"ok": True, "url": PROJECT_URL})
         prepare_match = _PREPARE_ROUTE.fullmatch(path)
         if prepare_match:
             if method != "GET":
