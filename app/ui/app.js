@@ -21,7 +21,6 @@
   // their original copy. The native Linux shell supplies platform=linux.
   const nativePlatform = { linux: false, engine: 'Windows 远程桌面', defaultUsername: 'Administrator', vault: '', version: '' };
   function executableName() { return nativePlatform.linux ? 'Remote Helper' : 'RemoteHelper.exe'; }
-  function desktopName() { return nativePlatform.linux ? 'Linux 远程桌面' : 'Windows 远程桌面'; }
   function clientFallback(record) {
     const target = hostForDisplay(record.host) + ':' + record.port;
     return nativePlatform.linux ? 'xfreerdp /v:' + target : 'mstsc /v:' + target;
@@ -413,7 +412,7 @@
     const isVnc = isVncRecord(record);
     const hint = isVnc ? '<div class="toast-sub">内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发。</div>' : (record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>'));
     return '<div class="toast-row"><div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
-      '<div class="toast-body"><div class="toast-title">' + (isVnc ? '已打开 RK 设备预览' : '已启动 ' + desktopName()) + '</div>' +
+      '<div class="toast-body"><div class="toast-title">' + (isVnc ? '已打开 RK 设备预览' : '已启动远程桌面连接') + '</div>' +
       '<div class="toast-sub" data-no-translate>' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
       '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>' +
       '<details class="toast-details"><summary>启动命令</summary><div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div></details>';

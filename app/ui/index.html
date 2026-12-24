@@ -70,12 +70,14 @@
   .nav-divider { height: 1px; background: var(--line); margin: 6px 10px; }
   .group-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; margin: 0 5px; }
   .side-spacer { flex: 1; min-height: 8px; }
-  .platform-box { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px 12px 11px; box-shadow: 0 8px 18px -16px rgba(28,38,58,.35); }
-  .box-head { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: 8px; }
+  .platform-box { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px; box-shadow: 0 8px 18px -16px rgba(28,38,58,.35); }
+  .box-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
   .platform-box .cap { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 650; letter-spacing: .08em; color: #8a9199; margin-bottom: 8px; }
   .box-head .cap { margin-bottom: 0; }
-  .lang-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; background: #eef0f3; flex: none; }
-  .lang-switch button { height: 20px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: #6b7580; font: 600 10.5px var(--sans); cursor: pointer; white-space: nowrap; }
+  .lang-switch { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: #eef0f3; flex: none; }
+  .lang-switch button { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: #6b7580; font: 600 12.5px var(--sans); cursor: pointer; white-space: nowrap; transition: color .15s; }
+  .box-head .lang-switch { display: flex; width: 100%; }
+  .box-head .lang-switch button { flex: 1 1 0; min-width: 0; padding: 0; }
   .lang-switch button:hover { color: var(--ink); }
   .lang-switch button[aria-pressed="true"] { background: #fff; color: var(--blue-deep); box-shadow: 0 1px 3px rgba(23,32,42,.14); }
   .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; background: #eef0f3; padding: 3px; border-radius: 10px; }
@@ -368,6 +370,9 @@
     .new-btn { width: auto; padding: 0 14px; height: 38px; margin-left: auto; }
     .platform-box { padding: 3px; border-radius: 12px; display: flex; align-items: center; gap: 6px; }
     .platform-box .cap { display: none; }
+    .platform-box .box-head { margin-bottom: 0; }
+    .platform-box .box-head .lang-switch { width: auto; }
+    .platform-box .box-head .lang-switch button { flex: none; padding: 0 10px; }
     .main { padding: 22px 18px 18px; }
     .hero { margin-bottom: 16px; }
     .toolbar { flex-wrap: wrap; }
@@ -475,7 +480,7 @@
     <div class="kind-switch" role="group" aria-label="连接类型" id="kind-switch">
       <button type="button" class="kind-btn active" data-kind="rdp" id="kind-rdp" aria-pressed="true">
         <span class="kind-ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17v4"/></svg></span>
-        <span class="kind-copy"><b>Windows 远程桌面</b><small>RDP · 3389</small></span>
+        <span class="kind-copy"><b>标准远程桌面</b><small>RDP · 默认 3389</small></span>
       </button>
       <button type="button" class="kind-btn" data-kind="adb-vnc" id="kind-adb-vnc" aria-pressed="false">
         <span class="kind-ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="2.4"/><path d="M12 7v4M10 9h4M9 17h6"/></svg></span>

@@ -17,7 +17,7 @@
 
 ## 立即使用（Windows 10 / 11 x64）
 
-当前构建版本 **1.8.1** 是 **WinForms + WebView2 原生桌面应用**。界面、示例、noVNC 资源与 Windows ADB 工具已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
+当前构建版本 **1.8.2** 是 **WinForms + WebView2 原生桌面应用**。界面、示例、noVNC 资源与 Windows ADB 工具已嵌入程序集，交付物只有一个自包含的 `RemoteHelper.exe`（内含 .NET 运行时）；自带 `mstsc.exe` 的 Windows 会沿用它。无需安装、无需 Node、无需自备 .NET，也不需要保留 `ui`、`seed.json` 或其他旁文件。
 
 1. 打开 [GitHub Releases](https://github.com/ayukyo/remote-helper/releases/latest)，在最新正式版的 **Assets** 下载 `RemoteHelper.exe`。它是免安装单文件，不需要再解压；从源码构建时 EXE 生成在 `dist\RemoteHelper.exe`。
 2. 把单独的 **`RemoteHelper.exe`** 放到任意本地文件夹并双击。首次启动从程序内置种子载入示例 `demo@192.0.2.47:3389`（「示例工作站」，无密码）；之后只从本机数据目录读取你保存的连接，升级替换 EXE 不会清空记录；
@@ -46,6 +46,7 @@ tar -xzf dist/RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 
 ### 版本更新说明
 
+- **1.8.2**：修正侧栏底部语言切换与平台选择器的排版：桌面布局下两者占满同一内容宽度、等高且左右边缘对齐，中英文按钮等宽，选中态更清晰；紧凑顶栏（≤840px）两个选择器保持等高水平居中。RDP 连接类型按协议改称「标准远程桌面」（副标题「RDP · 默认 3389」），避免暗示目标设备运行 Windows；连接成功通知同步改为「已启动远程桌面连接」。
 - **1.8.1**：Windows 版 RK 设备（USB ADB）预览改为 WebView2 进程内桥接：预览页由进程内虚拟 HTTPS 源应答，画面与键鼠输入经 WebMessage ↔ VNC 桥接走本次 `adb forward`，应用不再开启本机 127.0.0.1 回环监听端口，普通用户无需管理员权限或防火墙放行；关闭预览仍自动释放转发。Linux 版保留带令牌保护的仅回环 WebSocket 桥接，中英文失败提示同步更新。
 - **1.8.0**：新增「RK 设备（USB ADB）」连接类型：保存 ADB 序列号，一键校验并转发到 RK 端 VNC，在应用内打开预览窗口。Windows EXE 随包内置 Windows ADB 与 noVNC 资源，Linux 便携归档随包携带 Linux ADB；不需要系统预装 VNC Viewer。界面根据连接类型隐藏 RDP 专用的用户名、密码与自动准备选项，编辑时锁定连接类型，连接失败给出可操作原因。Windows 与 Linux 原生后端均支持，共用界面与中英文文案同步更新。
 - **1.7.0**：新增「关于」对话框，显示版本号、项目主页与许可证；项目主页由本机默认浏览器打开，后台只接受固定的项目地址。精简界面文案，去掉冗余的引导语。
@@ -179,7 +180,7 @@ cd linux && python3 -m unittest discover -s tests -v && python3 tools/build_rele
 
 - 每次推送到 `main`（或在 `main` 手动触发）都会运行 Windows 流水线：全部测试通过后才发布单文件 EXE，随后上传 14 天有效的 Actions 构建产物，并创建或更新 GitHub Release。Pull Request 只跑测试，不发布。
 - 流水线先运行 Ubuntu 测试并构建 Linux 便携归档，Windows 作业随后运行原有测试和 Windows 发布；成功后 Release 同时提供 `RemoteHelper.exe` 与 `RemoteHelper-linux-x64.tar.gz`。Linux 作业只运行自动化测试和打包，不启动真实 GTK 窗口或修改远端设备。
-- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.8.1`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
+- Release 标签取自 `package.json` 与项目文件的共同版本号，当前为 `v1.8.2`，页面直接提供可运行的 `RemoteHelper.exe`。同一版本再次成功构建会更新该 Release 的 EXE 与 Linux 归档；要发布新的版本标签，请同时提升两处版本号，流程会在两处不一致时失败。
 - 维护者可查看 [构建记录](https://github.com/ayukyo/remote-helper/actions/workflows/build.yml)；使用者只需从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载，不需要登录 GitHub。
 
 **已经验证的层次**

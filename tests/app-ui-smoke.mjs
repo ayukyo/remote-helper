@@ -59,7 +59,7 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.8.1',
+      version: '1.8.2',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -192,6 +192,12 @@ async function pressKey(c, key, code, vk, modifiers = 0) {
 const activeId = c => ev(c, 'document.activeElement && document.activeElement.id');
 const calls = c => ev(c, 'window.__mock.calls');
 const mockRecords = c => ev(c, 'window.__mock.records');
+const near = (a, b, tolerance = 0.6) => Math.abs(a - b) <= tolerance;
+const sidebarControls = c => ev(c, `(() => {
+  const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, cy: r.top + r.height / 2 }; };
+  const box = document.querySelector('.platform-box');
+  return { box: rect(box), langSwitch: rect(box.querySelector('.lang-switch')), langButtons: Array.from(box.querySelectorAll('.lang-switch button')).map(rect), seg: rect(box.querySelector('.seg')), platformButton: rect(box.querySelector('#platform-button')) };
+})()`);
 async function waitMs(c, ms) {
   await ev(c, `new Promise(r => setTimeout(r, ${Number(ms)}))`);
 }
@@ -261,6 +267,31 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
   });
 
+  await scenario('侧栏底部：语言切换与平台选择器等宽等高对齐，紧凑顶栏居中', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'layout cards');
+    let g = await sidebarControls(c);
+    assert.ok(near(g.langSwitch.left, g.seg.left) && near(g.langSwitch.right, g.seg.right), '桌面侧栏两个选择器左右边缘对齐');
+    assert.ok(near(g.langSwitch.height, g.seg.height), '桌面侧栏两个选择器等高');
+    assert.ok(near(g.langButtons[0].width, g.langButtons[1].width), '中英文按钮等宽');
+    assert.ok(g.langButtons[0].right <= g.langSwitch.right && g.langButtons[1].right <= g.langSwitch.right && g.platformButton.right <= g.seg.right, '选择器文字不溢出卡片');
+    assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '桌面侧栏卡片无横向溢出');
+
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 120);
+    g = await sidebarControls(c);
+    assert.ok(near(g.langSwitch.cy, g.seg.cy), '紧凑顶栏两个选择器垂直居中对齐');
+    assert.ok(near(g.langSwitch.height, g.seg.height), '紧凑顶栏两个选择器等高');
+    assert.ok(g.langSwitch.right <= g.box.right && g.seg.right <= g.box.right, '紧凑顶栏两个选择器收在底框内');
+    assert.equal(await ev(c, 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, '紧凑顶栏无横向滚动');
+
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 700, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 120);
+    g = await sidebarControls(c);
+    assert.ok(near(g.langSwitch.left, g.seg.left) && near(g.langSwitch.right, g.seg.right) && near(g.langSwitch.height, g.seg.height), '窄桌面侧栏同样左右对齐且等高');
+    assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '窄桌面侧栏卡片无横向溢出');
+  });
+
   await scenario('新增：粘贴地址同步字段，保存后连接，卡片增加且无明文密码', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
@@ -296,7 +327,7 @@ async function main() {
     assert.equal(created.group, '未分组');
     assert.equal(created.autoPrepare, false, '默认不开启自动准备');
     assert.equal((await mockRecords(c))[5].hasPassword, true);
-    assert.match(await text(c, '.toast[data-kind="launch"]'), /已启动 Windows 远程桌面[\s\S]*现场演示机[\s\S]*192\.0\.2\.47:3400/);
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /已启动远程桌面连接[\s\S]*现场演示机[\s\S]*192\.0\.2\.47:3400/);
     assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-details').open"), false, '启动命令默认收起');
     assert.equal(await ev(c, "document.body.innerText.includes('demo-secret-42')"), false, '页面不显示密码');
     assert.equal(await ev(c, "document.querySelector('#grid').innerText.includes('demo-secret-42')"), false);
@@ -311,6 +342,8 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#new-btn');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.equal(await text(c, '#kind-rdp b'), '标准远程桌面', 'RDP 按连接协议命名，不暗示目标系统');
+    assert.equal(await text(c, '#kind-rdp small'), 'RDP · 默认 3389');
     assert.equal(await ev(c, "document.querySelector('#kind-rdp').classList.contains('active')"), true, '默认仍是 RDP');
     await click(c, '#kind-adb-vnc');
     assert.equal(await ev(c, "document.querySelector('#kind-adb-vnc').classList.contains('active')"), true);
@@ -514,7 +547,7 @@ async function main() {
     assert.equal(log.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 1);
     assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-sub').textContent"), 'Orin AGX · 评估 · 192.0.2.31:3389');
     assert.match(await text(c, '.toast[data-kind="launch"]'), /未保存密码，请在 Windows 安全提示中输入凭据/);
-    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-title'), '已启动 Windows 远程桌面');
+    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-title'), '已启动远程桌面连接');
     const after = await mockRecords(c);
     assert.ok(after.find(r => r.id === 'seed-agx-eval').lastConnectedAt > (agxBefore.lastConnectedAt || 0), '成功后才更新时间');
 
@@ -590,7 +623,7 @@ async function main() {
 
     await click(c, '.card[data-id="seed-agx-eval"] [data-action="connect"]');
     await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'Linux launch toast');
-    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-title'), '已启动 Linux 远程桌面');
+    assert.equal(await text(c, '.toast[data-kind="launch"] .toast-title'), '已启动远程桌面连接');
     assert.match(await text(c, '.toast[data-kind="launch"]'), /未保存密码，请在 FreeRDP 登录窗口中输入凭据/);
     assert.equal(await ev(c, "document.querySelector('.toast[data-kind=\"launch\"] .toast-details').open"), false, '启动命令默认收起');
     assert.equal(await text(c, '.toast[data-kind="launch"] .toast-details > summary'), '启动命令');
@@ -737,7 +770,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.8.1');
+    assert.equal(await text(c, '#about-version'), '1.8.2');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -965,6 +998,8 @@ async function main() {
     await setInput(c, '#f-address', 'demo@192.0.2.88:3390');
     await switchLanguage(c, 'en');
     assert.equal(await text(c, '#dlg-title'), 'Add device');
+    assert.equal(await text(c, '#kind-rdp b'), 'Standard Remote Desktop');
+    assert.equal(await text(c, '#kind-rdp small'), 'RDP · Default port 3389');
     assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'GPU 工位 07');
     assert.equal(await ev(c, "document.querySelector('#f-address').value"), 'demo@192.0.2.88:3390');
     await switchLanguage(c, 'zh');
@@ -999,7 +1034,7 @@ async function main() {
     await ev(c, 'window.__mock.failConnect = false');
     await click(c, '.card[data-id="seed-orin-nx"] [data-action="connect"]');
     await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'launch toast');
-    assert.match(await text(c, '.toast[data-kind="launch"]'), /Started Windows Remote Desktop/);
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /Remote desktop connection started/);
     assert.match(await text(c, '.toast[data-kind="launch"]'), /Orin NX · 工位/, '启动提示保留原别名');
     await click(c, '.toast[data-kind="launch"] [data-toast="close"]');
     await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') === null`, 'toast dismissed');
