@@ -1078,12 +1078,12 @@ async function main() {
       const ctx = document.createElement('canvas').getContext('2d');
       ctx.font = (ps.fontWeight || cs.fontWeight) + ' ' + (ps.fontSize || cs.fontSize) + ' ' + (ps.fontFamily || cs.fontFamily);
       const needed = ctx.measureText(input.placeholder).width;
-      const available = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      const dialog = input.closest('.dialog');
-      return { placeholder: input.placeholder, needed, available, clientWidth: input.clientWidth, rectWidth: input.getBoundingClientRect().width,
-        padLeft: cs.paddingLeft, padRight: cs.paddingRight, fieldWidth: input.closest('.field').getBoundingClientRect().width,
-        wrapWidth: input.parentElement.clientWidth, dialogWidth: dialog.getBoundingClientRect().width, dialogClient: dialog.clientWidth,
-        viewport: innerWidth, dpr: devicePixelRatio, font: cs.fontFamily, zoom: cs.zoom };
+      // clientWidth for masked inputs differs between Edge builds on the CI
+      // runner and local desktops. Measure the painted border box instead.
+      const box = input.getBoundingClientRect();
+      const available = box.width - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth)
+        - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      return { placeholder: input.placeholder, needed, available };
     })()`);
     for (const lang of ['zh', 'en']) {
       await switchLanguage(c, lang);
