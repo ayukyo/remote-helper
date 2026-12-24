@@ -324,7 +324,11 @@
     if (code === 'ADB_DEVICE_UNAVAILABLE') return '无法通过 ADB 连接这台 RK 设备。请确认设备在线、USB 调试已开启且 ADB 驱动正常，然后重试。';
     if (code === 'ADB_FORWARD_FAILED') return '无法创建到 RK 设备 VNC（5900）的 ADB 端口转发。请确认设备上的 Weston VNC 已启动并监听相应端口。';
     if (code === 'ADB_TIMEOUT') return 'ADB 命令执行超时，请检查 USB 连接后重试。';
-    if (code === 'VNC_START_FAILED') return '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。';
+    if (code === 'VNC_START_FAILED') {
+      return nativePlatform.linux
+        ? '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。'
+        : '无法启动内置 VNC 预览通道。请确认内置 ADB 工具可用、USB 连接正常后重试。';
+    }
     if (code === 'VNC_VIEWER_FAILED') return '无法打开内置 VNC 预览窗口。请确认本机 WebView 组件可用，并查看本机日志。';
     return '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。';
   }

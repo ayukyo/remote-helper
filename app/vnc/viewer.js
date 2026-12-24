@@ -1,5 +1,5 @@
 // Remote Helper's embedded RK viewer: a thin, self-contained shell around noVNC.
-// Everything is served by the desktop client on 127.0.0.1; no external resources are loaded.
+// Resources are always embedded in the desktop client; no external resources are loaded.
 import RFB from './core/rfb.js';
 
 const TEXT = {
@@ -9,7 +9,7 @@ const TEXT = {
     connectedStatus: (w, h) => `已连接 · ${w}×${h}`,
     disconnectedStatus: '已断开',
     connectingTitle: '正在打开 RK 设备桌面…',
-    connectingDetail: 'VNC 画面经仅本机可访问的 USB ADB 回环通道传输，请稍候。',
+    connectingDetail: 'VNC 画面经 USB ADB 通道传输，请稍候。',
     closedTitle: '与 RK 设备的连接已断开',
     closedDetail: '设备端关闭了 VNC 会话。请确认设备仍通过 USB 连接且 Weston VNC 正在运行，然后重新加载。',
     errorTitle: 'VNC 连接中断',
@@ -27,7 +27,7 @@ const TEXT = {
     connectedStatus: (w, h) => `Connected · ${w}×${h}`,
     disconnectedStatus: 'Disconnected',
     connectingTitle: 'Opening the RK device desktop…',
-    connectingDetail: 'The VNC picture travels over a USB ADB loopback tunnel that only this computer can reach.',
+    connectingDetail: 'The VNC picture travels over the USB ADB tunnel, please wait.',
     closedTitle: 'Disconnected from the RK device',
     closedDetail: 'The device closed the VNC session. Make sure it is still connected over USB and Weston VNC is running, then reload.',
     errorTitle: 'VNC connection interrupted',
@@ -110,16 +110,110 @@ fullscreenButton.addEventListener('click', () => {
 });
 document.addEventListener('fullscreenchange', updateFullscreenLabel);
 
+// Windows（WebView2）：页面由桌面客户端通过进程内虚拟 HTTPS 源提供，VNC 字节经 WebMessage 桥接，
+// 不开启本机监听端口。Linux（WebKitGTK）继续使用令牌保护的仅回环 WebSocket。
+const nativeWebView = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+// A WebSocket-like raw channel backed by WebView2 WebMessage (noVNC accepts any such object).
+class BridgeChannel {
+  constructor() {
+    this.binaryType = 'arraybuffer';
+    this.protocol = '';
+    this.readyState = 0;
+    this.onopen = null;
+    this.onmessage = null;
+    this.onerror = null;
+    this.onclose = null;
+    this._id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    this._listening = true;
+    this._handle = (event) => this._receive(event.data);
+    nativeWebView.addEventListener('message', this._handle);
+    nativeWebView.postMessage({ t: 'open', id: this._id });
+  }
+
+  send(data) {
+    if (this.readyState !== 1 || !data) return;
+    const bytes = data instanceof Uint8Array
+      ? data
+      : data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    nativeWebView.postMessage({ t: 'data', id: this._id, d: bytesToBase64(bytes) });
+  }
+
+  close() {
+    if (this.readyState >= 2) return;
+    this.readyState = 2;
+    nativeWebView.postMessage({ t: 'close', id: this._id });
+  }
+
+  _emit(name, event) {
+    const handler = this[name];
+    if (typeof handler === 'function') handler.call(this, event);
+  }
+
+  _receive(message) {
+    if (!message || typeof message !== 'object' || message.id !== this._id) return;
+    if (message.t === 'open') {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      this._emit('onopen', { target: this });
+    } else if (message.t === 'data') {
+      if (this.readyState > 1 || typeof message.d !== 'string') return;
+      let bytes;
+      try {
+        bytes = base64ToBytes(message.d);
+      } catch {
+        this._emit('onerror', { message: 'Invalid VNC data from the desktop bridge' });
+        return;
+      }
+      this._emit('onmessage', { data: bytes.buffer });
+    } else if (message.t === 'error') {
+      this._emit('onerror', { message: message.message || 'VNC bridge error' });
+    } else if (message.t === 'close') {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      if (this._listening) {
+        nativeWebView.removeEventListener('message', this._handle);
+        this._listening = false;
+      }
+      const clean = Boolean(message.clean);
+      this._emit('onclose', { wasClean: clean, code: clean ? 1000 : 1006, reason: typeof message.reason === 'string' ? message.reason : '' });
+    }
+  }
+}
+
 function start() {
   setConnecting();
-  if (!token || !/^[0-9a-f]{32,128}$/i.test(token)) {
-    setDisconnected(t.errorTitle, lang === 'en' ? 'The preview token is missing or malformed. Reopen the connection from Remote Helper.' : '预览令牌缺失或格式不正确，请回到 Remote Helper 重新连接。');
-    return;
+  let target;
+  if (nativeWebView) {
+    target = new BridgeChannel();
+  } else {
+    if (!token || !/^[0-9a-f]{32,128}$/i.test(token)) {
+      setDisconnected(t.errorTitle, lang === 'en' ? 'The preview token is missing or malformed. Reopen the connection from Remote Helper.' : '预览令牌缺失或格式不正确，请回到 Remote Helper 重新连接。');
+      return;
+    }
+    target = `ws://${window.location.host}/ws?token=${encodeURIComponent(token)}`;
   }
-  const wsUrl = `ws://${window.location.host}/ws?token=${encodeURIComponent(token)}`;
   let rfb;
   try {
-    rfb = new RFB(screenEl, wsUrl, { shared: true });
+    rfb = new RFB(screenEl, target, { shared: true });
   } catch (error) {
     setDisconnected(t.errorTitle, String(error && error.message ? error.message : error));
     return;

@@ -283,6 +283,7 @@
     '无法创建到 RK 设备 VNC（5900）的 ADB 端口转发。请确认设备上的 Weston VNC 已启动并监听相应端口。': 'Couldn’t create an ADB port forward to the RK device’s VNC service (5900). Check that Weston VNC is running and listening on that port.',
     'ADB 命令执行超时，请检查 USB 连接后重试。': 'The ADB command timed out. Check the USB connection and try again.',
     '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。': 'The local VNC preview service couldn’t start. Check the local 127.0.0.1 loopback network and firewall, then try again.',
+    '无法启动内置 VNC 预览通道。请确认内置 ADB 工具可用、USB 连接正常后重试。': 'Couldn’t start the built-in VNC preview channel. Make sure the bundled ADB tool is available and the USB connection works, then try again.',
     '无法打开内置 VNC 预览窗口。请确认本机 WebView 组件可用，并查看本机日志。': 'Couldn’t open the built-in VNC preview window. Make sure the local WebView component is available and check the local logs.'
   };
 

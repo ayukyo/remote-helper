@@ -100,11 +100,11 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Remote Helper ${{ steps.version.outputs.tag }}
           body: |
-            **v1.8.0 更新**
-            - 新增「RK 设备（USB ADB）」连接类型：填写 ADB 序列号保存，一键完成 ADB 状态校验、动态转发并在应用内用内置 noVNC 预览 RK 桌面。
-            - Windows EXE 内置 Windows ADB 与 noVNC 资源，Linux 归档随包携带 Linux ADB；无需系统预装 adb 或 VNC Viewer。
-            - RK 预览默认 VNC 端口 5900，仅访问本机回环上的临时受控桥接；关闭预览释放转发。界面自动隐藏 RDP 专用选项，编辑时锁定连接类型；中英文文案同步。
-            - 保留 1.7.0 的关于对话框、1.6.0 的双语共用界面与蓝底指针品牌图标。
+            **v1.8.1 更新**
+            - Windows 版 RK 设备（USB ADB）预览改用应用内桥接：预览页面由进程内虚拟 HTTPS 源提供，画面与键鼠输入经 WebView2 消息和进程内桥接传输，不再在本机开启回环监听端口。
+            - 普通 Windows 用户可直接使用 RK 预览，无需管理员权限或添加防火墙放行规则；关闭预览仍会自动释放 ADB 转发。
+            - Linux 版保留带会话令牌与 Origin 校验的仅回环 WebSocket 桥接；中英文失败提示同步更新。
+            - 保留 1.8.0 的 RK3576 USB ADB 连接、1920×1080 预览与 1.7.0 的关于对话框等特性。
 
             Windows 10 / 11 x64 单文件自包含版本，无需安装 .NET 或 Node。
             Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持固定基线内的 Jetson Orin NX 无屏桌面与 RK USB ADB 预览。

@@ -1,10 +1,12 @@
-using System.Net;
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.IO.Pipelines;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using RemoteHelper;
 
-/// <summary>RK / USB ADB features: embedded tools, record contract, ADB forwarding and the loopback VNC bridge.</summary>
+/// <summary>RK / USB ADB features: embedded tools, record contract, ADB forwarding and the in-process VNC bridge.</summary>
 internal static class AdbVncTests
 {
     private const string Token = "native-test-token";
@@ -54,7 +56,11 @@ internal static class AdbVncTests
             Assert(EmbeddedAssets.HasVnc, "HasVnc 应为 true；资源名：" + names);
             Assert(EmbeddedAssets.TryGetVnc("viewer.html", out byte[] html, out string htmlType) && htmlType.StartsWith("text/html", StringComparison.Ordinal) && Encoding.UTF8.GetString(html).Contains("viewer.js"), "viewer.html 应可读取");
             Assert(EmbeddedAssets.TryGetVnc("viewer.css", out byte[] css, out string cssType) && cssType.StartsWith("text/css", StringComparison.Ordinal) && css.Length > 1000, "viewer.css 应可读取");
-            Assert(EmbeddedAssets.TryGetVnc("viewer.js", out byte[] js, out string jsType) && jsType.StartsWith("text/javascript", StringComparison.Ordinal) && Encoding.UTF8.GetString(js).Contains("/ws?token="), "viewer.js 应可读取");
+            Assert(EmbeddedAssets.TryGetVnc("viewer.js", out byte[] js, out string jsType), "viewer.js 应可读取");
+            string viewerJs = Encoding.UTF8.GetString(js);
+            Assert(jsType.StartsWith("text/javascript", StringComparison.Ordinal) && viewerJs.Contains("window.chrome.webview", StringComparison.Ordinal) &&
+                   viewerJs.Contains("new BridgeChannel()", StringComparison.Ordinal) && viewerJs.Contains("/ws?token=", StringComparison.Ordinal),
+                   "viewer.js 应同时支持 WebView2 进程内桥接与 Linux 回环 WebSocket 回退");
             Assert(EmbeddedAssets.TryGetVnc("core/rfb.js", out byte[] rfb, out string rfbType) && rfbType.StartsWith("text/javascript", StringComparison.Ordinal) && rfb.Length > 50000, "core/rfb.js 应可读取");
             Assert(EmbeddedAssets.TryGetVnc("core/util/browser.js", out byte[] browser, out _) && browser.Length > 0, "core/util/browser.js 应可读取");
             Assert(EmbeddedAssets.TryGetVnc("vendor/pako/lib/zlib/inflate.js", out byte[] pako, out _) && pako.Length > 0, "pako inflate 应可读取");
@@ -157,13 +163,16 @@ internal static class AdbVncTests
             Assert(payload.GetProperty("command").GetString()!.Contains("ADB 0123456789ABCDEF") && payload.GetProperty("command").GetString()!.Contains("VNC tcp:5900"), "command 描述 ADB 序列号与设备 VNC 端口");
             Assert(opened is not null, "应打开内置 VNC 会话");
             Assert(opened!.LocalPort == 45123 && opened.DevicePort == 5900 && opened.Serial == "0123456789ABCDEF" && opened.Alias == "RK 测试盒", "会话参数应来自转发端口与记录");
-            Assert(opened.ViewerUrl.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && opened.ViewerUrl.Contains("/viewer.html?token=", StringComparison.Ordinal) && opened.ViewerUrl.Contains("lang=en", StringComparison.Ordinal) && opened.ViewerUrl.Contains("alias=", StringComparison.Ordinal) && opened.ViewerUrl.Contains("serial=0123456789ABCDEF", StringComparison.Ordinal), "ViewerUrl 应指向本机回环 viewer：" + opened.ViewerUrl);
+            Assert(opened.ViewerUrl.StartsWith("https://" + VncViewerForm.VirtualHost + "/viewer.html?", StringComparison.Ordinal) && !opened.ViewerUrl.Contains("127.0.0.1", StringComparison.Ordinal) &&
+                   !opened.ViewerUrl.Contains("token=", StringComparison.Ordinal) && opened.ViewerUrl.Contains("lang=en", StringComparison.Ordinal) &&
+                   opened.ViewerUrl.Contains("alias=", StringComparison.Ordinal) && opened.ViewerUrl.Contains("serial=0123456789ABCDEF", StringComparison.Ordinal),
+                   "ViewerUrl 应指向进程内虚拟 HTTPS 源且不带回环地址/令牌：" + opened.ViewerUrl);
             Assert(calls.Count == 2 && calls[0] == "-s 0123456789ABCDEF get-state" && calls[1] == "-s 0123456789ABCDEF forward tcp:0 tcp:5900", "先 get-state 再按序列号转发：" + string.Join(" | ", calls));
             string logText = File.ReadAllText(backend.LogPath);
-            Assert(!logText.Contains("token=", StringComparison.Ordinal) && logText.Contains("ADB-VNC connect serial=0123456789ABCDEF"), "日志记录诊断但不得包含预览令牌");
+            Assert(!logText.Contains("token=", StringComparison.Ordinal) && logText.Contains("ADB-VNC connect serial=0123456789ABCDEF") && logText.Contains("ADB-VNC session ready serial=0123456789ABCDEF localPort=45123 devicePort=5900"), "日志记录诊断但不含旧回环/令牌信息");
 
-            string viewerUrl = opened.ViewerUrl;
-            Assert(!connected.Body.Contains("token=", StringComparison.Ordinal) && !connected.Body.Contains(ExtractQuery(viewerUrl, "token"), StringComparison.Ordinal), "API 响应不返回预览令牌");
+            Assert(!connected.Body.Contains("token=", StringComparison.Ordinal) && !connected.Body.Contains("127.0.0.1", StringComparison.Ordinal), "API 响应不返回回环地址或预览令牌");
+            Assert(typeof(AdbVncConnector).Assembly.GetType("RemoteHelper.VncLoopbackServer") is null, "Windows 侧不应再保留自建回环监听服务");
             opened.Dispose();
             opened.Dispose();
             Assert(calls.Count(call => call.Contains(" forward --remove tcp:45123", StringComparison.Ordinal)) == 1, "关闭会话仅移除一次转发");
@@ -238,115 +247,215 @@ internal static class AdbVncTests
             Assert(seen.Count(call => call.Contains("forward --remove tcp:46000", StringComparison.Ordinal)) == 1, "Dispose 幂等");
         });
 
-        run("VNC 回环服务：静态白名单、令牌与 Origin 校验、WebSocket 双向桥接", () =>
+        run("进程内 VNC 桥接：双向字节保序、远端关闭上报 clean、释放幂等", () =>
         {
             Assert(EmbeddedAssets.HasVnc, "缺少内嵌 VNC 资源");
-            var fakeVnc = new TcpListener(IPAddress.Loopback, 0);
-            fakeVnc.Start();
-            try
+            var toVnc = new Pipe();
+            var toViewer = new Pipe();
+            var log = new List<string>();
+            var opened = new ManualResetEventSlim(false);
+            var received = new ConcurrentQueue<byte[]>();
+            var closed = new TaskCompletionSource<(bool Clean, string Reason)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new VncBridge(
+                _ => Task.FromResult<Stream>(new DuplexPipeStream(toViewer.Reader, toVnc.Writer)),
+                message => { lock (log) log.Add(message); });
+            bridge.Opened = () => opened.Set();
+            bridge.DataReceived = chunk => received.Enqueue(chunk);
+            bridge.Closed = (clean, reason) => closed.TrySetResult((clean, reason));
+            bridge.Start();
+            Assert(opened.Wait(3000), "桥接连接建立后应触发 Opened");
+
+            byte[] greeting = Encoding.ASCII.GetBytes("RFB 003.008\n");
+            toViewer.Writer.Write(greeting);
+            toViewer.Writer.FlushAsync().AsTask().GetAwaiter().GetResult();
+            Assert(SpinWait.SpinUntil(() => received.Sum(chunk => chunk.Length) >= greeting.Length, 5000), "应收到 VNC 问候");
+            byte[] firstSeen = Drain(received);
+            Assert(firstSeen.SequenceEqual(greeting), "VNC → 页面方向字节应原样到达：" + Encoding.ASCII.GetString(firstSeen));
+
+            // 页面 → VNC：连续多次 Send 必须按调用顺序写入，不能因并发写而乱序。
+            var outbound = new List<byte[]>();
+            var random = new Random(20261224);
+            for (int i = 0; i < 200; i += 1)
             {
-                int vncPort = ((IPEndPoint)fakeVnc.LocalEndpoint).Port;
-                using var server = new VncLoopbackServer(vncPort, _ => { });
-                int port = server.Port;
-                Assert(port > 0 && server.Token.Length == 48 && server.Token.All(c => Uri.IsHexDigit(c)), "服务应绑定随机回环端口并生成 48 位十六进制令牌");
-
-                string viewer = HttpGetRaw(port, "/viewer.html");
-                Assert(viewer.StartsWith("HTTP/1.1 200 OK", StringComparison.Ordinal) && viewer.Contains("Content-Type: text/html; charset=utf-8", StringComparison.Ordinal) && viewer.Contains("viewer.js") && viewer.Contains("Cache-Control: no-store"), "GET /viewer.html 应返回内嵌 HTML 与安全响应头");
-                string rfb = HttpGetRaw(port, "/core/rfb.js");
-                Assert(rfb.StartsWith("HTTP/1.1 200 OK", StringComparison.Ordinal) && rfb.Contains("Content-Type: text/javascript; charset=utf-8", StringComparison.Ordinal) && rfb.Length > 50000, "GET /core/rfb.js 应返回内嵌 noVNC 核心");
-                string traversal = HttpGetRaw(port, "/core/%2e%2e/%2e%2e/seed.json");
-                Assert(traversal.StartsWith("HTTP/1.1 404 Not Found", StringComparison.Ordinal), "编码目录遍历应返回 404：" + traversal.Split('\n')[0]);
-                string missing = HttpGetRaw(port, "/core/missing.js");
-                Assert(missing.StartsWith("HTTP/1.1 404 Not Found", StringComparison.Ordinal), "未知资源应返回 404");
-
-                string wrongToken = new string('0', server.Token.Length);
-                string rejectedToken = SendUpgradeAndRead(port, "/ws?token=" + wrongToken, "http://127.0.0.1:" + port);
-                Assert(rejectedToken.StartsWith("HTTP/1.1 403 Forbidden", StringComparison.Ordinal), "错误令牌应返回 403：" + rejectedToken.Split('\n')[0]);
-                string rejectedOrigin = SendUpgradeAndRead(port, "/ws?token=" + server.Token, "http://evil.example");
-                Assert(rejectedOrigin.StartsWith("HTTP/1.1 403 Forbidden", StringComparison.Ordinal), "错误 Origin 应返回 403：" + rejectedOrigin.Split('\n')[0]);
-                Assert(!fakeVnc.Pending(), "被拒绝的升级请求不应连接 VNC 端口");
-
-                using var browser = new TcpClient();
-                browser.NoDelay = true;
-                browser.ReceiveTimeout = 6000;
-                browser.SendTimeout = 6000;
-                browser.Connect(IPAddress.Loopback, port);
-                NetworkStream ws = browser.GetStream();
-                string handshake = $"GET /ws?token={server.Token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n" +
-                                   "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n" +
-                                   $"Origin: http://127.0.0.1:{port}\r\n\r\n";
-                WriteAll(ws, Encoding.ASCII.GetBytes(handshake));
-                string accepted = ReadHttpHead(ws);
-                Assert(accepted.StartsWith("HTTP/1.1 101 Switching Protocols", StringComparison.Ordinal), "合法升级应返回 101：" + accepted.Replace("\r\n", " | "));
-                Assert(accepted.Contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", StringComparison.OrdinalIgnoreCase), "Sec-WebSocket-Accept 计算错误");
-                Assert(accepted.Contains("Sec-WebSocket-Protocol: binary", StringComparison.OrdinalIgnoreCase), "客户端请求 binary 子协议时应回选 binary");
-
-                using TcpClient vnc = fakeVnc.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-                vnc.NoDelay = true;
-                vnc.ReceiveTimeout = 6000;
-                vnc.SendTimeout = 6000;
-                NetworkStream vncStream = vnc.GetStream();
-
-                byte[] greeting = Encoding.ASCII.GetBytes("RFB 003.008\n");
-                vncStream.Write(greeting);
-                byte[] fromVnc = ReadWsFrame(ws, out int opcode);
-                Assert(opcode == 0x2 && fromVnc.SequenceEqual(greeting), "VNC 问候应作为未掩码二进制 WebSocket 帧到达浏览器；opcode=" + opcode + " len=" + fromVnc.Length);
-
-                byte[] clientResponse = Encoding.ASCII.GetBytes("RFB 003.008\n");
-                SendMaskedFrame(ws, 0x2, clientResponse);
-                byte[] atVnc = ReadExact(vncStream, clientResponse.Length);
-                Assert(atVnc.SequenceEqual(clientResponse), "浏览器发送的二进制帧应解掩码后写入 VNC TCP");
-
-                byte[] ping = Encoding.ASCII.GetBytes("py");
-                SendMaskedFrame(ws, 0x9, ping);
-                byte[] pong = ReadWsFrame(ws, out int pongOpcode);
-                Assert(pongOpcode == 0xA && pong.SequenceEqual(ping), "ping 应得到同载荷 pong，opcode=" + pongOpcode);
-
-                SendMaskedFrame(ws, 0x8, new byte[] { 0x03, 0xE8 });
-                bool sawClose = false;
-                try
-                {
-                    byte[] echo = ReadWsFrame(ws, out int closeOpcode);
-                    sawClose = closeOpcode == 0x8 && echo.Length >= 2 && echo[0] == 0x03 && echo[1] == 0xE8;
-                }
-                catch (IOException) { /* socket may already be closed by the server */ }
-                Assert(sawClose, "客户端关闭帧应得到 1000 关闭应答");
-                try
-                {
-                    byte[] tail = new byte[1];
-                    int ended = vncStream.Read(tail, 0, 1);
-                    Assert(ended == 0, "关闭 WebSocket 后应同时断开 VNC TCP");
-                }
-                catch (IOException)
-                {
-                    // Reset is an acceptable way for the loopback bridge to tear down.
-                }
+                byte[] part = new byte[1 + random.Next(2048)];
+                random.NextBytes(part);
+                outbound.Add(part);
+                Assert(bridge.Send(part), "Send 应入队成功");
             }
-            finally
-            {
-                fakeVnc.Stop();
-            }
+            byte[] expectedOutbound = outbound.SelectMany(part => part).ToArray();
+            byte[] actualOutbound = ReadPipeExact(toVnc.Reader, expectedOutbound.Length);
+            Assert(actualOutbound.SequenceEqual(expectedOutbound), "页面 → VNC 方向字节应与 Send 顺序逐字节一致");
+
+            // VNC → 页面：大于单个读缓冲的随机载荷应分块到达并完整拼回。
+            byte[] big = new byte[512 * 1024 + 13];
+            random.NextBytes(big);
+            toViewer.Writer.Write(big);
+            toViewer.Writer.FlushAsync().AsTask().GetAwaiter().GetResult();
+            Assert(SpinWait.SpinUntil(() => received.Sum(chunk => chunk.Length) >= big.Length, 8000), "大载荷应全部到达页面桥接");
+            byte[] actualInbound = Drain(received);
+            Assert(actualInbound.SequenceEqual(big), "VNC → 页面方向 512KB 随机载荷应逐字节一致");
+
+            toViewer.Writer.Complete();
+            Assert(closed.Task.Wait(5000), "远端关闭后桥接应上报 Closed");
+            Assert(closed.Task.Result.Clean && closed.Task.Result.Reason == "", "远端正常断开应作为 clean 关闭：" + closed.Task.Result.Reason);
+            Assert(!bridge.Send(new byte[] { 0x01 }), "关闭后的 Send 应返回 false");
+            bridge.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            bridge.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            Assert(!log.Any(message => message.Contains("error", StringComparison.OrdinalIgnoreCase)), "正常往返不应记录错误：" + string.Join(" | ", log));
         });
+
+        run("进程内 VNC 桥接：连接失败原因、连接中可取消、主动关闭只上报一次 clean", () =>
+        {
+            var messages = new List<string>();
+            var errors = new List<string>();
+            var closed = new TaskCompletionSource<(bool Clean, string Reason)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var refused = new VncBridge(
+                _ => Task.FromException<Stream>(new SocketException((int)SocketError.ConnectionRefused)),
+                message => { lock (messages) messages.Add(message); });
+            refused.ErrorOccurred = message => { lock (errors) errors.Add(message); };
+            refused.Closed = (clean, reason) => closed.TrySetResult((clean, reason));
+            refused.Start();
+            Assert(closed.Task.Wait(5000), "连接被拒绝时应结束并上报 Closed");
+            Assert(!closed.Task.Result.Clean && closed.Task.Result.Reason.Contains("adb", StringComparison.OrdinalIgnoreCase), "连接被拒绝应作为非 clean 关闭并给出可读原因：" + closed.Task.Result.Reason);
+            Assert(errors.Count == 1 && errors[0] == closed.Task.Result.Reason, "ErrorOccurred 应给出同一条用户可读原因");
+            Assert(messages.Any(message => message.StartsWith("VNC bridge error: SocketException", StringComparison.Ordinal)), "日志应记录异常类型");
+            Assert(!refused.Send(new byte[] { 1, 2, 3 }), "关闭后的 Send 应返回 false");
+            refused.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
+            // 连接一直挂起（模拟 adb forward 尚未就绪）时，DisposeAsync 应能取消并结束，而不是等待完整超时。
+            var connectEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hangingClosed = new TaskCompletionSource<(bool Clean, string Reason)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hangingErrors = new List<string>();
+            var hanging = new VncBridge(async cancellationToken =>
+            {
+                connectEntered.TrySetResult(true);
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return Stream.Null;
+            }, _ => { });
+            hanging.ErrorOccurred = message => { lock (hangingErrors) hangingErrors.Add(message); };
+            hanging.Closed = (clean, reason) => hangingClosed.TrySetResult((clean, reason));
+            hanging.Start();
+            Assert(connectEntered.Task.Wait(5000), "桥接应开始连接");
+            hanging.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            Assert(hangingClosed.Task.Wait(2000) && hangingClosed.Task.Result.Clean, "排队连接期间主动关闭应取消并视为 clean");
+            Assert(hangingErrors.Count == 0, "主动关闭不应报告错误：" + string.Join(" | ", hangingErrors));
+
+            // 未 Start 直接释放也必须安全且幂等。
+            var neverStarted = new VncBridge(_ => Task.FromException<Stream>(new SocketException((int)SocketError.ConnectionRefused)), _ => { });
+            neverStarted.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+
+            var input = new Pipe();
+            var output = new Pipe();
+            var opened = new ManualResetEventSlim(false);
+            int closedCount = 0;
+            var activeClosed = new TaskCompletionSource<(bool Clean, string Reason)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DuplexPipeStream? activeStream = null;
+            var bridge = new VncBridge(
+                _ => Task.FromResult<Stream>(activeStream = new DuplexPipeStream(input.Reader, output.Writer)),
+                _ => { });
+            bridge.Opened = () => opened.Set();
+            bridge.Closed = (clean, reason) =>
+            {
+                Interlocked.Increment(ref closedCount);
+                activeClosed.TrySetResult((clean, reason));
+            };
+            bridge.Start();
+            Assert(opened.Wait(5000), "桥接应建立连接");
+            bridge.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            Assert(activeClosed.Task.Wait(2000) && activeClosed.Task.Result.Clean && activeClosed.Task.Result.Reason == "", "主动关闭应上报 clean");
+            Thread.Sleep(100);
+            Assert(closedCount == 1, "Closed 只应触发一次，实际 " + closedCount);
+            Assert(!bridge.Send(new byte[] { 0 }), "关闭后 Send 应拒绝入队");
+            bridge.DisposeAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            Assert(closedCount == 1, "重复 DisposeAsync 不应再次上报 Closed");
+            Assert(activeStream is { Disposed: true }, "主动关闭应释放到底层连接的流");
+        });
+    }
+
+    /// <summary>测试用双工内存流：读自 input，写到 output，不依赖本机监听端口。</summary>
+    private sealed class DuplexPipeStream : Stream
+    {
+        private readonly PipeReader _input;
+        private readonly PipeWriter _output;
+        private int _disposed;
+
+        public DuplexPipeStream(PipeReader input, PipeWriter output)
+        {
+            _input = input;
+            _output = output;
+        }
+
+        public bool Disposed => Volatile.Read(ref _disposed) != 0;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Flush() => _output.FlushAsync().AsTask().GetAwaiter().GetResult();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ReadResult result = await _input.ReadAsync(cancellationToken).ConfigureAwait(false);
+            ReadOnlySequence<byte> sequence = result.Buffer;
+            int take = (int)Math.Min(buffer.Length, sequence.Length);
+            sequence.Slice(0, take).CopyTo(buffer.Span);
+            _input.AdvanceTo(sequence.GetPosition(take));
+            return take;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            _output.Write(buffer.Span);
+            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _output.Complete();
+                _input.Complete();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    private static byte[] ReadPipeExact(PipeReader reader, int count)
+    {
+        byte[] result = new byte[count];
+        int offset = 0;
+        while (offset < count)
+        {
+            ReadResult read = reader.ReadAsync().AsTask().GetAwaiter().GetResult();
+            ReadOnlySequence<byte> buffer = read.Buffer;
+            int take = 0;
+            foreach (ReadOnlyMemory<byte> segment in buffer)
+            {
+                int n = Math.Min(segment.Length, count - offset);
+                segment.Span.Slice(0, n).CopyTo(result.AsSpan(offset));
+                offset += n;
+                take += n;
+                if (offset >= count) break;
+            }
+            reader.AdvanceTo(buffer.GetPosition(take));
+            if (read.IsCompleted && offset < count) throw new EndOfStreamException("桥接流提前结束（已读 " + offset + "/" + count + "）");
+        }
+        return result;
     }
 
     private static string ErrorCode(ApiResponse response) => Body(response).GetProperty("error").GetProperty("code").GetString() ?? "";
     private static string ErrorMessage(ApiResponse response) => Body(response).GetProperty("error").GetProperty("message").GetString() ?? "";
 
-    private static string ExtractQuery(string url, string key)
+    private static byte[] Drain(ConcurrentQueue<byte[]> queue)
     {
-        Uri uri = new(url);
-        foreach (string pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-        {
-            int eq = pair.IndexOf('=');
-            if ((eq >= 0 ? pair[..eq] : pair) == key) return Uri.UnescapeDataString(eq >= 0 ? pair[(eq + 1)..] : string.Empty);
-        }
-        return string.Empty;
-    }
-
-    private static void WriteAll(NetworkStream stream, byte[] bytes)
-    {
-        stream.Write(bytes, 0, bytes.Length);
-        stream.Flush();
+        using var collected = new MemoryStream();
+        while (queue.TryDequeue(out byte[]? chunk)) collected.Write(chunk, 0, chunk.Length);
+        return collected.ToArray();
     }
 
     private static byte[] ReadExact(NetworkStream stream, int count)
@@ -360,97 +469,5 @@ internal static class AdbVncTests
             offset += read;
         }
         return result;
-    }
-
-    private static string ReadHttpHead(NetworkStream stream)
-    {
-        var collected = new MemoryStream();
-        byte[] one = new byte[1];
-        while (collected.Length < 16384)
-        {
-            int read = stream.Read(one, 0, 1);
-            if (read <= 0) break;
-            collected.WriteByte(one[0]);
-            byte[] buffer = collected.ToArray();
-            int n = buffer.Length;
-            if (n >= 4 && buffer[n - 4] == 13 && buffer[n - 3] == 10 && buffer[n - 2] == 13 && buffer[n - 1] == 10) break;
-        }
-        return Encoding.ASCII.GetString(collected.ToArray());
-    }
-
-    private static string HttpGetRaw(int port, string path)
-    {
-        using TcpClient client = new();
-        client.ReceiveTimeout = 6000;
-        client.SendTimeout = 6000;
-        client.Connect(IPAddress.Loopback, port);
-        NetworkStream stream = client.GetStream();
-        WriteAll(stream, Encoding.ASCII.GetBytes($"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"));
-        using var collected = new MemoryStream();
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0) collected.Write(buffer, 0, read);
-        return Encoding.UTF8.GetString(collected.ToArray());
-    }
-
-    private static string SendUpgradeAndRead(int port, string target, string origin)
-    {
-        using TcpClient client = new();
-        client.ReceiveTimeout = 6000;
-        client.SendTimeout = 6000;
-        client.Connect(IPAddress.Loopback, port);
-        NetworkStream stream = client.GetStream();
-        string request = $"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-                         $"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n\r\n";
-        WriteAll(stream, Encoding.ASCII.GetBytes(request));
-        using var collected = new MemoryStream();
-        byte[] buffer = new byte[4096];
-        int read;
-        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0) collected.Write(buffer, 0, read);
-        return Encoding.UTF8.GetString(collected.ToArray());
-    }
-
-    private static byte[] ReadWsFrame(NetworkStream stream, out int opcode)
-    {
-        byte[] header = ReadExact(stream, 2);
-        Assert((header[0] & 0x80) != 0, "服务器 WebSocket 帧应设置 FIN");
-        opcode = header[0] & 0x0F;
-        Assert((header[1] & 0x80) == 0, "服务器 WebSocket 帧不应掩码");
-        long length = header[1] & 0x7F;
-        if (length == 126)
-        {
-            byte[] ext = ReadExact(stream, 2);
-            length = (ext[0] << 8) | ext[1];
-        }
-        else if (length == 127)
-        {
-            byte[] ext = ReadExact(stream, 8);
-            length = 0;
-            foreach (byte b in ext) length = (length << 8) | b;
-        }
-        Assert(length >= 0 && length <= 1024 * 1024, "服务端帧长度异常：" + length);
-        return ReadExact(stream, (int)length);
-    }
-
-    private static void SendMaskedFrame(NetworkStream stream, int opcode, byte[] payload)
-    {
-        byte[] mask = { 0x12, 0x34, 0x56, 0x78 };
-        using var frame = new MemoryStream();
-        frame.WriteByte((byte)(0x80 | opcode));
-        if (payload.Length < 126)
-        {
-            frame.WriteByte((byte)(0x80 | payload.Length));
-        }
-        else
-        {
-            frame.WriteByte(0x80 | 126);
-            frame.WriteByte((byte)(payload.Length >> 8));
-            frame.WriteByte((byte)(payload.Length & 0xFF));
-        }
-        frame.Write(mask, 0, 4);
-        byte[] masked = new byte[payload.Length];
-        for (int i = 0; i < payload.Length; i++) masked[i] = (byte)(payload[i] ^ mask[i & 3]);
-        frame.Write(masked, 0, masked.Length);
-        WriteAll(stream, frame.ToArray());
     }
 }
