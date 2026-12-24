@@ -45,6 +45,7 @@ internal static class Program
             _failed++;
             Console.WriteLine("  FAIL  " + name);
             Console.WriteLine("        " + ex.GetType().Name + ": " + ex.Message.Replace("\r", "").Replace("\n", " | "));
+            if (Environment.GetEnvironmentVariable("REMOTE_HELPER_TEST_TRACE") == "1") Console.WriteLine(ex.StackTrace);
         }
     }
 
@@ -573,6 +574,8 @@ internal static class Program
                 try { NativeCred.DeleteGeneric(target); } catch { }
             }
         });
+
+        AdbVncTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");

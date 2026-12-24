@@ -23,6 +23,12 @@ def build(output: Path) -> Path:
     ]
     for name in ("index.html", "app.js", "i18n.js", "remote-core.js"):
         files.append((REPO / "app" / "ui" / name, "app/ui/" + name, 0o644))
+    for source in sorted((REPO / "app" / "vnc").rglob("*")):
+        if source.is_file():
+            files.append((source, source.relative_to(REPO).as_posix(), 0o644))
+    for name in ("adb", "NOTICE-platform-tools.txt"):
+        mode = 0o755 if name == "adb" else 0o644
+        files.append((ROOT / "remote_helper" / "vendor" / name, "remote_helper/vendor/" + name, mode))
     for source in sorted((ROOT / "remote_helper").glob("*.py")):
         files.append((source, "remote_helper/" + source.name, 0o644))
     for source in sorted((ROOT / "remote_helper" / "scripts").glob("*.sh")):

@@ -33,6 +33,7 @@ function mockServer(expectedToken, platform = 'windows') {
   window.__mock = store;
   const clone = v => JSON.parse(JSON.stringify(v));
   const commandFor = record => {
+    if (record.kind === 'adb-vnc') return 'adb -s ' + record.host + ' forward tcp:0 tcp:' + record.port;
     const host = record.host.includes(':') ? '[' + record.host + ']' : record.host;
     return (isLinux ? 'xfreerdp /v:' : 'mstsc /v:') + host + ':' + record.port;
   };
@@ -58,12 +59,12 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.7.0',
+      version: '1.8.0',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
     if (method === 'POST' && url === '/api/records') {
-      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -71,7 +72,7 @@ function mockServer(expectedToken, platform = 'windows') {
     if (method === 'POST' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
-      if (store.failConnect) return fail(500, 'LAUNCH_FAILED', isLinux ? 'FreeRDP 启动失败（模拟）。' : 'Windows 远程桌面启动失败（模拟）。');
+      if (store.failConnect) return fail(500, record.kind === 'adb-vnc' ? 'ADB_FORWARD_FAILED' : 'LAUNCH_FAILED', record.kind === 'adb-vnc' ? '无法建立测试用 ADB 端口转发。' : (isLinux ? 'FreeRDP 启动失败（模拟）。' : 'Windows 远程桌面启动失败（模拟）。'));
       if (record.autoPrepare) {
         const job = { id: 'prepare-' + (store.nextJob++), recordId: record.id, status: 'preparing', message: '正在连接设备并检查环境…', polls: 0 };
         store.jobs[job.id] = job;
@@ -79,7 +80,7 @@ function mockServer(expectedToken, platform = 'windows') {
       }
       record.lastConnectedAt = Date.now();
       record.useCount = (record.useCount || 0) + 1;
-      return reply(200, { ok: true, record: clone(record), command: commandFor(record) });
+      return reply(200, { ok: true, record: clone(record), command: commandFor(record), target: record.kind === 'adb-vnc' ? record.host : record.host + ':' + record.port });
     }
     m = /^\/api\/prepares\/([^/]+)$/.exec(url);
     if (method === 'GET' && m) {
@@ -247,7 +248,8 @@ async function main() {
     assert.equal(await count(c, '#nav .nav-item'), 6, '全部+置顶+四个已用分组');
     assert.equal(await count(c, '.hero-stat, #date-chip, #platform-foot, #hero-platform, #dlg-eyebrow, .dlg-eyebrow'), 0, '不展示统计栏、日期或英文眉题');
     assert.match(await text(c, '#cache-copy'), /记录与密码仅保存在本机/);
-    assert.equal(await text(c, '.hero h1'), '想连哪台设备？');
+    assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '不展示顶部提示块和“本机客户端”文案');
+    assert.equal(await ev(c, "document.body.innerText.includes('想连哪台设备') || document.body.innerText.includes('本机客户端')"), false);
     const call = (await calls(c))[0];
     assert.deepEqual(call, { method: 'GET', url: '/api/bootstrap', requestUrl: 'https://api.remote-helper.local/api/bootstrap', body: null, token: TOKEN, credentials: 'omit', cache: 'no-store' });
     assert.equal(await ev(c, "document.body.innerHTML.includes('demo-only-1')"), false, '公共数据中不应有原型明文密码');
@@ -302,6 +304,67 @@ async function main() {
     assert.equal(await text(c, '#list-count'), '6');
     assert.equal(await text(c, '#grid .add-tile b'), '添加设备');
     assert.equal(await count(c, '.card[data-id="new-1"] .tag-row'), 0, '未分组且未开自动准备时不额外占一行');
+  });
+
+  await scenario('RK 设备：ADB 序列号保存并连接、默认 5900、编辑锁定类型且不保存凭据', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.equal(await ev(c, "document.querySelector('#kind-rdp').classList.contains('active')"), true, '默认仍是 RDP');
+    await click(c, '#kind-adb-vnc');
+    assert.equal(await ev(c, "document.querySelector('#kind-adb-vnc').classList.contains('active')"), true);
+    assert.equal(await ev(c, "document.querySelector('#kind-rdp').disabled"), false, '新增时可切换类型');
+    assert.equal(await text(c, '#f-address-label'), 'ADB 序列号');
+    assert.equal(await text(c, '#f-port-label'), 'VNC 端口');
+    assert.equal(await ev(c, "document.querySelector('#f-address').placeholder"), '例如 0123456789ABCDEF');
+    assert.equal(await ev(c, "document.querySelector('#cred-row').hidden && document.querySelector('#auto-prepare-box').hidden && document.querySelector('#privacy-box').hidden"), true, 'RK 表单隐藏凭据与自动准备');
+    assert.match(await text(c, '#kind-hint'), /跟随 RK 端 Weston/);
+    await setInput(c, '#f-address', 'rk board');
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelector('#address-err').classList.contains('show')`, 'serial rejected');
+    assert.match(await text(c, '#address-err'), /ADB 序列号包含不支持的字符/);
+    assert.equal((await calls(c)).filter(x => x.method === 'POST').length, 0, '非法序列号不发请求');
+
+    await setInput(c, '#f-address', '0123456789ABCDEF');
+    await setInput(c, '#f-alias', 'RK 调试板');
+    await waitFor(c, `document.querySelector('#parse-row').textContent.includes('0123456789ABCDEF')`, 'serial preview');
+    assert.match(await text(c, '#parse-row'), /序列号[\s\S]*0123456789ABCDEF[\s\S]*VNC 端口[\s\S]*5900/);
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 6`, 'RK card added');
+    await waitFor(c, `document.querySelector('.toast[data-kind="launch"]') !== null`, 'RK launch toast');
+    const createdLog = await calls(c);
+    const post = createdLog.find(x => x.method === 'POST' && x.url === '/api/records');
+    assert.ok(post, '应保存 RK 记录');
+    assert.deepEqual(post.body, { alias: 'RK 调试板', host: '0123456789ABCDEF', port: 5900, kind: 'adb-vnc', username: '', password: '', group: '未分组', autoPrepare: false });
+    const connect = createdLog.find(x => x.method === 'POST' && x.url === '/api/records/new-1/connect');
+    assert.deepEqual(connect.body, { lang: 'zh' }, '连接时仅传语言，不传凭据');
+    const created = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.equal(created.kind, 'adb-vnc');
+    assert.equal(created.hasPassword, false);
+    assert.equal(created.autoPrepare, false);
+    assert.equal(await text(c, '.card[data-id="new-1"] .tag.vnc'), 'RK 设备');
+    assert.equal(await text(c, '.card[data-id="new-1"] .card-cred, .card[data-id="new-1"] .cred'), 'VNC 预览');
+    assert.match(await text(c, '.card[data-id="new-1"] .card-meta'), /USB ADB[\s\S]*内置 VNC · 跟随设备分辨率/);
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /已打开 RK 设备预览[\s\S]*内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发[\s\S]*adb -s 0123456789ABCDEF forward tcp:0 tcp:5900/);
+    assert.equal(await ev(c, "document.body.innerText.includes('undefined')"), false, '不渲染缺失字段');
+
+    await waitMs(c, 80);
+    await click(c, '[data-action="edit"][data-id="new-1"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit dialog open');
+    assert.equal(await ev(c, "document.querySelector('#kind-rdp').disabled && document.querySelector('#kind-adb-vnc').disabled"), true, '编辑时类型不可切换');
+    assert.equal(await ev(c, "document.querySelector('#kind-adb-vnc').classList.contains('active')"), true);
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), '0123456789ABCDEF');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '5900');
+    assert.equal(await ev(c, "document.querySelector('#f-password').value"), '');
+    await setInput(c, '#f-alias', 'RK 板卡');
+    await setInput(c, '#f-port', '5901');
+    await click(c, '#primary-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'RK edit saved');
+    const put = (await calls(c)).find(x => x.method === 'PUT');
+    assert.deepEqual(put.body, { alias: 'RK 板卡', host: '0123456789ABCDEF', port: 5901 }, '编辑只提交序列号、端口与别名');
+    assert.equal((await mockRecords(c)).find(r => r.id === 'new-1').port, 5901);
+    assert.equal(await text(c, '.card[data-id="new-1"] .card-alias'), 'RK 板卡');
   });
 
   await scenario('新增校验：非法地址与端口在客户端被拦下，不发写入请求', async open => {
@@ -503,7 +566,7 @@ async function main() {
     assert.equal(await text(c, '#platform-button'), 'Linux · FreeRDP');
     assert.equal(await count(c, '.seg button'), 1);
     assert.equal(await ev(c, "document.querySelector('#f-user').getAttribute('placeholder')"), '默认 nvidia');
-    assert.equal(await text(c, '.hero h1'), '想连哪台设备？');
+    assert.equal(await count(c, '.hero, .platform-box .cap'), 0, 'Linux 界面同样不展示顶部提示块和“本机客户端”文案');
     assert.equal(await count(c, '.hero-stat, #date-chip, #platform-foot, #hero-platform, #dlg-eyebrow'), 0);
     await click(c, '#new-btn');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
@@ -674,7 +737,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.7.0');
+    assert.equal(await text(c, '#about-version'), '1.8.0');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -865,7 +928,8 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('.lang-switch [data-language=\"zh\"]').getAttribute('aria-pressed')"), 'true');
     await switchLanguage(c, 'en');
     assert.equal(await text(c, '#list-title'), 'All devices');
-    assert.equal(await text(c, '.hero h1'), 'Which device do you want?');
+    assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '英文界面同样不展示顶部提示块和“本机客户端”文案');
+    assert.equal(await ev(c, "document.body.innerText.includes('Which device do you want') || document.body.innerText.includes('Local client')"), false);
     assert.equal(await text(c, '#reset-btn'), 'Exit app');
     assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文', '语言按钮本身的名称不翻译');
     assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
@@ -879,7 +943,7 @@ async function main() {
     console.log('Saved docs/workspace-en.png');
     await switchLanguage(c, 'zh');
     assert.equal(await text(c, '#list-title'), '全部设备');
-    assert.equal(await text(c, '.hero h1'), '想连哪台设备？');
+    assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '切回中文后顶部提示块仍不显示');
     assert.ok((await untranslated(c)).includes('新建连接'), '切回中文后原有界面文字恢复');
   });
 

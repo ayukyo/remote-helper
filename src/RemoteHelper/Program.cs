@@ -41,6 +41,7 @@ internal static class Program
             string staleRuntime = Path.Combine(backend.DataDir, "runtime.json");
             if (File.Exists(staleRuntime)) File.Delete(staleRuntime);
             Application.Run(new HostForm(backend, token));
+            backend.AdbVnc.CloseAll();
             backend.Log("STOP");
             return 0;
         }

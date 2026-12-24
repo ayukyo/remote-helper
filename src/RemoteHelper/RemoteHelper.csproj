@@ -9,10 +9,10 @@
     <AssemblyName>RemoteHelper</AssemblyName>
     <RootNamespace>RemoteHelper</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\remote-helper.ico</ApplicationIcon>
-    <Version>1.7.0</Version>
-    <AssemblyVersion>1.7.0.0</AssemblyVersion>
-    <FileVersion>1.7.0.0</FileVersion>
-    <InformationalVersion>1.7.0</InformationalVersion>
+    <Version>1.8.0</Version>
+    <AssemblyVersion>1.8.0.0</AssemblyVersion>
+    <FileVersion>1.8.0.0</FileVersion>
+    <InformationalVersion>1.8.0</InformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -40,5 +40,17 @@
     <EmbeddedResource Include="..\..\app\seed.json" LogicalName="RemoteHelper.Assets.seed.json" />
     <EmbeddedResource Include="..\..\assets\icon\remote-helper.ico" LogicalName="RemoteHelper.Assets.branding.app.ico" />
     <EmbeddedResource Include="..\..\assets\icon\remote-helper-256.png" LogicalName="RemoteHelper.Assets.branding.splash.png" />
+    <!-- RK / embedded preview: noVNC is embedded so the single EXE never needs network or host tools. -->
+    <EmbeddedResource Include="..\..\app\vnc\viewer.html" LogicalName="RemoteHelper.Assets.vnc.viewer.html" />
+    <EmbeddedResource Include="..\..\app\vnc\viewer.css" LogicalName="RemoteHelper.Assets.vnc.viewer.css" />
+    <EmbeddedResource Include="..\..\app\vnc\**\*.js">
+      <LogicalName>RemoteHelper.Assets.vnc.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\app\vnc\LICENSE.txt" LogicalName="RemoteHelper.Assets.vnc.LICENSE.txt" />
+    <EmbeddedResource Include="..\..\app\vnc\vendor\pako\LICENSE" LogicalName="RemoteHelper.Assets.vnc.vendor.pako.LICENSE" />
+    <!-- Bundled ADB used only for USB device identification and local port forwarding. -->
+    <EmbeddedResource Include="..\..\vendor\adb-windows\adb.exe" LogicalName="RemoteHelper.Assets.adb.adb.exe" />
+    <EmbeddedResource Include="..\..\vendor\adb-windows\AdbWinApi.dll" LogicalName="RemoteHelper.Assets.adb.AdbWinApi.dll" />
+    <EmbeddedResource Include="..\..\vendor\adb-windows\AdbWinUsbApi.dll" LogicalName="RemoteHelper.Assets.adb.AdbWinUsbApi.dll" />
   </ItemGroup>
 </Project>

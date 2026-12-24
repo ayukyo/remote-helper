@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import sys
+import threading
 import traceback
 import urllib.parse
 from pathlib import Path
@@ -122,11 +123,15 @@ class DesktopApp:
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="rh-api")
         self.window: Gtk.Window | None = None
         self.webview: WebKit2.WebView | None = None
+        self._vnc_windows: dict[Gtk.Window, dict[str, object]] = {}
         self._closed = False
         self._startup_error: str | None = None
         try:
             self.backend = backend or Backend(provisioner=SshProvisioner)
             self.backend.log("WINDOW_OPEN")
+            connector = getattr(self.backend, "adb_vnc", None)
+            if connector is not None:
+                connector.opener = self._open_vnc_viewer
         except Exception as exc:
             self._startup_error = "无法初始化本机连接存储：" + str(exc)
             traceback.print_exc()
@@ -277,6 +282,115 @@ class DesktopApp:
             self.window.close()
         return False
 
+    def _open_vnc_viewer(self, session) -> None:
+        """Create the embedded VNC window on the GTK thread and wait for the result.
+
+        Called by the backend worker while handling a connect request.  GTK work is
+        marshalled with GLib.idle_add; failures propagate to the backend response.
+        """
+        done = threading.Event()
+        result: dict[str, BaseException] = {}
+
+        def create() -> bool:
+            window = None
+            try:
+                if self._closed or self.window is None:
+                    raise RuntimeError("主窗口已关闭，无法打开内置 VNC 预览。")
+                window = Gtk.Window(title="Remote Helper · RK 预览 · " + session.alias)
+                window.set_role("remote-helper-vnc")
+                window.set_icon_name("remote-helper")
+                window.set_default_size(1200, 790)
+                window.set_size_request(640, 420)
+                window.set_transient_for(self.window)
+                window.set_destroy_with_parent(True)
+                window.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+                view = WebKit2.WebView()
+                settings = view.get_settings()
+                settings.set_enable_javascript(True)
+                settings.set_enable_developer_extras(os.environ.get("REMOTE_HELPER_DEVTOOLS") == "1")
+                for name, value in (("set_enable_media", False), ("set_enable_webgl", False),
+                                    ("set_allow_file_access_from_file_urls", False)):
+                    setter = getattr(settings, name, None)
+                    if setter:
+                        try:
+                            setter(value)
+                        except Exception:
+                            pass
+                parsed = urllib.parse.urlsplit(session.viewer_url)
+                origin = f"{parsed.scheme}://{parsed.netloc}"
+
+                def on_vnc_policy(_view, decision, decision_type, expected_origin=origin) -> bool:
+                    try:
+                        if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+                            uri = decision.get_navigation_action().get_request().get_uri()
+                            if uri != "about:blank" and not uri.startswith(expected_origin + "/"):
+                                decision.ignore()
+                                return True
+                        elif decision_type == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+                            decision.ignore()
+                            return True
+                    except Exception:
+                        try:
+                            decision.ignore()
+                        except Exception:
+                            pass
+                        return True
+                    return False
+
+                view.connect("decide-policy", on_vnc_policy)
+                window.add(view)
+                self._vnc_windows[window] = {"session": session, "view": view}
+                state = {"closed": False}
+
+                def request_close(win=window, closed=state):
+                    if closed["closed"]:
+                        return False
+                    closed["closed"] = True
+                    try:
+                        if not self._closed and win is not None:
+                            win.close()
+                    except Exception:
+                        pass
+                    return False
+
+                session.close_viewer = request_close
+
+                def on_destroy(win) -> None:
+                    state["closed"] = True
+                    entry = self._vnc_windows.pop(win, None)
+                    if entry is None:
+                        return
+                    if self.backend is not None:
+                        self.backend.log("VNC WINDOW_CLOSE serial=" + session.serial)
+                    try:
+                        session.dispose()
+                    except Exception:
+                        traceback.print_exc()
+
+                window.connect("destroy", on_destroy)
+                window.show_all()
+                view.load_uri(session.viewer_url)
+                if self.backend is not None:
+                    width, height = window.get_size()
+                    self.backend.log("VNC WINDOW_OPEN serial=%s size=%dx%d" % (session.serial, width, height))
+            except BaseException as exc:
+                result["error"] = exc
+                if window is not None:
+                    self._vnc_windows.pop(window, None)
+                    try:
+                        window.destroy()
+                    except Exception:
+                        pass
+            finally:
+                done.set()
+            return False
+
+        GLib.idle_add(create)
+        if not done.wait(12.0):
+            raise RuntimeError("打开内置 VNC 预览窗口超时。")
+        if "error" in result:
+            raise RuntimeError("打开内置 VNC 预览窗口失败：" + str(result["error"])) from result["error"]
+
     def _on_delete(self, *_args) -> bool:
         return False
 
@@ -284,6 +398,20 @@ class DesktopApp:
         self._closed = True
         if self.backend is not None:
             self.backend.log("WINDOW_CLOSE")
+        for window in list(self._vnc_windows):
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        self._vnc_windows.clear()
+        if self.backend is not None:
+            connector = getattr(self.backend, "adb_vnc", None)
+            close_all = getattr(connector, "close_all", None)
+            if close_all:
+                try:
+                    close_all()
+                except Exception:
+                    traceback.print_exc()
         self.pool.shutdown(wait=False, cancel_futures=True)
         Gtk.main_quit()
 

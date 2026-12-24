@@ -18,6 +18,8 @@ internal sealed class CredentialUnavailableException : Exception
 internal sealed class Record
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
+    /// <summary>连接类型："rdp"（默认，Windows 远程桌面）或 "adb-vnc"（RK 设备 USB ADB → VNC）。</summary>
+    [JsonPropertyName("kind")] public string Kind { get; set; } = Backend.RdpKind;
     [JsonPropertyName("alias")] public string Alias { get; set; } = "";
     [JsonPropertyName("host")] public string Host { get; set; } = "";
     [JsonPropertyName("port")] public int Port { get; set; } = 3389;
@@ -72,7 +74,9 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.7.0";
+    public const string AppVersion = "1.8.0";
+    public const string RdpKind = "rdp";
+    public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
     public const string ProjectUrl = "https://github.com/ayukyo/remote-helper";
     /// <summary>只读界面所在的虚拟源；由进程内资源拦截提供内嵌页面，不访问本地文件夹。</summary>
@@ -83,6 +87,7 @@ public sealed class Backend
 
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("RemoteHelper.Credential.v1");
     private static readonly Regex HostPattern = new(@"^[A-Za-z0-9._:\-]+$", RegexOptions.CultureInvariant);
+    private static readonly Regex AdbSerialPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$", RegexOptions.CultureInvariant);
     private static readonly Regex RecordRoute = new(@"^/api/records/([^/]+)(?:/(restore|connect))?$", RegexOptions.CultureInvariant);
     private static readonly Regex PrepareRoute = new(@"^/api/prepares/([^/]+)$", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions FileJson = new()
@@ -107,6 +112,7 @@ public sealed class Backend
     private readonly Func<string, int, CancellationToken, Task<bool>> _tcpProbe;
     private readonly IRemotePreparer _preparer;
     private readonly Action<string> _externalOpener;
+    internal AdbVncConnector AdbVnc { get; }
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
     private readonly VaultState _state;
@@ -114,7 +120,7 @@ public sealed class Backend
     public string DataDir { get; }
     public string LogPath => Path.Combine(DataDir, "logs", "host.log");
 
-    public Backend(
+    internal Backend(
         string dataDir,
         string token,
         string? seedPath = null,
@@ -123,7 +129,8 @@ public sealed class Backend
         Action<string>? credentialCleaner = null,
         Func<string, int, CancellationToken, Task<bool>>? tcpProbe = null,
         IRemotePreparer? preparer = null,
-        Action<string>? externalOpener = null)
+        Action<string>? externalOpener = null,
+        AdbVncConnector? adbVnc = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -135,6 +142,8 @@ public sealed class Backend
         _externalOpener = externalOpener ?? OpenExternal;
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
+        AdbVnc = adbVnc ?? new AdbVncConnector(DataDir);
+        AdbVnc.Log = Log;
         _state = LoadState(seedPath);
     }
 
@@ -193,12 +202,21 @@ public sealed class Backend
     private static void NormalizeLoaded(Record r)
     {
         r.Id ??= "";
+        if (r.Kind != AdbVncKind && r.Kind != RdpKind) r.Kind = RdpKind;
         r.Alias ??= "";
         r.Host ??= "";
         r.Username ??= "";
         r.Group ??= "未分组";
-        if (r.Port == 0) r.Port = 3389;
+        if (r.Port == 0) r.Port = r.Kind == AdbVncKind ? 5900 : 3389;
         r.CreatedAt = r.CreatedAt == 0 ? NowMs() : r.CreatedAt;
+    }
+
+    private static string NormalizeKind(string? value)
+    {
+        string kind = (value ?? string.Empty).Trim().ToLowerInvariant();
+        if (kind.Length == 0 || kind == RdpKind) return RdpKind;
+        if (kind == AdbVncKind) return AdbVncKind;
+        throw new ArgumentException("不支持的连接类型：" + value);
     }
 
     private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -279,9 +297,14 @@ public sealed class Backend
 
     private static void AssertRecordFields(Record record)
     {
+        if (record.Kind != RdpKind && record.Kind != AdbVncKind) throw new ArgumentException("不支持的连接类型。");
         if (string.IsNullOrWhiteSpace(record.Host) || record.Host.Length > 253)
-            throw new ArgumentException("主机地址不能为空，且不能超过 253 个字符。");
+            throw new ArgumentException(record.Kind == AdbVncKind
+                ? "ADB 设备标识（序列号）不能为空，且不能超过 253 个字符。"
+                : "主机地址不能为空，且不能超过 253 个字符。");
         record.Host = record.Host.Trim().Trim('[', ']');
+        if (record.Kind == AdbVncKind && !AdbSerialPattern.IsMatch(record.Host))
+            throw new ArgumentException("ADB 设备标识（序列号）格式不正确：仅支持字母、数字以及 . _ : -，且必须以字母或数字开头。");
         if (!HostPattern.IsMatch(record.Host)) throw new ArgumentException("主机地址包含不支持的字符。");
         if (record.Port < 1 || record.Port > 65535) throw InvalidPort();
 
@@ -290,11 +313,18 @@ public sealed class Backend
             if (value.Length > max) throw new ArgumentException(label + "过长。");
             if (value.Any(c => c <= 0x1F || c == 0x7F)) throw new ArgumentException(label + "包含控制字符。");
         }
+        if (record.Kind == AdbVncKind)
+        {
+            if (record.Username.Length > 0) throw new ArgumentException("USB ADB 远程连接使用设备序列号，不需要用户名。");
+            if (record.AutoPrepare) throw new ArgumentException("USB ADB 远程连接无需自动准备远程桌面。");
+            if (!string.IsNullOrEmpty(record.PasswordProtected)) throw new ArgumentException("USB ADB 远程连接不会保存密码。");
+        }
     }
 
     private static void AssertAutoPrepare(Record record, bool hasPassword)
     {
         if (!record.AutoPrepare) return;
+        if (record.Kind != RdpKind) throw new ArgumentException("只有 Windows 远程桌面（RDP）连接支持自动准备。");
         if (string.IsNullOrWhiteSpace(record.Username))
             throw new ArgumentException("开启自动准备前，请填写设备登录用户名。");
         if (!hasPassword)
@@ -311,6 +341,7 @@ public sealed class Backend
 
     private Record NewRecordFromData(JsonElement data, long now, string? id)
     {
+        string kind = NormalizeKind(GetString(data, "kind", RdpKind));
         string password = GetString(data, "password", "");
         string alias = GetString(data, "alias", "").Trim();
         string host = GetString(data, "host", "").Trim();
@@ -318,7 +349,16 @@ public sealed class Backend
         string group = GetString(data, "group", "").Trim();
         if (string.IsNullOrWhiteSpace(group)) group = "未分组";
 
-        int port = 3389;
+        if (kind == AdbVncKind)
+        {
+            if (GetString(data, "username", "").Trim().Length > 0)
+                throw new ArgumentException("USB ADB 远程连接使用设备序列号，不需要用户名。");
+            if (password.Length > 0) throw new ArgumentException("USB ADB 远程连接不需要密码，也不会保存密码。");
+            if (GetBool(data, "autoPrepare", false))
+                throw new ArgumentException("USB ADB 远程连接无需自动准备远程桌面。");
+        }
+
+        int port = kind == AdbVncKind ? 5900 : 3389;
         if (data.TryGetProperty("port", out JsonElement portEl))
         {
             if (portEl.ValueKind != JsonValueKind.Null && !(portEl.ValueKind == JsonValueKind.String && portEl.GetString() == ""))
@@ -328,10 +368,11 @@ public sealed class Backend
         var record = new Record
         {
             Id = string.IsNullOrEmpty(id) ? "r-" + Guid.NewGuid().ToString("N")[..12] : id,
+            Kind = kind,
             Alias = alias,
             Host = host,
             Port = port,
-            Username = GetString(data, "username", "").Trim(),
+            Username = kind == AdbVncKind ? "" : GetString(data, "username", "").Trim(),
             Group = group,
             Pinned = GetBool(data, "pinned", false),
             LastConnectedAt = null,
@@ -340,7 +381,7 @@ public sealed class Backend
             PasswordProtected = null,
             CredentialDeployed = false,
             CredentialTarget = null,
-            AutoPrepare = GetBool(data, "autoPrepare", false),
+            AutoPrepare = kind == AdbVncKind ? false : GetBool(data, "autoPrepare", false),
         };
         AssertRecordFields(record);
         AssertAutoPreparePassword(record, password);
@@ -371,6 +412,12 @@ public sealed class Backend
         if (HasActivePrepare(id)) throw new ArgumentException("该连接正在准备远程桌面，请等待完成后再修改。");
         Record original = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
         Record candidate = original.Clone();
+        if (patch.TryGetProperty("kind", out _))
+        {
+            string requested = NormalizeKind(GetString(patch, "kind", ""));
+            if (!string.Equals(requested, original.Kind, StringComparison.Ordinal))
+                throw new ArgumentException("连接类型创建后不能修改，请新建连接。");
+        }
         foreach (string field in new[] { "alias", "host", "port", "username", "group" })
         {
             if (!patch.TryGetProperty(field, out JsonElement el)) continue;
@@ -719,7 +766,7 @@ public sealed class Backend
 
     private static Dictionary<string, object?> PublicRecord(Record r) => new()
     {
-        ["id"] = r.Id, ["alias"] = r.Alias, ["host"] = r.Host, ["port"] = r.Port, ["username"] = r.Username,
+        ["id"] = r.Id, ["kind"] = r.Kind, ["alias"] = r.Alias, ["host"] = r.Host, ["port"] = r.Port, ["username"] = r.Username,
         ["group"] = r.Group, ["pinned"] = r.Pinned, ["lastConnectedAt"] = r.LastConnectedAt, ["useCount"] = r.UseCount,
         ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected), ["autoPrepare"] = r.AutoPrepare,
     };
@@ -768,7 +815,11 @@ public sealed class Backend
                 int status;
                 string code;
                 string display;
-                if (ex is CredentialUnavailableException)
+                if (ex is AdbVncException adbVncError)
+                {
+                    status = adbVncError.Status; code = adbVncError.Code; display = adbVncError.Message;
+                }
+                else if (ex is CredentialUnavailableException)
                 {
                     status = 409; code = "CREDENTIAL_UNAVAILABLE"; display = ex.Message;
                 }
@@ -876,8 +927,18 @@ public sealed class Backend
             }
             if (method == "POST" && action == "connect")
             {
-                using JsonDocument _ = ParseBody(body);
+                using JsonDocument connectDoc = ParseBody(body);
                 Record record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
+                if (record.Kind == AdbVncKind)
+                {
+                    string language = GetString(connectDoc.RootElement, "lang", "zh").StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en" : "zh";
+                    string adbCommand = AdbVnc.Connect(record.Host, record.Port, record.Alias, language);
+                    record.LastConnectedAt = NowMs();
+                    record.UseCount++;
+                    SaveState(_state);
+                    Log("POST /api/records/" + id + "/connect -> 200 adb-vnc serial=" + record.Host);
+                    return Json(200, new { ok = true, record = PublicRecord(record), command = adbCommand, target = record.Host });
+                }
                 if (record.AutoPrepare)
                 {
                     AssertAutoPrepare(record, !string.IsNullOrEmpty(record.PasswordProtected));

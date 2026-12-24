@@ -11,10 +11,7 @@
     '新建连接': 'New connection',
     '我的连接': 'My connections',
     '连接分类': 'Connection groups',
-    '本机客户端': 'Local client',
     '记录与密码仅保存在本机': 'Records and passwords stay on this device',
-    '想连哪台设备？': 'Which device do you want?',
-    '选择设备并连接。记录与密码保存在本机。': 'Choose a device and connect. Records and passwords stay on this device.',
     '搜索名称、地址或用户名…': 'Search by name, address, or username…',
     '搜索设备': 'Search devices',
     '清空搜索': 'Clear search',
@@ -257,7 +254,36 @@
     '无法加密并保存设备密码。': 'Couldn’t encrypt and save the device password.',
     '这条连接没有保存密码。': 'This connection has no saved password.',
     '加密这条记录所用的系统密钥库当前不可用。': 'The system keyring used to encrypt this connection is currently unavailable.',
-    '保存的密码无法解密；可能密钥库被重置或文件已更换。请编辑连接后重新保存密码。': 'The saved password can’t be decrypted; the keyring may have been reset or the file replaced. Edit this connection and save the password again.'
+    '保存的密码无法解密；可能密钥库被重置或文件已更换。请编辑连接后重新保存密码。': 'The saved password can’t be decrypted; the keyring may have been reset or the file replaced. Edit this connection and save the password again.',
+
+    // RK 设备（USB ADB · 内置 VNC）
+    '连接类型': 'Connection type',
+    'RK 设备预览': 'RK device preview',
+    'USB ADB · 内置 VNC': 'USB ADB · Built-in VNC',
+    'RK 设备': 'RK device',
+    '内置 VNC · 跟随设备分辨率': 'Built-in VNC · Device resolution',
+    'VNC 预览': 'VNC preview',
+    '已打开 RK 设备预览': 'RK device preview opened',
+    '内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发。': 'Built-in VNC preview opened. Closing the window releases the ADB port forward automatically.',
+    'ADB 序列号': 'ADB serial',
+    'VNC 端口': 'VNC port',
+    '序列号': 'Serial',
+    '例如 0123456789ABCDEF': 'e.g. 0123456789ABCDEF',
+    '例如 RK 调试板': 'e.g. RK dev board',
+    '通过 USB ADB 连接 RK 设备，并使用内置 VNC 预览。': 'Connect to an RK device over USB ADB with built-in VNC preview.',
+    'USB ADB 直连：填写 RK 板卡的 ADB 序列号。连接时自动通过本机 ADB 转发，并使用内置 VNC 预览；画面分辨率跟随 RK 端 Weston 设置，无需在 RK 上安装客户端。': 'Direct USB ADB: enter the RK board’s ADB serial. Remote Helper creates a local ADB port forward and opens the built-in VNC preview at the resolution configured on the RK device (Weston); no client is needed on the RK device.',
+    'ADB 序列号包含不支持的字符。': 'The ADB serial contains unsupported characters.',
+    'ADB 序列号包含不支持的字符。示例：0123456789ABCDEF': 'The ADB serial contains unsupported characters. Example: 0123456789ABCDEF',
+    '请填写 ADB 序列号': 'Enter the ADB serial',
+    '内置 ADB 工具不可用。请重新安装完整客户端，或确认安全软件没有隔离程序文件。': 'The built-in ADB tool is unavailable. Reinstall the full client, or check that security software has not quarantined app files.',
+    '没有找到这台 RK 设备。请确认 USB 线已连接、设备已开启 USB 调试（或 ADB 网络调试），并且 adb devices 能看到该序列号。': 'This RK device wasn’t found. Check the USB cable, that USB debugging (or ADB over network) is enabled, and that adb devices lists this serial.',
+    'RK 设备尚未授权这台电脑的 USB 调试。请在 RK 设备上确认授权弹窗，或检查设备 ADB 配置后重试。': 'The RK device hasn’t authorized USB debugging for this PC. Accept the authorization prompt on the device, or check its ADB settings, then try again.',
+    'RK 设备当前处于离线状态。请重新插拔 USB 线或重启设备的 ADB 服务后重试。': 'The RK device is offline. Reconnect the USB cable or restart ADB on the device, then try again.',
+    '无法通过 ADB 连接这台 RK 设备。请确认设备在线、USB 调试已开启且 ADB 驱动正常，然后重试。': 'Couldn’t connect to this RK device over ADB. Confirm that it is online, USB debugging is enabled, and the ADB driver works, then try again.',
+    '无法创建到 RK 设备 VNC（5900）的 ADB 端口转发。请确认设备上的 Weston VNC 已启动并监听相应端口。': 'Couldn’t create an ADB port forward to the RK device’s VNC service (5900). Check that Weston VNC is running and listening on that port.',
+    'ADB 命令执行超时，请检查 USB 连接后重试。': 'The ADB command timed out. Check the USB connection and try again.',
+    '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。': 'The local VNC preview service couldn’t start. Check the local 127.0.0.1 loopback network and firewall, then try again.',
+    '无法打开内置 VNC 预览窗口。请确认本机 WebView 组件可用，并查看本机日志。': 'Couldn’t open the built-in VNC preview window. Make sure the local WebView component is available and check the local logs.'
   };
 
   const patterns = [

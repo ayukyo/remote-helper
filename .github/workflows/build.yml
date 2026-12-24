@@ -100,13 +100,14 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Remote Helper ${{ steps.version.outputs.tag }}
           body: |
-            **v1.7.0 更新**
-            - 新增「关于」对话框：显示版本号、项目主页与许可证，项目主页由系统浏览器打开，后台只接受固定的项目地址。
-            - 精简界面文案，去掉冗余的引导语。
-            - 保留 1.6.0 的多语言共用界面与蓝底指针品牌图标。
+            **v1.8.0 更新**
+            - 新增「RK 设备（USB ADB）」连接类型：填写 ADB 序列号保存，一键完成 ADB 状态校验、动态转发并在应用内用内置 noVNC 预览 RK 桌面。
+            - Windows EXE 内置 Windows ADB 与 noVNC 资源，Linux 归档随包携带 Linux ADB；无需系统预装 adb 或 VNC Viewer。
+            - RK 预览默认 VNC 端口 5900，仅访问本机回环上的临时受控桥接；关闭预览释放转发。界面自动隐藏 RDP 专用选项，编辑时锁定连接类型；中英文文案同步。
+            - 保留 1.7.0 的关于对话框、1.6.0 的双语共用界面与蓝底指针品牌图标。
 
             Windows 10 / 11 x64 单文件自包含版本，无需安装 .NET 或 Node。
-            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持固定基线内的 Jetson Orin NX 无屏桌面。
+            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持固定基线内的 Jetson Orin NX 无屏桌面与 RK USB ADB 预览。
 
             - Windows：下载本页 Assets 中的 `RemoteHelper.exe` 后双击运行。
             - Linux：解压 `RemoteHelper-linux-x64.tar.gz` 后可直接运行 `./remote-helper`，或用 `./install.sh` 安装到当前用户目录；依赖与限制见仓库中的 Linux 说明。

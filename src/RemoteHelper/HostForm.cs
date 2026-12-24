@@ -29,6 +29,7 @@ public sealed class HostForm : Form
     private readonly Stopwatch _bootClock = Stopwatch.StartNew();
     private CoreWebView2Environment? _environment;
     private bool _pageReady;
+    private bool _closed;
     private bool _firstPaintLogged;
     private float _spinnerAngle;
 
@@ -39,6 +40,7 @@ public sealed class HostForm : Form
         using (var iconBytes = new MemoryStream(EmbeddedAssets.ReadApplicationIcon(), writable: false))
         using (var source = new Icon(iconBytes))
             Icon = (Icon)source.Clone();
+        _backend.AdbVnc.ViewerOpener = OpenVncViewer;
         Text = "Remote Helper · 远程桌面工作台";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
@@ -67,10 +69,23 @@ public sealed class HostForm : Form
         };
         FormClosed += (_, _) =>
         {
+            _closed = true;
             _bootTimer.Stop();
             _bootTimer.Dispose();
             try { _webView.Dispose(); } catch { }
+            try { _backend.AdbVnc.CloseAll(); } catch (Exception ex) { _backend.Log("ADB-VNC close on exit failed: " + ex.Message); }
         };
+    }
+
+    private void OpenVncViewer(AdbVncSession session)
+    {
+        CoreWebView2Environment? environment = _environment;
+        if (environment is null || _closed || IsDisposed || Disposing)
+            throw new AdbVncException(503, "VNC_VIEWER_UNAVAILABLE", "界面尚未就绪，请稍后重试。");
+        var form = new VncViewerForm(session, environment, _backend.Log);
+        session.CloseViewer = form.RequestClose;
+        form.Show(this);
+        _backend.Log("VNC WINDOW opened serial=" + session.Serial + " size=" + form.Width + "x" + form.Height);
     }
 
     /// <summary>
@@ -390,6 +405,9 @@ public sealed class HostForm : Form
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "Internal Server Error",
     };
 }

@@ -22,10 +22,13 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .adb_vnc import AdbVncConnector, AdbVncError
 from .rdp import FreeRdpLauncher, LaunchError, display_host
 from .vault import SecretVault, VaultUnavailable
 
 PROJECT_URL = "https://github.com/ayukyo/remote-helper"
+RDP_KIND = "rdp"
+ADB_VNC_KIND = "adb-vnc"
 
 
 def _open_external(url: str) -> None:
@@ -33,8 +36,17 @@ def _open_external(url: str) -> None:
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 _HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
+_ADB_SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
 _RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect))?$")
 _PREPARE_ROUTE = re.compile(r"^/api/prepares/([^/]+)$")
+
+
+def _normalize_kind(value: Any) -> str:
+    if value in (None, ""):
+        return RDP_KIND
+    if value == RDP_KIND or value == ADB_VNC_KIND:
+        return value
+    raise ValueError("不支持的连接类型：" + str(value))
 
 
 class BackendError(Exception):
@@ -62,6 +74,7 @@ def _json(status: int, payload: Any, shutdown: bool = False) -> ApiResponse:
 def public_record(record: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": record["id"], "alias": record["alias"], "host": record["host"], "port": record["port"],
+        "kind": record.get("kind", RDP_KIND),
         "username": record.get("username", ""), "group": record.get("group", "未分组"),
         "pinned": bool(record.get("pinned", False)), "lastConnectedAt": record.get("lastConnectedAt"),
         "useCount": int(record.get("useCount", 0)), "createdAt": record["createdAt"],
@@ -86,7 +99,7 @@ def _parse_port(value: Any) -> int:
 class Backend:
     def __init__(self, data_dir: str | os.PathLike[str] | None = None, *, launcher: Any = None,
                  vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None,
-                 opener: Any = None):
+                 opener: Any = None, adb_vnc: Any = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -106,6 +119,7 @@ class Backend:
         self.vault = vault or SecretVault(self.data_dir, vault_mode)
         self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
         self.opener = opener or _open_external
+        self.adb_vnc = adb_vnc if adb_vnc is not None else AdbVncConnector(self.data_dir, log=self.log)
         if provisioner is None:
             from .provisioner import SshProvisioner
             provisioner = SshProvisioner(self.data_dir)
@@ -141,6 +155,17 @@ class Backend:
             for item in loaded["records"]:
                 if not isinstance(item, dict) or not all(k in item for k in ("id", "host", "port", "createdAt")):
                     raise ValueError("incomplete record")
+                kind = item.get("kind")
+                if kind not in (RDP_KIND, ADB_VNC_KIND):
+                    item["kind"] = RDP_KIND
+                if item["kind"] == ADB_VNC_KIND:
+                    if not int(item.get("port") or 0):
+                        item["port"] = 5900
+                    item["username"] = ""
+                    item["secret"] = None
+                    item["autoPrepare"] = False
+                else:
+                    item["port"] = int(item.get("port") or 3389)
             self._state = loaded
         except Exception as exc:
             raise RuntimeError("无法读取本机连接记录；请检查 records.json 是否损坏或权限不足。") from exc
@@ -181,10 +206,16 @@ class Backend:
 
     def _assert_fields(self, record: dict[str, Any]) -> None:
         record["host"] = record["host"].strip().strip("[]")
-        if not record["host"] or len(record["host"]) > 253:
-            raise ValueError("主机地址不能为空，且不能超过 253 个字符。")
-        if not _HOST.fullmatch(record["host"]):
-            raise ValueError("主机地址包含不支持的字符。")
+        kind = _normalize_kind(record.get("kind"))
+        record["kind"] = kind
+        if kind == ADB_VNC_KIND:
+            if not _ADB_SERIAL.fullmatch(record["host"]):
+                raise ValueError("ADB 设备标识（序列号）格式不正确：仅支持字母、数字以及 . _ : -，且必须以字母或数字开头。")
+        else:
+            if not record["host"] or len(record["host"]) > 253:
+                raise ValueError("主机地址不能为空，且不能超过 253 个字符。")
+            if not _HOST.fullmatch(record["host"]):
+                raise ValueError("主机地址包含不支持的字符。")
         record["port"] = _parse_port(record["port"])
         for key, maximum, label in (("alias", 80, "连接名称"), ("username", 256, "用户名"), ("group", 30, "分组")):
             value = record.get(key, "")
@@ -192,10 +223,19 @@ class Backend:
                 raise ValueError(label + "过长。")
             if any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in value):
                 raise ValueError(label + "包含控制字符。")
+        if kind == ADB_VNC_KIND:
+            if record.get("username", "").strip():
+                raise ValueError("USB ADB 远程连接不使用用户名，请留空。")
+            if record.get("secret"):
+                raise ValueError("USB ADB 远程连接不使用密码，请留空。")
+            if record.get("autoPrepare"):
+                raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
 
     def _assert_auto_prepare(self, record: dict[str, Any]) -> None:
         if not record.get("autoPrepare"):
             return
+        if record.get("kind", RDP_KIND) != RDP_KIND:
+            raise ValueError("只有 Windows 远程桌面（RDP）连接支持自动准备。")
         if not record.get("username", "").strip():
             raise ValueError("开启自动准备前，请填写设备登录用户名。")
         if not record.get("secret"):
@@ -210,18 +250,30 @@ class Backend:
             raise ValueError("自动准备目前仅支持默认的 RDP 端口 3389。")
 
     def _new_record(self, data: dict[str, Any]) -> dict[str, Any]:
+        kind = _normalize_kind(data.get("kind"))
         host = self._text(data, "host").strip()
         alias = self._text(data, "alias").strip() or host
         group = self._text(data, "group").strip() or "未分组"
         password = self._text(data, "password")
+        username = self._text(data, "username").strip()
+        auto_prepare = bool(data.get("autoPrepare", False))
         if len(password) > 1024:
             raise ValueError("密码过长。")
+        if kind == ADB_VNC_KIND:
+            if username:
+                raise ValueError("USB ADB 远程连接不使用用户名，请留空。")
+            if password:
+                raise ValueError("USB ADB 远程连接不使用密码，请留空。")
+            if auto_prepare:
+                raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
+        default_port = 5900 if kind == ADB_VNC_KIND else 3389
         record: dict[str, Any] = {
             "id": "r-" + uuid.uuid4().hex[:12], "alias": alias, "host": host,
-            "port": _parse_port(data["port"]) if data.get("port") not in (None, "") else 3389,
-            "username": self._text(data, "username").strip(), "group": group,
+            "kind": kind,
+            "port": _parse_port(data["port"]) if data.get("port") not in (None, "") else default_port,
+            "username": username if kind == RDP_KIND else "", "group": group,
             "pinned": bool(data.get("pinned", False)), "lastConnectedAt": None, "useCount": 0,
-            "createdAt": now_ms(), "secret": None, "autoPrepare": bool(data.get("autoPrepare", False)),
+            "createdAt": now_ms(), "secret": None, "autoPrepare": auto_prepare if kind == RDP_KIND else False,
         }
         self._assert_fields(record)
         if password:
@@ -240,24 +292,42 @@ class Backend:
             raise ValueError("该连接正在准备远程桌面，请等待完成后再修改。")
         record = self._find(record_id)
         candidate = dict(record)
-        for field in ("alias", "host", "username", "group"):
+        kind = record.get("kind", RDP_KIND)
+        if "kind" in patch and _normalize_kind(patch["kind"]) != kind:
+            raise ValueError("连接类型创建后不可修改。")
+        candidate["kind"] = kind
+        for field in ("alias", "host", "group"):
             if field in patch:
                 candidate[field] = self._text(patch, field).strip()
         if "port" in patch:
             candidate["port"] = patch["port"]
         if "pinned" in patch:
             candidate["pinned"] = bool(patch["pinned"])
-        if "autoPrepare" in patch:
-            candidate["autoPrepare"] = bool(patch["autoPrepare"])
+        if kind == ADB_VNC_KIND:
+            if "username" in patch and self._text(patch, "username").strip():
+                raise ValueError("USB ADB 远程连接不使用用户名，请留空。")
+            if "password" in patch and self._text(patch, "password"):
+                raise ValueError("USB ADB 远程连接不使用密码，请留空。")
+            if "autoPrepare" in patch and bool(patch["autoPrepare"]):
+                raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
+            candidate["username"] = ""
+            candidate["autoPrepare"] = False
+            candidate["secret"] = None
+        else:
+            for field in ("alias", "host", "username", "group"):
+                if field in patch:
+                    candidate[field] = self._text(patch, field).strip()
+            if "autoPrepare" in patch:
+                candidate["autoPrepare"] = bool(patch["autoPrepare"])
+            if "password" in patch:
+                password = self._text(patch, "password")
+                if len(password) > 1024:
+                    raise ValueError("密码过长。")
+                candidate["secret"] = self.vault.protect(password) if password else None
         if not candidate["alias"]:
             candidate["alias"] = candidate["host"]
         if not candidate["group"]:
             candidate["group"] = "未分组"
-        if "password" in patch:
-            password = self._text(patch, "password")
-            if len(password) > 1024:
-                raise ValueError("密码过长。")
-            candidate["secret"] = self.vault.protect(password) if password else None
         self._assert_fields(candidate)
         if candidate["host"] != record["host"]:
             candidate.pop("sshHostKey", None)
@@ -281,8 +351,21 @@ class Backend:
         active = getattr(self.provisioner, "has_active", None)
         return bool(active(record_id)) if active else False
 
-    def _connect(self, record_id: str) -> ApiResponse:
+    def _connect(self, record_id: str, body: dict[str, Any] | None = None) -> ApiResponse:
         record = self._find(record_id)
+        if record.get("kind") == ADB_VNC_KIND:
+            requested = (body or {}).get("lang", "")
+            language = "en" if isinstance(requested, str) and requested.lower().startswith("en") else "zh"
+            try:
+                command = self.adb_vnc.connect(record["host"], int(record["port"]), record["alias"], language)
+            except AdbVncError as exc:
+                self.log("ADB-VNC_CONNECT_FAILED record=%s code=%s status=%s" % (record["id"], exc.code, exc.status))
+                raise BackendError(exc.status, exc.code, str(exc)) from exc
+            record["lastConnectedAt"] = now_ms()
+            record["useCount"] = int(record.get("useCount", 0)) + 1
+            self._save()
+            self.log("ADB-VNC_CONNECT record=%s serial=%s" % (record["id"], record["host"]))
+            return _json(200, {"ok": True, "record": public_record(record), "command": command, "target": record["host"]})
         if record.get("autoPrepare"):
             if self.provisioner is None:
                 raise BackendError(409, "AUTO_PREPARE_UNSUPPORTED", "当前 Linux 版暂不支持自动准备远程桌面。请关闭自动准备并直接连接一台已启用 RDP 的设备。")
@@ -304,6 +387,8 @@ class Backend:
             return result
 
     def _launch_record(self, record: dict[str, Any]) -> ApiResponse:
+        if record.get("kind") == ADB_VNC_KIND:
+            raise BackendError(400, "INVALID_ARGUMENT", "USB ADB 连接需要通过内置 VNC 预览打开。")
         password = self._password(record, required=False)
         username = record.get("username", "").strip() or getpass.getuser()
         try:
@@ -379,6 +464,9 @@ class Backend:
                     "defaultUsername": getpass.getuser(), "records": [public_record(r) for r in self._state["records"]],
                 })
         if method == "POST" and path == "/api/shutdown":
+            close_all = getattr(self.adb_vnc, "close_all", None)
+            if close_all:
+                close_all()
             return _json(200, {"ok": True}, shutdown=True)
         if method == "POST" and path == "/api/open-project":
             try:
@@ -425,7 +513,7 @@ class Backend:
                     self.log("RESTORE record=%s" % record_id)
                     return _json(200, {"ok": True, "record": public_record(restored)})
                 if method == "POST" and action == "connect":
-                    response = self._connect(record_id)
+                    response = self._connect(record_id, body)
                     self.log("CONNECT record=%s -> %s" % (record_id, response.status))
                     return response
         if method == "POST" and path == "/api/records":

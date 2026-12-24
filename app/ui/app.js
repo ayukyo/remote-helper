@@ -53,6 +53,9 @@
     formErr: $('form-err'), primaryLabel: $('primary-label'), saveOnly: $('save-only'), toastLayer: $('toast-layer'),
     primaryBtn: $('primary-btn'), cancelBtn: $('cancel-btn'), dlgClose: $('dlg-close'),
     clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password'), fAutoPrepare: $('f-auto-prepare'),
+    kindRdp: $('kind-rdp'), kindAdb: $('kind-adb-vnc'), kindHint: $('kind-hint'),
+    fAddressLabel: $('f-address-label'), fAliasLabel: $('f-alias-label'), fPortLabel: $('f-port-label'),
+    credRow: $('cred-row'), autoPrepareBox: $('auto-prepare-box'), privacyBox: $('privacy-box'),
     failureLayer: $('failure-layer'), failureTitle: $('failure-title'), failureContext: $('failure-context'),
     failureReason: $('failure-reason'), failureHint: $('failure-hint'), failureCode: $('failure-code'),
     failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
@@ -114,6 +117,8 @@
   function getRecord(id) { return state.records.find(r => r.id === id) || null; }
   function sortedRecords() { return RH.sortRecords(state.records); }
   function hostForDisplay(host) { return String(host).includes(':') ? '[' + host + ']' : String(host); }
+  function isVncRecord(record) { return !!record && record.kind === 'adb-vnc'; }
+  const ADB_SERIAL = /^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$/;
 
   // ── 图标（与原型共用线性图标语言）────────────────────
   const PATHS = {
@@ -176,13 +181,15 @@
   // ── 卡片 ─────────────────────────────────────────────
   function cardHtml(r, entering) {
     const c = RH.hueIndex(r) % 6;
+    const isVnc = isVncRecord(r);
     const hasCred = !!r.hasPassword;
     const active = r.id === state.selectedId;
     const launching = r.id === state.launchingId;
     const port = r.port === RH.DEFAULT_PORT ? '' : ':' + r.port;
     const tags = [];
+    if (isVnc) tags.push('<span class="tag vnc">RK 设备</span>');
     if (r.group && r.group !== '未分组') tags.push('<span class="tag' + (r.group === '开发板' ? ' blue' : '') + '">' + esc(r.group) + '</span>');
-    if (r.autoPrepare) tags.push('<span class="tag blue" title="缺少远程桌面时自动经 SSH 准备">自动准备</span>');
+    if (!isVnc && r.autoPrepare) tags.push('<span class="tag blue" title="缺少远程桌面时自动经 SSH 准备">自动准备</span>');
     const tagRow = tags.length ? '<div class="tag-row">' + tags.join('') + '</div>' : '';
     return '<article role="listitem" tabindex="-1" class="card' + (active ? ' active' : '') + (r.pinned ? ' pinned' : '') + (entering ? ' entering' : '') + '" data-id="' + esc(r.id) + '" aria-label="' + esc(r.alias) + (I18n.language === 'en' ? ', ' : '，') + esc(r.host) + '">' +
       '<div class="card-top">' +
@@ -196,10 +203,10 @@
         '</div>' +
       '</div>' +
       '<div class="card-addr">' + icon('globe', 14) + '<span>' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span></div>' +
-      '<div class="card-meta"><span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span></div>' +
+      '<div class="card-meta">' + (isVnc ? '<span class="u">USB ADB</span><span class="dot"></span><span>内置 VNC · 跟随设备分辨率</span>' : '<span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span>') + '</div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
-          '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'key', 11) + (hasCred ? '已存密码' : '未存密码') + '</span>' +
+          (isVnc ? '<span class="cred adb">' + icon('monitor', 11) + 'VNC 预览</span>' : '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'key', 11) + (hasCred ? '已存密码' : '未存密码') + '</span>') +
           '<span class="when">' + esc(RH.relativeTime(r.lastConnectedAt, undefined, I18n.language)) + '</span>' +
         '</div>' +
         '<button type="button" class="connect-btn" data-action="connect" data-id="' + esc(r.id) + '"' + (launching ? ' disabled' : '') + '>' + (launching ? '<span class="spin"></span>' + (r.id === state.preparingId ? '准备中' : '启动中') : '连接' + icon('arrow', 14, 2.3)) + '</button>' +
@@ -310,6 +317,15 @@
     }
     if (code === 'CREDENTIAL_UNAVAILABLE') return nativePlatform.linux ? '请确认当前用户仍能访问密钥环或私有密钥文件（~/.local/share/remote-helper）；如果系统密钥环已更换，请重新保存该连接的密码。' : '请确认当前 Windows 用户可以保存凭据，然后重试；也可以清除已保存的密码，改由 Windows 安全提示输入。';
     if (code === 'LAUNCH_FAILED' || code === 'RDP_CLIENT_ERROR') return nativePlatform.linux ? '请确认已安装 FreeRDP 且当前是图形桌面会话（DISPLAY 或 WAYLAND_DISPLAY 可用），然后重试；也可查看 data 目录中的 logs/freerdp.log。' : '请确认这台电脑可以正常运行 Windows 远程桌面（mstsc.exe），然后重试。';
+    if (code === 'ADB_UNAVAILABLE') return '内置 ADB 工具不可用。请重新安装完整客户端，或确认安全软件没有隔离程序文件。';
+    if (code === 'ADB_DEVICE_NOT_FOUND') return '没有找到这台 RK 设备。请确认 USB 线已连接、设备已开启 USB 调试（或 ADB 网络调试），并且 adb devices 能看到该序列号。';
+    if (code === 'ADB_UNAUTHORIZED') return 'RK 设备尚未授权这台电脑的 USB 调试。请在 RK 设备上确认授权弹窗，或检查设备 ADB 配置后重试。';
+    if (code === 'ADB_OFFLINE') return 'RK 设备当前处于离线状态。请重新插拔 USB 线或重启设备的 ADB 服务后重试。';
+    if (code === 'ADB_DEVICE_UNAVAILABLE') return '无法通过 ADB 连接这台 RK 设备。请确认设备在线、USB 调试已开启且 ADB 驱动正常，然后重试。';
+    if (code === 'ADB_FORWARD_FAILED') return '无法创建到 RK 设备 VNC（5900）的 ADB 端口转发。请确认设备上的 Weston VNC 已启动并监听相应端口。';
+    if (code === 'ADB_TIMEOUT') return 'ADB 命令执行超时，请检查 USB 连接后重试。';
+    if (code === 'VNC_START_FAILED') return '本机 VNC 预览服务启动失败。请检查本机 127.0.0.1 回环网络与防火墙后重试。';
+    if (code === 'VNC_VIEWER_FAILED') return '无法打开内置 VNC 预览窗口。请确认本机 WebView 组件可用，并查看本机日志。';
     return '请检查设备是否开机、网络是否可达，以及远程桌面是否已开启，然后重试。';
   }
   function showConnectionFailure(err, title, record) {
@@ -321,7 +337,7 @@
     const message = (err && err.message) || '发生未知错误，请重试。';
     failure.recordId = record ? record.id : null;
     els.failureTitle.textContent = title || '连接失败';
-    els.failureContext.textContent = record ? record.alias + '  ·  ' + (record.username || 'Administrator') + ' @ ' + hostForDisplay(record.host) + ':' + record.port : '';
+    els.failureContext.textContent = record ? (isVncRecord(record) ? record.alias + '  ·  USB ADB  ·  ' + hostForDisplay(record.host) + ':' + record.port : record.alias + '  ·  ' + (record.username || 'Administrator') + ' @ ' + hostForDisplay(record.host) + ':' + record.port) : '';
     els.failureReason.textContent = message;
     els.failureHint.textContent = failureHint(code, title);
     els.failureCode.textContent = '错误代码  ' + code;
@@ -390,9 +406,10 @@
 
   // ── 连接：由应用后台交给系统远程桌面客户端 ───
   function launchToastHtml(record, command) {
-    const hint = record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>');
+    const isVnc = isVncRecord(record);
+    const hint = isVnc ? '<div class="toast-sub">内置 VNC 预览已打开；关闭窗口后将自动释放 ADB 端口转发。</div>' : (record.hasPassword ? '' : (nativePlatform.linux ? '<div class="toast-sub">未保存密码，请在 FreeRDP 登录窗口中输入凭据。</div>' : '<div class="toast-sub">未保存密码，请在 Windows 安全提示中输入凭据。</div>'));
     return '<div class="toast-row"><div class="toast-ico blue">' + icon('arrow', 16, 2.3) + '</div>' +
-      '<div class="toast-body"><div class="toast-title">已启动 ' + desktopName() + '</div>' +
+      '<div class="toast-body"><div class="toast-title">' + (isVnc ? '已打开 RK 设备预览' : '已启动 ' + desktopName()) + '</div>' +
       '<div class="toast-sub" data-no-translate>' + esc(record.alias) + ' · ' + esc(record.host) + ':' + record.port + '</div>' + hint + '</div>' +
       '<button type="button" class="toast-close" data-toast="close" aria-label="关闭通知">' + icon('close', 13, 2.2) + '</button></div>' +
       '<details class="toast-details"><summary>启动命令</summary><div class="toast-cmd"><code>' + esc(command) + '</code><button type="button" data-copy-cmd="' + esc(command) + '">复制命令</button></div></details>';
@@ -433,7 +450,8 @@
     render();
     let errorTitle = '连接失败';
     try {
-      const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/connect', {});
+      const connectBody = isVncRecord(record) ? { lang: I18n.language === 'en' ? 'en' : 'zh' } : {};
+      const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/connect', connectBody);
       if (data.preparing) {
         errorTitle = '环境准备失败';
         const preparingToast = showPrepareToast(record);
@@ -609,16 +627,68 @@
     const user = withUsername !== false && record.username ? record.username + '@' : '';
     return user + host + ':' + record.port;
   }
+  function setFormKind(kind, locked) {
+    const vnc = kind === 'adb-vnc';
+    if (state.form) state.form.kind = vnc ? 'adb-vnc' : 'rdp';
+    els.kindRdp.classList.toggle('active', !vnc);
+    els.kindAdb.classList.toggle('active', vnc);
+    els.kindRdp.setAttribute('aria-pressed', String(!vnc));
+    els.kindAdb.setAttribute('aria-pressed', String(vnc));
+    els.kindRdp.disabled = !!locked;
+    els.kindAdb.disabled = !!locked;
+    els.credRow.hidden = vnc;
+    els.autoPrepareBox.hidden = vnc;
+    els.privacyBox.hidden = vnc;
+    if (vnc) els.clearPwRow.classList.remove('show');
+    els.fAddressLabel.textContent = vnc ? 'ADB 序列号' : '设备地址';
+    els.fAddress.placeholder = vnc ? '例如 0123456789ABCDEF' : 'demo@192.0.2.47 或 demo:密码@192.0.2.47';
+    els.fPortLabel.textContent = vnc ? 'VNC 端口' : '端口';
+    els.fPort.placeholder = vnc ? '5900' : '3389';
+    els.fAlias.placeholder = vnc ? '例如 RK 调试板' : '留空则用地址';
+    els.kindHint.textContent = vnc ? 'USB ADB 直连：填写 RK 板卡的 ADB 序列号。连接时自动通过本机 ADB 转发，并使用内置 VNC 预览；画面分辨率跟随 RK 端 Weston 设置，无需在 RK 上安装客户端。' : '';
+    els.kindHint.classList.toggle('show', vnc);
+    if (state.form && state.form.mode === 'add') {
+      els.dlgSub.hidden = false;
+      els.dlgSub.textContent = vnc ? '通过 USB ADB 连接 RK 设备，并使用内置 VNC 预览。' : '填写设备地址，其他项可选填。';
+    }
+  }
+  function switchFormKind(kind) {
+    if (!state.form || state.form.mode !== 'add' || state.busy || state.form.kind === kind) return;
+    setFormKind(kind, false);
+    els.formErr.textContent = '';
+    els.addressErr.classList.remove('show');
+    els.fAddress.classList.remove('invalid');
+    els.fPort.classList.remove('invalid');
+    els.fAddress.value = '';
+    els.fPort.value = '';
+    els.fUser.value = '';
+    els.fPassword.value = '';
+    els.fAutoPrepare.checked = false;
+    els.fPassword.type = 'password';
+    els.peek.textContent = '显示';
+    parsePreview();
+    els.fAddress.focus();
+  }
   function parsePreview(options) {
     const sync = !!options && options.sync === true;
     const raw = els.fAddress.value.trim();
-    const parsed = raw ? RH.parseAddress(raw) : null;
+    const isVnc = !!(state.form && state.form.kind === 'adb-vnc');
     els.fAddress.classList.remove('invalid');
     els.addressErr.classList.remove('show');
     if (!raw) {
       els.parseRow.innerHTML = '';
       return null;
     }
+    if (isVnc) {
+      if (!ADB_SERIAL.test(raw)) {
+        els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">ADB 序列号包含不支持的字符。</span>';
+        return null;
+      }
+      const portText = els.fPort.value.trim() || '5900';
+      els.parseRow.innerHTML = '<span class="chip mono"><b>序列号</b>' + esc(raw) + '</span><span class="chip"><b>VNC 端口</b>' + esc(portText) + '</span>';
+      return { host: raw, port: Number(portText) || 5900, username: '', password: '' };
+    }
+    const parsed = raw ? RH.parseAddress(raw) : null;
     if (!parsed) {
       els.parseRow.innerHTML = '<span class="hint" style="color:#cf3b22">无法识别这个地址。格式：用户@主机。</span>';
       return null;
@@ -647,7 +717,8 @@
     const recordId = opts.recordId || null;
     const rec = recordId ? getRecord(recordId) : null;
     if (mode === 'edit' && !rec) return;
-    state.form = { mode: mode, recordId: recordId };
+    const initialKind = mode === 'edit' && rec ? (isVncRecord(rec) ? 'adb-vnc' : 'rdp') : (opts.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp');
+    state.form = { mode: mode, recordId: recordId, kind: initialKind };
     els.formErr.textContent = '';
     els.fAddress.classList.remove('invalid');
     els.fAlias.classList.remove('invalid');
@@ -659,16 +730,17 @@
     els.clearPw.checked = false;
     els.clearPwRow.classList.remove('show');
     els.fAutoPrepare.checked = false;
+    setFormKind(initialKind, mode === 'edit');
     if (mode === 'edit' && rec) {
       els.dlgTitle.textContent = '编辑连接';
       els.dlgSub.hidden = true;
-      els.fAddress.value = addressFor(rec);
+      els.fAddress.value = isVncRecord(rec) ? rec.host : addressFor(rec);
       els.fAlias.value = rec.alias;
       els.fPort.value = rec.port;
       els.fUser.value = rec.username || '';
       els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '';
       els.fPassword.placeholder = rec.hasPassword ? '留空则保持原密码' : '可留空，之后需要时再输入';
-      els.clearPwRow.classList.toggle('show', !!rec.hasPassword);
+      els.clearPwRow.classList.toggle('show', !isVncRecord(rec) && !!rec.hasPassword);
       els.fAutoPrepare.checked = !!rec.autoPrepare;
       els.primaryLabel.dataset.idle = '保存修改';
       els.saveOnly.style.display = 'none';
@@ -677,11 +749,11 @@
       els.dlgTitle.textContent = '添加设备';
       els.dlgSub.hidden = false;
       els.dlgSub.textContent = '填写设备地址，其他项可选填。';
-      els.fAddress.value = pre ? addressFor(pre, true) : '';
+      els.fAddress.value = pre ? (initialKind === 'adb-vnc' ? pre.host : addressFor(pre, true)) : '';
       els.fAlias.value = pre && pre.alias ? pre.alias : '';
-      els.fPort.value = pre ? pre.port : '';
-      els.fUser.value = pre ? (pre.username || '') : '';
-      els.fPassword.value = pre && pre.password ? pre.password : '';
+      els.fPort.value = initialKind === 'adb-vnc' ? '' : (pre ? pre.port : '');
+      els.fUser.value = initialKind === 'adb-vnc' ? '' : (pre ? (pre.username || '') : '');
+      els.fPassword.value = initialKind === 'adb-vnc' ? '' : (pre && pre.password ? pre.password : '');
       els.pwHint.textContent = '';
       els.fPassword.placeholder = '可留空，之后需要时再输入';
       els.primaryLabel.dataset.idle = '保存并连接';
@@ -711,15 +783,29 @@
     if (!state.form || state.busy || !state.ready || state.fatal) return;
     const mode = state.form.mode;
     const recordId = state.form.recordId;
+    const kind = state.form.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp';
+    const vnc = kind === 'adb-vnc';
     const raw = els.fAddress.value.trim();
     if (!raw) {
       els.fAddress.classList.add('invalid');
-      els.addressErr.textContent = '请填写设备地址';
+      els.addressErr.textContent = vnc ? '请填写 ADB 序列号' : '请填写设备地址';
       els.addressErr.classList.add('show');
       els.fAddress.focus();
       return;
     }
-    const parsed = RH.parseAddress(raw);
+    let parsed;
+    if (vnc) {
+      if (!ADB_SERIAL.test(raw)) {
+        els.fAddress.classList.add('invalid');
+        els.addressErr.textContent = 'ADB 序列号包含不支持的字符。示例：0123456789ABCDEF';
+        els.addressErr.classList.add('show');
+        els.fAddress.focus();
+        return;
+      }
+      parsed = { host: raw, port: 5900, username: '', password: '' };
+    } else {
+      parsed = RH.parseAddress(raw);
+    }
     if (!parsed) {
       els.fAddress.classList.add('invalid');
       els.addressErr.textContent = '无法识别这个地址。示例：demo@192.0.2.47';
@@ -728,7 +814,7 @@
       return;
     }
     const portRaw = els.fPort.value.trim();
-    let port = parsed.port;
+    let port = vnc ? 5900 : parsed.port;
     if (portRaw !== '') {
       if (!/^\d{1,5}$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535) {
         els.fPort.classList.add('invalid');
@@ -738,10 +824,10 @@
       }
       port = Number(portRaw);
     }
-    const password = els.fPassword.value || parsed.password || '';
+    const password = vnc ? '' : (els.fPassword.value || parsed.password || '');
     const alias = els.fAlias.value.trim();
-    const username = els.fUser.value.trim();
-    const autoPrepare = els.fAutoPrepare.checked;
+    const username = vnc ? '' : els.fUser.value.trim();
+    const autoPrepare = vnc ? false : els.fAutoPrepare.checked;
     const existing = mode === 'edit' ? getRecord(recordId) : null;
     if (mode === 'edit' && !existing) { closeForm(); return; }
     if (autoPrepare) {
@@ -769,9 +855,13 @@
     let saved = null;
     try {
       if (mode === 'edit') {
-        const patch = { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare };
-        if (password) patch.password = password;
-        else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
+        const patch = vnc
+          ? { alias: alias || parsed.host, host: parsed.host, port: port }
+          : { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare };
+        if (!vnc) {
+          if (password) patch.password = password;
+          else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
+        }
         const data = await api('PUT', '/api/records/' + encodeURIComponent(recordId), patch);
         saved = data.record;
         replaceRecord(saved);
@@ -779,7 +869,7 @@
         render();
         simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub" data-no-translate>' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
       } else {
-        const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, username: username, password: password, group: '未分组', autoPrepare: autoPrepare });
+        const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, kind: kind, username: username, password: password, group: '未分组', autoPrepare: autoPrepare });
         saved = data.record;
         replaceRecord(saved);
         state.query = '';
@@ -837,6 +927,8 @@
   els.clearBtn.addEventListener('click', () => { els.search.value = ''; state.query = ''; state.selectedId = null; render(); els.search.focus(); });
   $('new-btn').addEventListener('click', () => openForm({ mode: 'add' }));
   $('add-btn').addEventListener('click', () => openForm({ mode: 'add' }));
+  els.kindRdp.addEventListener('click', () => switchFormKind('rdp'));
+  els.kindAdb.addEventListener('click', () => switchFormKind('adb-vnc'));
   els.fAddress.addEventListener('input', () => parsePreview({ sync: true }));
   els.peek.addEventListener('click', () => {
     const show = els.fPassword.type === 'password';
