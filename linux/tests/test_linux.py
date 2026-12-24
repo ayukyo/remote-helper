@@ -236,6 +236,27 @@ class RdpTests(unittest.TestCase):
                 self.assertNotIn("/from-stdin:force", popen.call_args.args[0])
                 proc.stdin.write.assert_not_called()
 
+    def test_running_child_is_reaped_without_waiting_for_another_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_rdp = Path(tmp) / "fake-rdp"
+            fake_rdp.write_text("#!/bin/sh\nsleep 1\n", encoding="utf-8")
+            fake_rdp.chmod(0o755)
+            launcher = FreeRdpLauncher(Path(tmp) / "rdp.log", binary=str(fake_rdp))
+            with mock.patch.dict(os.environ, {"DISPLAY": ":99"}):
+                launcher.launch("192.0.2.4", 3389, "u", "")
+            self.assertEqual(len(launcher._children), 1)
+            pid = launcher._children[0].pid
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("closed FreeRDP child remained a zombie until another launch")
+            self.assertEqual(launcher._children, [])
+
 
 class ProvisionerTests(unittest.TestCase):
     def test_detection_parse_and_host_key_pin(self):

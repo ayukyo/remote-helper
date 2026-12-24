@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ class FreeRdpLauncher:
         self.log_path = log_path
         self.binary = binary
         self._children: list[subprocess.Popen] = []
+        self._children_lock = threading.Lock()
 
     def find_binary(self) -> str:
         candidates = [self.binary, os.environ.get("REMOTE_HELPER_FREERDP"), "xfreerdp", "xfreerdp3", "/usr/bin/xfreerdp"]
@@ -36,7 +38,17 @@ class FreeRdpLauncher:
         raise LaunchError("找不到 FreeRDP。请安装 freerdp2-x11（Ubuntu 22.04）或 freerdp3-x11（Ubuntu 24.04）后重试。")
 
     def reap(self) -> None:
-        self._children = [child for child in self._children if child.poll() is None]
+        with self._children_lock:
+            self._children = [child for child in self._children if child.poll() is None]
+
+    def _wait_for_child(self, child: subprocess.Popen) -> None:
+        """Reap a launched desktop even while the workbench stays open."""
+        try:
+            child.wait()
+        finally:
+            with self._children_lock:
+                if child in self._children:
+                    self._children.remove(child)
 
     @staticmethod
     def arguments(binary: str, host: str, port: int, username: str, *, has_password: bool = True) -> list[str]:
@@ -92,7 +104,16 @@ class FreeRdpLauncher:
                 try:
                     result = child.wait(timeout=0.45)
                 except subprocess.TimeoutExpired:
-                    self._children.append(child)
+                    with self._children_lock:
+                        self._children.append(child)
+                    # Each session is intentionally independent of the workbench
+                    # (closing Remote Helper does not end the remote desktop), but
+                    # its exit still needs a wait. Reaping only on the next launch
+                    # would leave every normally closed session as a zombie.
+                    threading.Thread(
+                        target=self._wait_for_child, args=(child,),
+                        name="rh-freerdp-reaper", daemon=True,
+                    ).start()
                     return
                 if result != 0:
                     raise LaunchError("FreeRDP 启动后立即退出（退出码 %d）。请检查远程桌面是否开启、账号密码是否正确；详情见 %s" % (result, self.log_path), "RDP_CLIENT_ERROR")
