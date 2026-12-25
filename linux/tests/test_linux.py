@@ -277,18 +277,22 @@ class ProvisionerTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 policy.missing_host_key(None, "", key)
 
-    def test_ready_port_skips_ssh(self):
+    def test_open_port_alone_is_not_treated_as_ready(self):
         from remote_helper.provisioner import PrepareJob
+        def blocked_paramiko(name, *args, **kwargs):
+            if name == "paramiko":
+                raise ImportError("test SSH module unavailable")
+            return __import__(name, *args, **kwargs)
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch("remote_helper.provisioner.socket.create_connection") as connect, \
-                mock.patch("builtins.__import__", wraps=__import__) as importing:
+                mock.patch("builtins.__import__", side_effect=blocked_paramiko) as importing:
             prov = SshProvisioner(tmp)
             job = PrepareJob("p-ready", "r-ready")
-            result = prov._prepare(job, "192.0.2.47", 3389, "nvidia", "pw")
-            self.assertEqual(result, "远程桌面已就绪，无需修改设备")
-            self.assertEqual((job.stage, job.message), ("verify", "远程桌面端口已就绪，无需修改设备"))
-            connect.assert_called_once_with(("192.0.2.47", 3389), timeout=1.2)
-            self.assertFalse([call for call in importing.call_args_list if call.args and call.args[0] == "paramiko"])
+            with self.assertRaises(ProvisionFailure) as caught:
+                prov._prepare(job, "192.0.2.47", 3389, "nvidia", "pw")
+            self.assertTrue(caught.exception.code.startswith("SSH_"))
+            connect.assert_not_called()
+            self.assertTrue([call for call in importing.call_args_list if call.args and call.args[0] == "paramiko"])
 
     def test_job_lifecycle_callback_and_duplicate_guard(self):
         class Slow(SshProvisioner):
@@ -389,6 +393,8 @@ class HeadlessProvisionerTests(unittest.TestCase):
     def _detect(**overrides):
         fields = {
             "installed": "0", "rdp_port": "0", "grdctl": "0",
+            "os_family": "ubuntu", "os_version": "24.04", "desktop": "gnome", "desktop_checked": "1",
+            "tls_configured": "0", "service_enabled": "0", "service_active": "0",
             "jetson": "1", "grd_major": "42", "xorg_running": "1",
             "uid": "1000", "gdm_ready": "1", "keyring_locked": "1",
             "unlock_present": "0", "monitor_count": "0",
@@ -458,7 +464,7 @@ class HeadlessProvisionerTests(unittest.TestCase):
         prov._upload_content = mock.Mock(side_effect=upload)
         prov._exec = mock.Mock(side_effect=exec_command)
         prov._shell = mock.Mock(side_effect=shell)
-        probe = iter(([False, True] if ready_on_second else [False] * 31))
+        probe = iter(([True] if " rdp_port=1 " in detection + " " else ([False, True] if ready_on_second else [False] * 31)))
         prov._port_open = mock.Mock(side_effect=lambda *args: next(probe))
         job = PrepareJob("p-headless", "r-headless")
         with mock.patch.dict(sys.modules, {"paramiko": fake}):
@@ -474,7 +480,7 @@ class HeadlessProvisionerTests(unittest.TestCase):
         password = "only-in-secret-input-9f41"
         prov, job, result, error, calls, client = self._run(self._detect(), [0] * 12, password=password)
         self.assertIsNone(error)
-        self.assertEqual(result, "远程桌面及所需的显示与登录环境已准备就绪")
+        self.assertEqual(result, "远程桌面及所需的显示与登录环境已准备，3389 端口已接受连接；登录仍需 RDP 客户端验证")
         self.assertEqual((job.stage, job.message), ("verify", "正在确认远程桌面端口已就绪…"))
         uploads = calls["uploads"]
         self.assertEqual(len(uploads), 10)
@@ -576,7 +582,7 @@ class HeadlessProvisionerTests(unittest.TestCase):
         )
         _prov, _job, result, error, calls, _client = self._run(detection, [0, 0, 0, 0])
         self.assertIsNone(error)
-        self.assertEqual(result, "远程桌面已配置并准备就绪")
+        self.assertEqual(result, "远程桌面已配置，3389 端口已接受连接；请使用 RDP 客户端登录")
         self.assertEqual(len(calls["uploads"]), 4)
         self.assertEqual([call[0].split()[0] for call in calls["shell"]], ["stty", "bash", "bash", "bash"])
 
@@ -588,7 +594,7 @@ class HeadlessProvisionerTests(unittest.TestCase):
         )
         _prov, job, result, error, calls, client = self._run(detection, [0, 0, 0, 0])
         self.assertIsNone(error)
-        self.assertEqual(result, "Jetson AGX Thor 的远程桌面已配置并准备就绪")
+        self.assertEqual(result, "Jetson AGX Thor 的远程桌面已配置，3389 端口已接受连接；请使用 RDP 客户端登录")
         self.assertEqual((job.stage, job.message), ("verify", "正在确认远程桌面端口已就绪…"))
         self.assertEqual(len(calls["uploads"]), 4)
         self.assertEqual([call[0].split()[0] for call in calls["shell"]], ["stty", "bash", "bash", "bash"])
@@ -600,11 +606,12 @@ class HeadlessProvisionerTests(unittest.TestCase):
     def test_thor_ready_report_is_read_only(self):
         detection = self._detect(
             installed="1", grdctl="1", jetson="1", xorg_running="1", rdp_port="1", thor="1",
+            tls_configured="1", service_enabled="1", service_active="1",
         )
         _prov, job, result, error, calls, client = self._run(detection, [])
         self.assertIsNone(error)
-        self.assertEqual(result, "Jetson AGX Thor 的远程桌面已就绪，无需修改设备")
-        self.assertEqual((job.stage, job.message), ("verify", "Jetson AGX Thor 远程桌面端口已就绪"))
+        self.assertEqual(result, "远程桌面已就绪，无需修改设备；登录仍需 RDP 客户端验证")
+        self.assertEqual((job.stage, job.message), ("verify", "远端服务能力已满足，3389 端口可达"))
         self.assertEqual(calls["shell"], [])
         self.assertEqual(len(calls["uploads"]), 1)
         self.assertTrue(client.closed)
@@ -612,7 +619,7 @@ class HeadlessProvisionerTests(unittest.TestCase):
     def test_thor_detection_is_independent_of_orin_nx(self):
         script = (ROOT / "remote_helper" / "scripts" / "detect.sh").read_text(encoding="utf-8")
         self.assertIn("grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1", script)
-        self.assertIn("printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s thor=%s", script)
+        self.assertIn("printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s", script)
         self.assertNotIn("Jetson Thor", script.split("thor=0", 1)[0])
         self.assertIn("grep -qaE 'Jetson Orin NX'", script)
 

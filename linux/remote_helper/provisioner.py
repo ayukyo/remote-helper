@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .backend import BackendError
-from . import headless
+from . import headless, provisioning
 
 
 class ProvisionFailure(Exception):
@@ -157,6 +157,56 @@ class SshProvisioner:
         threading.Thread(target=self._run, args=(job, values), name="rh-prepare", daemon=True).start()
         return job
 
+    def diagnose(self, host: str, port: int, username: str, password: str) -> dict[str, Any]:
+        """Read-only capability check. It never invokes installation or configuration."""
+        if port != 3389:
+            raise ProvisionFailure("UNSUPPORTED_RDP_PORT", "能力体检仅使用默认 RDP 端口 3389。")
+        if not password or any(ch in password for ch in "\r\n\0"):
+            raise ProvisionFailure("INVALID_PASSWORD", "体检需要保存不含换行符或空字符的设备密码。")
+        try:
+            import paramiko
+        except ImportError as exc:
+            raise ProvisionFailure("SSH_UNAVAILABLE", "本机缺少 Python SSH 组件（python3-paramiko），无法体检。") from exc
+        client = paramiko.SSHClient()
+        policy = _HostKeyPolicy(self, host)
+        client.set_missing_host_key_policy(policy)
+        temporary: list[str] = []
+        connected = False
+        try:
+            try:
+                client.connect(hostname=host, port=self.SSH_PORT, username=username, password=password,
+                               timeout=15, banner_timeout=15, auth_timeout=15, look_for_keys=False,
+                               allow_agent=False)
+                connected = True
+            except paramiko.AuthenticationException as exc:
+                raise ProvisionFailure("SSH_AUTH_FAILED", "SSH 登录失败。请检查设备的用户名和已保存密码，并确认设备允许密码方式登录 22 端口。") from exc
+            except (paramiko.SSHException, OSError, EOFError) as exc:
+                raise ProvisionFailure("SSH_UNREACHABLE", "无法通过 SSH 连接到设备（22 端口）。请确认设备在线、网络可达且 SSH 服务已开启。") from exc
+            if policy.fingerprint and not policy.pinned_before:
+                self._pin(host, policy.fingerprint)
+            detect_path = self._upload(client, temporary, "detect.sh")
+            code, output = self._exec(client, "bash " + self._quote(detect_path), 20)
+            found = self._parse_detection(output)
+            error = found.get("ERR", "")
+            if error:
+                if error in ("OS_UNSUPPORTED", "OS_VERSION", "NO_OS_RELEASE"):
+                    return provisioning.unsupported_report("自动准备目前仅支持 Ubuntu 22.04 / 24.04 的 GNOME 桌面。")
+                raise ProvisionFailure("PREPARE_FAILED", "无法识别设备当前的桌面环境，未修改设备。")
+            if code != 0 or "installed" not in found or "rdp_port" not in found or "desktop_checked" not in found:
+                raise ProvisionFailure("PREPARE_FAILED", "无法检查设备当前的桌面环境，未修改设备。")
+            reachable = self._port_open(host, port, 1.2)
+            return provisioning.build_report(found, reachable, found.get("desktop_checked") == "1")
+        finally:
+            try:
+                if connected and temporary:
+                    self._exec(client, "rm -f " + " ".join(self._quote(p) for p in temporary), 5)
+            except Exception:
+                pass
+            try:
+                client.close()
+            except Exception:
+                pass
+
     def _run(self, job: PrepareJob, values: dict[str, Any]) -> None:
         try:
             message = self._prepare(job, values["host"], values["port"], values["username"], values["password"])
@@ -181,9 +231,6 @@ class SshProvisioner:
             raise ProvisionFailure("UNSUPPORTED_RDP_PORT", "自动准备仅使用默认 RDP 端口 3389。")
         if not password or any(ch in password for ch in "\r\n\0"):
             raise ProvisionFailure("INVALID_PASSWORD", "自动准备需要保存不含换行符或空字符的设备密码。")
-        if self._port_open(host, port, 1.2):
-            job.progress("verify", "远程桌面端口已就绪，无需修改设备")
-            return "远程桌面已就绪，无需修改设备"
         try:
             import paramiko
         except ImportError as exc:
@@ -224,24 +271,26 @@ class SshProvisioner:
                 raise ProvisionFailure("PREPARE_FAILED", "无法识别设备当前的桌面环境，未做任何修改。")
             if code != 0 or "installed" not in found or "rdp_port" not in found:
                 raise ProvisionFailure("PREPARE_FAILED", "无法检查设备当前的桌面环境，未做任何修改。")
+            if found.get("desktop_checked") != "1":
+                raise ProvisionFailure("NO_GNOME_SESSION", "没有检测到设备上已登录的 GNOME 桌面会话。请先登录 Ubuntu 桌面，再重试连接。")
+            report = provisioning.build_report(found)
+            if not report["supported"]:
+                raise ProvisionFailure("UNSUPPORTED_SYSTEM", "自动准备目前仅支持 Ubuntu 22.04 / 24.04 的 GNOME 桌面。")
+            selected = {item["id"]: bool(item["selected"]) for item in report["actions"]}
+            if report["remoteReady"]:
+                if not self._port_open(host, port, 1.2):
+                    raise ProvisionFailure("RDP_PORT_BLOCKED", "设备上的远程桌面服务和监听已就绪，但本机无法连接 3389。请检查网络、防火墙或端口映射；未重复修改设备。")
+                job.progress("verify", "远端服务能力已满足，3389 端口可达")
+                return "远程桌面已就绪，无需修改设备；登录仍需 RDP 客户端验证"
             installed = found["installed"] == "1"
             thor_baseline = found.get("thor") == "1"
-            if found["rdp_port"] == "1":
-                if thor_baseline:
-                    job.progress("verify", "Jetson AGX Thor 远程桌面端口已就绪")
-                    return "Jetson AGX Thor 的远程桌面已就绪，无需修改设备"
-                job.progress("verify", "远程桌面端口已就绪，无需修改设备")
-                return "远程桌面已就绪，无需修改设备"
             # Thor (T5000) uses Ubuntu 24.04 / GNOME Remote Desktop 46 on Xorg.  Only
             # the fixed Orin NX baseline may receive GDM, Xorg and keyring changes.
-            gnome42_on_jetson = (not thor_baseline and found.get("jetson") == "1"
-                                 and found.get("grd_major") == "42" and found.get("xorg_running") == "1")
+            gnome42_on_jetson = provisioning.is_gnome42_candidate(found)
             if installed and found.get("grdctl") != "1":
                 raise ProvisionFailure("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。")
             uid = 0
             monitor_count = -1
-            keyring_locked = False
-            unlock_present = False
             needs_headless_display = False
             needs_keyring = False
             if gnome42_on_jetson:
@@ -258,24 +307,25 @@ class SshProvisioner:
                 if not re.fullmatch(r"[0-9]+", count_text) or int(count_text) > 2147483647:
                     raise ProvisionFailure("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。")
                 monitor_count = int(count_text)
-                keyring_locked = locked == "1"
-                unlock_present = found.get("unlock_present") == "1"
                 if monitor_count == 0:
                     xorg_state = found.get("xorg_state", "")
                     monitors_state = found.get("monitors_xml", "")
                     if xorg_state not in ("stock", "managed") or monitors_state not in ("absent", "managed"):
                         raise ProvisionFailure("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。")
-                    needs_headless_display = True
-                needs_keyring = keyring_locked or not unlock_present
+                needs_headless_display = selected.get("display", False)
+                needs_keyring = selected.get("keyring", False)
+            if not selected.get("configure"):
+                raise ProvisionFailure("PREPARE_BLOCKED", "存在当前策略不会越过的阻断项，未修改设备。请先处理体检警告后重试。")
+            needs_install = selected.get("install", False)
 
             channel = client.invoke_shell(width=200, height=50)
             channel.settimeout(0.25)
             if self._shell(channel, "stty -echo", 10) != 0:
                 raise ProvisionFailure("PREPARE_FAILED", "无法为远端凭据输入关闭终端回显，已停止自动准备。")
-            needs_sudo = not installed or needs_keyring or needs_headless_display
+            needs_sudo = needs_install or needs_keyring or needs_headless_display
             if needs_sudo and self._shell(channel, "sudo -S -p '' -v", 10, password) != 0:
                 raise ProvisionFailure("SUDO_DENIED", "无法取得设备的 sudo 权限。请检查该用户的 sudo 权限和已保存密码。")
-            if not installed:
+            if needs_install:
                 job.progress("install", "正在安装 GNOME 远程桌面，可能需要几分钟…")
                 install_path = self._upload(client, temporary, "install.sh")
                 rc = self._shell(channel, "sudo -n env DEBIAN_FRONTEND=noninteractive bash " + self._quote(install_path), 600)
@@ -315,25 +365,28 @@ class SshProvisioner:
                     rc = self._shell(channel, "sudo -n bash " + self._quote(restore_path), 110)
                     if rc != 0:
                         raise ProvisionFailure("KEYRING_RESTORE_FAILED", "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。")
-            job.progress("configure", "正在配置远程桌面登录与 TLS…" if installed else "正在启用远程桌面、保护连接并设置登录账户…")
-            configure_path = self._upload(client, temporary, "configure.sh")
-            if self._shell(channel, "bash " + self._quote(configure_path), 90) != 0:
-                raise ProvisionFailure("RDP_CONFIGURE_FAILED", "未能完成远程桌面配置。请确认当前登录的 GNOME 桌面会话仍然有效。")
-            credentials_path = self._upload(client, temporary, "credentials.sh")
-            if self._shell(channel, "bash " + self._quote(credentials_path) + " " + self._quote(username), 30, password) != 0:
-                raise ProvisionFailure("RDP_CONFIGURE_FAILED", "未能设置远程桌面登录账户。请确认当前 GNOME 会话有效且设备的密钥环已解锁。")
-            job.progress("start", "正在启动远程桌面服务…")
-            start_path = self._upload(client, temporary, "start.sh")
-            if self._shell(channel, "bash " + self._quote(start_path), 90) != 0:
-                raise ProvisionFailure("RDP_START_FAILED", "远程桌面服务启动失败。设备的桌面会话可能已退出，请重新登录桌面后再试。")
+            if selected.get("configure"):
+                job.progress("configure", "正在配置远程桌面登录与 TLS…" if installed else "正在启用远程桌面、保护连接并设置登录账户…")
+                configure_path = self._upload(client, temporary, "configure.sh")
+                if self._shell(channel, "bash " + self._quote(configure_path), 90) != 0:
+                    raise ProvisionFailure("RDP_CONFIGURE_FAILED", "未能完成远程桌面配置。请确认当前登录的 GNOME 桌面会话仍然有效。")
+            if selected.get("credentials"):
+                credentials_path = self._upload(client, temporary, "credentials.sh")
+                if self._shell(channel, "bash " + self._quote(credentials_path) + " " + self._quote(username), 30, password) != 0:
+                    raise ProvisionFailure("RDP_CONFIGURE_FAILED", "未能设置远程桌面登录账户。请确认当前 GNOME 会话有效且设备的密钥环已解锁。")
+            if selected.get("start"):
+                job.progress("start", "正在启动远程桌面服务…")
+                start_path = self._upload(client, temporary, "start.sh")
+                if self._shell(channel, "bash " + self._quote(start_path), 90) != 0:
+                    raise ProvisionFailure("RDP_START_FAILED", "远程桌面服务启动失败。设备的桌面会话可能已退出，请重新登录桌面后再试。")
             job.progress("verify", "正在确认远程桌面端口已就绪…")
             for _ in range(30):
                 if self._port_open(host, port, 1.2):
                     if gnome42_on_jetson:
-                        return "远程桌面及所需的显示与登录环境已准备就绪"
+                        return "远程桌面及所需的显示与登录环境已准备，3389 端口已接受连接；登录仍需 RDP 客户端验证"
                     if thor_baseline:
-                        return "Jetson AGX Thor 的远程桌面已配置并准备就绪" if installed else "Jetson AGX Thor 的远程桌面已安装、启用并准备就绪"
-                    return "远程桌面已安装、启用并准备就绪" if not installed else "远程桌面已配置并准备就绪"
+                        return "Jetson AGX Thor 的远程桌面已配置，3389 端口已接受连接；请使用 RDP 客户端登录"
+                    return "远程桌面已安装并启用，3389 端口已接受连接；请使用 RDP 客户端登录" if not installed else "远程桌面已配置，3389 端口已接受连接；请使用 RDP 客户端登录"
                 time.sleep(0.3)
             raise ProvisionFailure("RDP_NOT_READY", "远程桌面服务已启动，但 3389 端口尚未接受连接。请确认设备的 GNOME 桌面仍处于登录状态后重试。")
         finally:

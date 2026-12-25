@@ -9,10 +9,10 @@
     <AssemblyName>RemoteHelper</AssemblyName>
     <RootNamespace>RemoteHelper</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\remote-helper.ico</ApplicationIcon>
-    <Version>1.9.1</Version>
-    <AssemblyVersion>1.9.1.0</AssemblyVersion>
-    <FileVersion>1.9.1.0</FileVersion>
-    <InformationalVersion>1.9.1</InformationalVersion>
+    <Version>1.10.0</Version>
+    <AssemblyVersion>1.10.0.0</AssemblyVersion>
+    <FileVersion>1.10.0.0</FileVersion>
+    <InformationalVersion>1.10.0</InformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -38,6 +38,7 @@
     <EmbeddedResource Include="..\..\app\ui\i18n.js" LogicalName="RemoteHelper.Assets.ui.i18n.js" />
     <EmbeddedResource Include="..\..\app\ui\remote-core.js" LogicalName="RemoteHelper.Assets.ui.remote-core.js" />
     <EmbeddedResource Include="..\..\app\seed.json" LogicalName="RemoteHelper.Assets.seed.json" />
+    <EmbeddedResource Include="..\..\shared\provisioning\policy.json" LogicalName="RemoteHelper.Assets.provisioning.policy.json" />
     <EmbeddedResource Include="..\..\assets\icon\remote-helper.ico" LogicalName="RemoteHelper.Assets.branding.app.ico" />
     <EmbeddedResource Include="..\..\assets\icon\remote-helper-256.png" LogicalName="RemoteHelper.Assets.branding.splash.png" />
     <!-- RK / embedded preview: noVNC is embedded so the single EXE never needs network or host tools. -->

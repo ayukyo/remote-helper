@@ -13,13 +13,29 @@ esac
 if ! command -v systemctl >/dev/null 2>&1; then echo 'ERR:NO_SYSTEMD'; exit 1; fi
 uid="$(id -u)"
 runtime="/run/user/$uid"
-if [ ! -d "$runtime" ] || [ ! -S "$runtime/bus" ]; then echo 'ERR:NO_DESKTOP_SESSION'; exit 1; fi
-if ! pgrep -u "$uid" -x gnome-shell >/dev/null 2>&1; then echo 'ERR:NO_GNOME_SESSION'; exit 1; fi
 export XDG_RUNTIME_DIR="$runtime"
+desktop_checked=0
+if [ -d "$runtime" ] && [ -S "$runtime/bus" ] && pgrep -u "$uid" -x gnome-shell >/dev/null 2>&1; then desktop_checked=1; fi
 installed=0
 if dpkg-query -W -f='${Status}' gnome-remote-desktop 2>/dev/null | grep -q 'install ok installed'; then installed=1; fi
 grdctl=0
 if command -v grdctl >/dev/null 2>&1; then grdctl=1; fi
+service_enabled=0
+if [ "$desktop_checked" = 1 ]; then
+  enabled_state="$(systemctl --user is-enabled gnome-remote-desktop.service 2>/dev/null || true)"
+  case "$enabled_state" in enabled|enabled-runtime) service_enabled=1 ;; esac
+fi
+service_active=0
+if [ "$desktop_checked" = 1 ]; then
+  active_state="$(systemctl --user is-active gnome-remote-desktop.service 2>/dev/null || true)"
+  case "$active_state" in active|active-runtime) service_active=1 ;; esac
+fi
+tls_configured=0
+if [ "$installed" = 1 ] && [ "$grdctl" = 1 ] && command -v gsettings >/dev/null 2>&1; then
+  cert="$(gsettings get org.gnome.desktop.remote-desktop.rdp tls-cert 2>/dev/null | tr -d "'\"")"
+  key="$(gsettings get org.gnome.desktop.remote-desktop.rdp tls-key 2>/dev/null | tr -d "'\"")"
+  case "$cert:$key" in /*:/*) [ -s "$cert" ] && [ -s "$key" ] && tls_configured=1 ;; esac
+fi
 rdp_port=0
 if command -v ss >/dev/null 2>&1; then
   if ss -H -ltn 2>/dev/null | grep -Eq ':3389[[:space:]]'; then rdp_port=1; fi
@@ -103,6 +119,6 @@ unlock_present=0
 if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \
    [ -e /usr/local/libexec/gnome-rdp-keyring-unlock ] || [ -L /usr/local/libexec/gnome-rdp-keyring-unlock ] || \
    [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
-printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
-  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
+printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
+  "${ID:-unknown}" "${VERSION_ID:-unknown}" "$desktop_checked" "$installed" "$grdctl" "$tls_configured" "$service_enabled" "$service_active" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
 exit 0

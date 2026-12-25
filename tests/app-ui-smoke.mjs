@@ -58,9 +58,27 @@ function mockServer(expectedToken, platform = 'windows') {
       const f = store.failNext; store.failNext = null;
       return fail(f.status || 500, f.code || 'ERROR', f.message || '模拟错误');
     }
+    let m = /^\/api\/records\/([^/]+)\/inspect$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (!record.hasPassword) return fail(409, 'MISSING_PASSWORD', '自动准备需要保存设备密码');
+      if (store.inspectDelay) await new Promise(resolve => setTimeout(resolve, store.inspectDelay));
+      if (store.failInspect) return fail(502, store.failInspect.code || 'SSH_CONNECTION_FAILED', store.failInspect.message || '无法连接设备 SSH。');
+      const caps = [
+        ['system', 'ok', 'ubuntu 24.04'], ['desktop', 'ok', 'gnome'], ['package', 'ok', '1'], ['control-tool', 'ok', '1'],
+        ['tls', 'missing', '0'], ['service-enabled', 'missing', '0'], ['service-active', 'missing', '0'], ['listener', 'missing', '0'],
+        ['display', 'ok', ''], ['keyring', 'ok', '']
+      ].map(([id, status, value]) => ({ id, status, value }));
+      const actions = [
+        ['install', false, true], ['keyring', false, true], ['display', false, true],
+        ['configure', true, false], ['credentials', true, false], ['start', true, false]
+      ].map(([id, selected, requiresSudo]) => ({ id, selected, requiresSudo }));
+      return reply(200, { ok: true, report: clone(store.inspectReport || { supported: true, remoteReady: false, ready: false, portReachable: false, capabilities: caps, actions }) });
+    }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.9.1',
+      version: '1.10.0',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -69,7 +87,7 @@ function mockServer(expectedToken, platform = 'windows') {
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
-    let m = /^\/api\/records\/([^/]+)\/connect$/.exec(url);
+    m = /^\/api\/records\/([^/]+)\/connect$/.exec(url);
     if (method === 'POST' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
@@ -944,7 +962,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.9.1');
+    assert.equal(await text(c, '#about-version'), '1.10.0');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -1333,6 +1351,113 @@ async function main() {
       await click(c, '#dlg-close');
       await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, lang + ' edit form closed');
     }
+  });
+
+  await scenario('体检：只读报告、检查计划、重试与错误提示，不触发准备或连接', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'health cards');
+    await switchLanguage(c, 'zh');
+    const inspectCalls = () => ev(c, "window.__mock.calls.filter(call => call.url.endsWith('/inspect')).map(call => ({ method: call.method, url: call.url, body: call.body, token: call.token, credentials: call.credentials }))");
+    const target = '.card[data-id="seed-orin-nx"] [data-action="inspect"]';
+    await click(c, target);
+    await waitFor(c, `document.querySelectorAll('#report-layer.open .cap-row').length === 10 && document.querySelectorAll('#report-layer.open .plan-row').length === 6`, 'health report');
+    assert.equal(await text(c, '#report-title'), '远程桌面体检');
+    assert.match(await text(c, '#report-sub'), /Orin NX · 工位.*192\.0\.2\.47:3389/);
+    assert.match(await text(c, '.report-summary.warn'), /尚未就绪.*没有执行这些动作/);
+    assert.equal(await count(c, '.cap-row.ok'), 6);
+    assert.equal(await count(c, '.cap-row.missing'), 4);
+    assert.equal(await count(c, '.plan-row.selected'), 3);
+    assert.equal(await count(c, '.report-notes p'), 1, '全部能力已知时不显示未知项警告');
+    assert.match(await text(c, '.report-notes'), /确认计划后.*自动准备远程桌面/);
+    assert.equal(await ev(c, "document.querySelector('#report-layer').innerText.includes('demo-only-1')"), false);
+    const first = await inspectCalls();
+    assert.deepEqual(first, [{ method: 'POST', url: '/api/records/seed-orin-nx/inspect', body: null, token: TOKEN, credentials: 'omit' }]);
+    assert.equal(await ev(c, "window.__mock.records.find(r => r.id === 'seed-orin-nx').autoPrepare"), undefined, '只读体检不更改连接配置');
+    await click(c, '#report-retry');
+    await waitFor(c, `window.__mock.calls.filter(call => call.url.endsWith('/inspect')).length === 2 && !document.querySelector('#report-retry').disabled`, 'health retry');
+    assert.equal(await count(c, '.plan-row.selected'), 3);
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'health dialog closed');
+    assert.equal(await ev(c, "document.activeElement && document.activeElement.dataset.action"), 'inspect', '关闭后焦点回到体检按钮');
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="inspect"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state.error') !== null`, 'missing password health error');
+    assert.match(await text(c, '.report-state.error'), /没有已保存的密码.*编辑连接/);
+    assert.equal(await count(c, '.cap-row'), 0);
+    await click(c, '#report-close');
+    assert.equal((await inspectCalls()).length, 3, '缺少密码时由后台拒绝，不产生任何设备连接');
+    assert.deepEqual((await inspectCalls())[2], { method: 'POST', url: '/api/records/seed-agx-eval/inspect', body: null, token: TOKEN, credentials: 'omit' });
+  });
+
+  await scenario('体检：远端就绪但本机 3389 不通时提示网络问题，英文界面完整', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'network health cards');
+    await switchLanguage(c, 'en');
+    const report = {
+      supported: true, ready: false, remoteReady: true, portReachable: false,
+      capabilities: ['system', 'desktop', 'package', 'control-tool', 'tls', 'service-enabled', 'service-active', 'listener', 'display', 'keyring'].map(id => ({ id, status: 'ok', value: id === 'system' ? 'ubuntu 24.04' : '' })),
+      actions: ['install', 'keyring', 'display', 'configure', 'credentials', 'start'].map(id => ({ id, selected: false, requiresSudo: ['install', 'keyring', 'display'].includes(id) }))
+    };
+    await ev(c, `window.__mock.inspectReport = ${JSON.stringify(report)}`);
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="inspect"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .cap-row.ok') !== null`, 'English network report');
+    assert.equal(await text(c, '#report-title'), 'Remote Desktop health check');
+    assert.match(await text(c, '.report-summary.warn'), /remote service is ready.*cannot connect to TCP 3389.*instead of reconfiguring/i);
+    assert.equal(await count(c, '.cap-row.ok'), 10);
+    assert.equal(await count(c, '.plan-row.selected'), 0);
+    assert.equal(await count(c, '.report-notes p'), 1);
+    assert.match(await text(c, '.report-notes'), /not an RDP protocol handshake/);
+    assert.deepEqual(await untranslated(c), [], '体检报告英文界面没有残留中文');
+    await click(c, '#report-close-x');
+    assert.equal(await ev(c, "document.querySelector('#report-layer').classList.contains('open')"), false);
+  });
+
+  await scenario('体检：未知能力、缺失工具与保护基线的警告可见且英文完整', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'warning health cards');
+    await switchLanguage(c, 'en');
+    const caps = ['system', 'desktop', 'package', 'control-tool', 'tls', 'service-enabled', 'service-active', 'listener', 'display', 'keyring'].map((id, index) =>
+      ({ id, status: ['control-tool', 'keyring'].includes(id) ? 'unknown' : id === 'display' ? 'blocked' : 'ok', value: index === 0 ? 'ubuntu 24.04' : '', detail: 'detail' }));
+    const warnings = [
+      '远程桌面软件包已安装，但缺少 grdctl 配置工具；自动准备不会重装或修改该软件包，请先修复软件源中的组件。',
+      '存在无法读取的远程桌面能力；重新体检并确认状态前不会执行准备动作。',
+      '无法确认登录密钥环状态，自动准备会停止。',
+      '显示配置不在已知基线，自动准备会停止且不会重启图形会话。',
+      '无法读取显示输出数，自动准备会停止且不会修改显示配置。'
+    ];
+    const summary = '存在自动准备不会越过的阻断项，请先处理警告后重新体检。';
+    const report = {
+      supported: true, ready: false, remoteReady: false, portReachable: false, canPrepare: false, summary, warnings,
+      capabilities: caps,
+      actions: ['install', 'keyring', 'display', 'configure', 'credentials', 'start'].map(id => ({ id, selected: false, requiresSudo: ['install', 'keyring', 'display'].includes(id) }))
+    };
+    await ev(c, `window.__mock.inspectReport = ${JSON.stringify(report)}`);
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="inspect"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .report-notes.warnings') !== null`, 'warning report shown');
+    assert.equal(await text(c, '.report-summary.warn'), 'There are blockers automatic setup will not bypass. Resolve the warnings, then run the health check again.');
+    assert.equal(await count(c, '.cap-row.unknown'), 2);
+    assert.equal(await count(c, '.cap-row.blocked'), 1);
+    assert.equal(await count(c, '.report-notes.warnings p'), warnings.length, '每条后端警告都显示，不丢未知项');
+    assert.equal(await text(c, '.report-notes.warnings strong'), 'Attention');
+    const shown = await text(c, '.report-notes.warnings');
+    assert.match(shown, /will not reinstall or modify the package/i);
+    assert.match(shown, /capabilities could not be read/i);
+    assert.match(shown, /login keyring state could not be confirmed/i);
+    assert.match(shown, /outside the known baseline/i);
+    assert.match(shown, /display output count could not be read/i);
+    assert.equal(shown.includes(summary), false, '警告区不重复摘要');
+    assert.deepEqual(await untranslated(c), [], '未知项与警告在英文界面没有残留中文');
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'warning report closed');
+
+    // 旧版后台没有 summary/warnings 时保留原有本地化降级文案。
+    await switchLanguage(c, 'zh');
+    await ev(c, "window.__mock.inspectReport = undefined");
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="inspect"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .report-notes p') !== null`, 'legacy report fallback');
+    assert.match(await text(c, '.report-summary.warn'), /尚未就绪.*没有执行这些动作/);
+    assert.equal(await count(c, '.report-notes.warnings'), 0, '无警告数据时不显示空警告区');
+    assert.equal(await count(c, '.report-notes p'), 1, '原有准备提示继续显示');
+    await click(c, '#report-close');
   });
 
   await scenario('Linux 英文冷启动：默认用户名取 Linux 本机用户，不退回 Windows Administrator', async open => {

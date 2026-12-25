@@ -439,19 +439,19 @@ internal static class Program
             Check(writes.Count == 1 && launches.Count == 1 && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "指纹变化时不启动、不计数");
         });
 
-        Run("自动准备已有 RDP 监听时跳过 SSH，仍启动并计数", () =>
+        Run("自动准备由准备器核验已有远端服务，无需改动仍启动并计数", () =>
         {
             string dir = NewDir();
             var writes = new List<string>();
             var launches = new List<string>();
             var probes = new List<(string host, int port)>();
-            var fake = new ScriptedPreparer { Handler = (_, _, _, _) => throw new Exception("已有监听不应准备") };
+            var fake = new ScriptedPreparer { Handler = (_, _, _, _) => Task.FromResult(new PrepareOutcome("verify", "远程桌面已就绪，无需修改设备", true, false, false, false, false)) };
             var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (t, _, _) => writes.Add(t), r => { launches.Add(r); return 1; }, _ => { },
                 tcpProbe: (host, port, _) => { probes.Add((host, port)); return Task.FromResult(true); }, preparer: fake);
             string id = Id(Add(backend, "{\"host\":\"ready.example\",\"username\":\"u\",\"password\":\"pw\",\"autoPrepare\":true}"));
             var job = WaitForJob(backend, ConnectAuto(backend, id));
             Check(job.GetProperty("status").GetString() == "succeeded" && job.GetProperty("alreadyReady").GetBoolean() && !job.GetProperty("changed").GetBoolean(), "报告已有监听且未修改", job.GetRawText());
-            Check(probes.SequenceEqual(new[] { ("ready.example", 3389) }) && fake.Calls == 0, "只探测目标 3389，不运行 SSH");
+            Check(probes.Count == 0 && fake.Calls == 1, "端口开放不能单独代替远端能力核验，由准备器给出就绪结论");
             Check(launches.SequenceEqual(new[] { "ready.example:3389" }) && writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "已有监听仍需要启动且启动成功才计数");
         });
 
@@ -559,7 +559,9 @@ internal static class Program
             bool failLaunch = true;
             bool listening = false;
             var cleaned = new List<string>();
-            var fake = new ScriptedPreparer { Handler = (_, _, _, _) => Task.FromResult(new PrepareOutcome("verify", "远程桌面已就绪", false, true, true, true, true)) };
+            var fake = new ScriptedPreparer { Handler = (_, _, _, _) => Task.FromResult(listening
+                ? new PrepareOutcome("verify", "远程桌面已就绪，无需修改设备", true, false, false, false, false)
+                : new PrepareOutcome("verify", "远程桌面已就绪", false, true, true, true, true)) };
             var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (_, _, _) => { }, _ => { if (failLaunch) throw new FileNotFoundException("找不到 Windows 远程桌面程序 mstsc.exe。"); return 1; }, cleaned.Add,
                 tcpProbe: (_, _, _) => Task.FromResult(listening), preparer: fake);
             string id = Id(Add(backend, "{\"host\":\"launch.example\",\"username\":\"u\",\"password\":\"pw\",\"autoPrepare\":true}"));
@@ -569,7 +571,7 @@ internal static class Program
             failLaunch = false;
             listening = true;
             var retried = WaitForJob(backend, ConnectAuto(backend, id));
-            Check(retried.GetProperty("status").GetString() == "succeeded" && fake.Calls == 1 && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "设备已开监听后重试只启动桌面");
+            Check(retried.GetProperty("status").GetString() == "succeeded" && retried.GetProperty("alreadyReady").GetBoolean() && fake.Calls == 2 && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "重试核验远端已就绪后只启动桌面，不产生修改");
         });
 
         Run("真实 Windows 凭据写入/读取/删除（临时目标，不触碰 TERMSRV）", () =>
@@ -593,6 +595,7 @@ internal static class Program
 
         AdbVncTests.RunAll(Run);
         UsbDiscoveryTests.RunAll(Run);
+        ProvisioningTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");

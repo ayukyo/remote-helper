@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.9.1";
+    public const string AppVersion = "1.10.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -101,6 +101,10 @@ public sealed class Backend
     {
         WriteIndented = false,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+    private static readonly JsonSerializerOptions ReportJson = new(ApiJson)
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
 
     private readonly object _gate = new();
@@ -667,29 +671,21 @@ public sealed class Backend
         try
         {
             PrepareOutcome outcome;
-            bool alreadyOpen = await _tcpProbe(job.Host, job.Port, CancellationToken.None).ConfigureAwait(false);
-            if (alreadyOpen)
+            PrepareRequest request;
+            lock (_gate)
             {
-                outcome = new PrepareOutcome("verify", "远程桌面已就绪，无需修改设备", true, false, false, false, false);
+                Record record = Find(job.RecordId) ?? throw new ProvisionException("RECORD_CHANGED", "这条连接已不存在，未准备远程桌面。");
+                if (!record.AutoPrepare || !string.Equals(record.Host, job.Host, StringComparison.Ordinal) || record.Port != job.Port || string.IsNullOrEmpty(record.PasswordProtected) || string.IsNullOrWhiteSpace(record.Username))
+                    throw new ProvisionException("RECORD_CHANGED", "连接信息已发生变化，未准备远程桌面。请重新保存并连接。");
+                password = UnprotectSecret(record.PasswordProtected);
+                request = new PrepareRequest(record.Host, record.Port, record.Username, password, record.SshHostKey);
             }
-            else
-            {
-                PrepareRequest request;
-                lock (_gate)
-                {
-                    Record record = Find(job.RecordId) ?? throw new ProvisionException("RECORD_CHANGED", "这条连接已不存在，未准备远程桌面。");
-                    if (!record.AutoPrepare || !string.Equals(record.Host, job.Host, StringComparison.Ordinal) || record.Port != job.Port || string.IsNullOrEmpty(record.PasswordProtected) || string.IsNullOrWhiteSpace(record.Username))
-                        throw new ProvisionException("RECORD_CHANGED", "连接信息已发生变化，未准备远程桌面。请重新保存并连接。");
-                    password = UnprotectSecret(record.PasswordProtected);
-                    request = new PrepareRequest(record.Host, record.Port, record.Username, password, record.SshHostKey);
-                }
-                outcome = await _preparer.PrepareAsync(
-                    request,
-                    (stage, message) => UpdatePrepareProgress(job, stage, message),
-                    fingerprint => AcceptHostKey(job.RecordId, job.Host, fingerprint),
-                    CancellationToken.None).ConfigureAwait(false);
-                request = null!;
-            }
+            outcome = await _preparer.PrepareAsync(
+                request,
+                (stage, message) => UpdatePrepareProgress(job, stage, message),
+                fingerprint => AcceptHostKey(job.RecordId, job.Host, fingerprint),
+                CancellationToken.None).ConfigureAwait(false);
+            request = null!;
 
             UpdatePrepareProgress(job, outcome.Stage, outcome.Message);
             Dictionary<string, object?> launch;
@@ -844,6 +840,34 @@ public sealed class Backend
                 }
             }
         }
+        // Capability inspection performs bounded SSH/TCP probes only. Keep it outside
+        // the vault lock so an offline board never blocks card editing or shutdown.
+        if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/inspect", StringComparison.Ordinal))
+        {
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+            }
+            try
+            {
+                return InspectRecord(path, token);
+            }
+            catch (ProvisionException ex)
+            {
+                int status = ex.Code.StartsWith("SSH_", StringComparison.Ordinal) ? 502 : ex.Code == "NOT_FOUND" ? 404 : 409;
+                Log("INSPECT failed code=" + ex.Code);
+                return Error(status, ex.Code, ex.Message);
+            }
+            catch (CredentialUnavailableException ex)
+            {
+                return Error(409, "CREDENTIAL_UNAVAILABLE", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return FailureResponse(ex is KeyNotFoundException ? ex : new ProvisionException("INSPECT_FAILED", "体检时发生内部错误，请稍后重试。"));
+            }
+        }
         lock (_gate)
         {
             try
@@ -866,6 +890,34 @@ public sealed class Backend
         if (!FixedEquals(token, _token))
             return Error(401, "UNAUTHORIZED", "会话已失效，请重新运行 RemoteHelper。");
         return null;
+    }
+
+    private ApiResponse InspectRecord(string path, string? token)
+    {
+        const string prefix = "/api/records/";
+        string id = Uri.UnescapeDataString(path[prefix.Length..^"/inspect".Length]);
+        if (id.Contains('/')) throw new KeyNotFoundException("没有这个连接记录。");
+        if (_preparer is not IRemotePreparerInspector inspector)
+            throw new ProvisionException("INSPECT_UNSUPPORTED", "当前准备器不支持只读能力体检。");
+        PrepareRequest request;
+        lock (_gate)
+        {
+            if (!FixedEquals(token, _token)) throw new ProvisionException("UNAUTHORIZED", "会话已失效，请重新运行 RemoteHelper。");
+            Record record = Find(id) ?? throw new ProvisionException("NOT_FOUND", "没有这个连接记录。");
+            if (record.Kind != RdpKind)
+                throw new ProvisionException("INSPECT_UNSUPPORTED", "能力体检目前仅适用于 Ubuntu RDP 连接；RK 远程桌面继续使用 USB ADB 内置预览。");
+            if (record.Port != ProvisioningPolicy.Instance.RdpPort)
+                throw new ProvisionException("UNSUPPORTED_RDP_PORT", "体检仅支持默认 RDP 端口 3389。");
+            if (string.IsNullOrWhiteSpace(record.Username))
+                throw new ProvisionException("MISSING_USERNAME", "请先在此连接中填写用于 SSH 登录的用户名。");
+            if (string.IsNullOrEmpty(record.PasswordProtected))
+                throw new ProvisionException("MISSING_PASSWORD", "此连接没有已保存的密码。请编辑连接、保存密码后再体检。");
+            request = new PrepareRequest(record.Host, record.Port, record.Username, UnprotectSecret(record.PasswordProtected), record.SshHostKey);
+        }
+        ProvisionReport report = inspector.InspectAsync(request, fingerprint => AcceptHostKey(id, request.Host, fingerprint), CancellationToken.None).GetAwaiter().GetResult();
+        request = null!;
+        Log("INSPECT ok record=" + id + " supported=" + report.Supported.ToString() + " ready=" + report.Ready.ToString());
+        return new ApiResponse { Status = 200, Body = JsonSerializer.Serialize(new { ok = true, report }, ReportJson) };
     }
 
     private ApiResponse CompleteUsbDiscovery(UsbDiscoveryResult result)

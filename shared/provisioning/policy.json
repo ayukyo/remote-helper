@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "rdpPort": 3389,
+  "probe": {
+    "readOnly": true,
+    "changesDesktop": false,
+    "mayCreateTemporaryScript": true
+  },
+  "profiles": [
+    {
+      "id": "ubuntu-gnome-rdp",
+      "title": "Ubuntu GNOME 远程桌面",
+      "osFamilies": ["ubuntu"],
+      "osVersions": ["22.04", "24.04"],
+      "desktop": "gnome"
+    }
+  ],
+  "actions": [
+    {
+      "id": "install",
+      "title": "安装远程桌面组件",
+      "description": "缺少 gnome-remote-desktop 时，通过 Ubuntu 软件源安装。",
+      "risk": "package",
+      "requiresSudo": true
+    },
+    {
+      "id": "keyring",
+      "title": "准备登录密钥环恢复",
+      "description": "仅已确认的 Jetson Orin NX / GNOME 42 无屏基线在解锁组件缺失或密钥环锁定时执行。",
+      "risk": "credentials",
+      "requiresSudo": true
+    },
+    {
+      "id": "display",
+      "title": "配置虚拟显示并重启图形会话",
+      "description": "仅已确认的无显示输出 Jetson Orin NX 基线执行；未知显示配置会停止，不覆盖。",
+      "risk": "user-session",
+      "requiresSudo": true
+    },
+    {
+      "id": "configure",
+      "title": "配置远程桌面与 TLS",
+      "description": "补齐 TLS 证书、关闭仅查看模式并启用远程桌面；步骤可重复执行。",
+      "risk": "remote-desktop-settings",
+      "requiresSudo": false
+    },
+    {
+      "id": "credentials",
+      "title": "设置本次连接的登录凭据",
+      "description": "密码只通过隐藏终端输入，不写入命令行、脚本或体检报告。",
+      "risk": "credentials",
+      "requiresSudo": false
+    },
+    {
+      "id": "start",
+      "title": "重新加载并启动远程桌面服务",
+      "description": "启用并重启用户级服务，使本次配置生效。",
+      "risk": "user-service",
+      "requiresSudo": false
+    }
+  ]
+}

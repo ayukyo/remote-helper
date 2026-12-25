@@ -443,6 +443,11 @@ class Backend:
                 return _json(200, {"ok": True, "app": "remote-helper", "version": __version__, "platform": "linux"})
             if not token or not hmac.compare_digest(str(token).encode("utf-8"), self._token_bytes):
                 return _json(401, {"ok": False, "error": {"code": "UNAUTHORIZED", "message": "会话令牌无效，请重新打开 RemoteHelper。"}})
+            inspect_match = re.fullmatch(r"/api/records/([^/]+)/inspect", urllib.parse.urlsplit(target or "").path)
+            if method == "POST" and inspect_match:
+                # Bounded SSH/TCP observations run outside the vault lock so an
+                # offline board cannot freeze editing, saving, or shutdown.
+                return self._inspect_record(urllib.parse.unquote(inspect_match.group(1)))
             return self._route(method, target, self._parse_body(body))
         except BackendError as exc:
             return _json(exc.status, {"ok": False, "error": {"code": exc.code, "message": str(exc)}})
@@ -454,6 +459,31 @@ class Backend:
             return _json(500, {"ok": False, "error": {"code": "INTERNAL_ERROR", "message": "后台处理请求时发生内部错误，请查看本机日志。"}})
 
     _token_bytes = b""
+
+    def _inspect_record(self, record_id: str) -> ApiResponse:
+        diagnose = getattr(self.provisioner, "diagnose", None)
+        if not callable(diagnose):
+            raise BackendError(409, "INSPECT_UNSUPPORTED", "当前准备器不支持只读能力体检。")
+        with self._gate:
+            record = self._find(record_id)
+            if record.get("kind", RDP_KIND) != RDP_KIND:
+                raise BackendError(409, "INSPECT_UNSUPPORTED", "能力体检目前仅适用于 Ubuntu RDP 连接；RK 远程桌面继续使用 USB ADB 内置预览。")
+            if int(record["port"]) != 3389:
+                raise BackendError(409, "UNSUPPORTED_RDP_PORT", "体检仅支持默认 RDP 端口 3389。")
+            if not record.get("username", "").strip():
+                raise BackendError(409, "MISSING_USERNAME", "请先在此连接中填写用于 SSH 登录的用户名。")
+            if not record.get("secret"):
+                raise BackendError(409, "MISSING_PASSWORD", "此连接没有已保存的密码。请编辑连接、保存密码后再体检。")
+            values = (record["host"], int(record["port"]), record["username"].strip(), self._password(record))
+        from .provisioner import ProvisionFailure
+        try:
+            report = diagnose(*values)
+        except ProvisionFailure as exc:
+            self.log("INSPECT failed code=%s" % exc.code)
+            status = 502 if exc.code.startswith("SSH_") else 409
+            raise BackendError(status, exc.code, str(exc)) from exc
+        self.log("INSPECT ok record=%s supported=%s ready=%s" % (record_id, bool(report.get("supported")), bool(report.get("ready"))))
+        return _json(200, {"ok": True, "report": report})
 
     def set_token(self, token: str) -> None:
         self._token_bytes = token.encode("utf-8")

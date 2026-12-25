@@ -6,6 +6,7 @@ constants so UID substitution, hashes and error codes cannot drift between
 clients.
 """
 from pathlib import Path
+import json
 import re
 import sys
 
@@ -116,3 +117,15 @@ if check:
 else:
     target.write_text(generated_module, encoding="utf-8", newline="\n")
     print("headless.py", len(generated_module))
+
+# One policy is embedded by Windows and rendered to a Python literal for Linux.
+policy = json.loads((root / "shared" / "provisioning" / "policy.json").read_text(encoding="utf-8"))
+policy_module = ('"""Generated from shared/provisioning/policy.json. Do not edit manually."""\n\n'
+                 "POLICY = " + repr(policy) + "\n")
+policy_target = out.parent / "provisioning_policy.py"
+if check:
+    if not policy_target.is_file() or policy_target.read_text(encoding="utf-8") != policy_module:
+        raise SystemExit("Out of date: provisioning_policy.py")
+else:
+    policy_target.write_text(policy_module, encoding="utf-8", newline="\n")
+    print("provisioning_policy.py", len(policy_module))

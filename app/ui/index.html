@@ -452,6 +452,45 @@
     .discover-action { grid-column: 2; justify-self: start; margin-top: -2px; }
     .discover-note { display: none; }
   }
+
+  /* ── 远程桌面体检 ── */
+  .report-dialog { width: min(610px, 100%); padding-bottom: 16px; }
+  .report-dialog .dlg-top { margin-bottom: 10px; }
+  .report-dialog .dlg-sub { margin-top: 5px; font-size: 12px; }
+  .report-body { max-height: min(58vh, 520px); overflow: auto; padding: 1px 3px 4px 1px; }
+  .report-state { min-height: 190px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 22px 16px; }
+  .report-state b { font-size: 14px; color: #1b2734; }
+  .report-state p { margin: 0; max-width: 430px; color: #697583; font-size: 12.5px; line-height: 1.75; }
+  .report-summary { display: flex; gap: 9px; align-items: flex-start; padding: 11px 12px; border: 1px solid #bfe4d3; border-radius: 12px; background: #f0faf6; color: #17674e; margin-bottom: 14px; }
+  .report-summary.warn { border-color: #f0d9ac; background: #fff8ec; color: #85530c; }
+  .report-summary svg { flex: none; margin-top: 1px; }
+  .report-summary p { margin: 0; font-size: 12.5px; line-height: 1.65; }
+  .report-body h4 { margin: 13px 0 7px; font-size: 12px; color: #4a5868; letter-spacing: .03em; }
+  .cap-list, .plan-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .cap-row { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: 9px; background: #f7f8fa; font-size: 12px; }
+  .cap-dot { width: 6px; height: 6px; border-radius: 50%; background: #a1abb6; flex: none; }
+  .cap-row.ok .cap-dot { background: #109a6e; }
+  .cap-row.missing .cap-dot, .cap-row.unknown .cap-dot { background: #d08a20; }
+  .cap-row.blocked .cap-dot { background: #c95b44; }
+  .cap-name { color: #334255; min-width: 0; }
+  .cap-row code { margin-left: auto; color: #59697a; font: 10.5px var(--mono); overflow-wrap: anywhere; text-align: right; }
+  .cap-status { min-width: 48px; text-align: right; color: #687789; font-weight: 650; flex: none; }
+  .plan-row { display: grid; grid-template-columns: 22px 1fr; gap: 8px; padding: 8px 9px; border: 1px solid #e8ebef; border-radius: 10px; opacity: .72; }
+  .plan-row.selected { border-color: #cbd8f7; background: #f8faff; opacity: 1; }
+  .plan-mark { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; color: #8994a0; background: #edf0f3; font-size: 12px; margin-top: 1px; }
+  .plan-row.selected .plan-mark { color: #fff; background: #2456f0; }
+  .plan-title { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; }
+  .plan-title b { font-size: 12.5px; color: #263548; }
+  .plan-badge { font-size: 10px; border-radius: 5px; background: #eef0f3; color: #6d7885; padding: 1px 5px; }
+  .plan-row.selected .plan-badge { background: #e5edff; color: #214ab9; }
+  .plan-row p { margin: 3px 0 2px; font-size: 11.5px; line-height: 1.55; color: #667483; }
+  .plan-row small { font-size: 10.5px; color: #87919c; }
+  .report-notes { margin-top: 12px; padding: 8px 10px; border-radius: 10px; background: #f4f6f8; color: #63717f; font-size: 11px; line-height: 1.65; }
+  .report-notes p { margin: 0; }
+.report-notes p + p { margin-top: 4px; }
+.report-notes.warnings { margin: 0 0 12px; background: #fff8ec; color: #85530c; }
+.report-notes.warnings strong { display: block; margin-bottom: 3px; }
+  #report-retry { display: inline-flex; align-items: center; gap: 5px; }
 </style>
 </head>
 <body>
@@ -607,6 +646,23 @@
     <div class="dlg-foot">
       <div><button type="button" class="btn subtle" id="discover-rescan"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/></svg>重新扫描</button></div>
       <div class="right"><button type="button" class="btn primary" id="discover-close">关闭</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="report-layer" aria-hidden="true">
+  <div class="dialog report-dialog" role="dialog" aria-modal="true" aria-labelledby="report-title" aria-describedby="report-sub">
+    <div class="dlg-top">
+      <div>
+        <h3 id="report-title">远程桌面体检</h3>
+        <p class="dlg-sub" id="report-sub"></p>
+      </div>
+      <button type="button" class="dlg-close" id="report-close-x" aria-label="关闭"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="report-body" id="report-body" aria-live="polite"></div>
+    <div class="dlg-foot">
+      <div><button type="button" class="btn subtle" id="report-retry"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/></svg>重新体检</button></div>
+      <div class="right"><button type="button" class="btn primary" id="report-close">关闭</button></div>
     </div>
   </div>
 </div>

@@ -26,6 +26,11 @@ public interface IRemotePreparer
     Task<PrepareOutcome> PrepareAsync(PrepareRequest request, Action<string, string> progress, Func<string, bool> trustHostKey, CancellationToken cancellationToken);
 }
 
+public interface IRemotePreparerInspector
+{
+    Task<ProvisionReport> InspectAsync(PrepareRequest request, Func<string, bool> trustHostKey, CancellationToken cancellationToken);
+}
+
 /// <summary>仅用于探测 TCP 端口是否已接受连接，不发送 RDP 凭据或任何应用数据。</summary>
 internal static class RemotePortProbe
 {
@@ -56,7 +61,7 @@ internal static class RemotePortProbe
 /// Jetson AGX Thor（Ubuntu 24.04 / GNOME 46）只走常规路径。不修改 GDM 登录配置或 Orin NX 以外的 Xorg。
 /// 密码只经 SSH 加密通道送入远端终端读取，不进入命令行或日志。
 /// </summary>
-internal sealed class RemoteProvisioner : IRemotePreparer
+internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePreparerInspector
 {
     private const int SshPort = 22;
     private const string UnsupportedSystem = "自动准备目前仅支持 Ubuntu 22.04 / 24.04 的 GNOME 桌面。";
@@ -122,14 +127,24 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             }
             if (detect.ExitCode != 0 || !found.ContainsKey("installed") || !found.ContainsKey("rdp_port"))
                 throw Fail("PREPARE_FAILED", "无法检查设备当前的桌面环境，未做任何修改。");
+            if (!found.TryGetValue("desktop_checked", out string? desktopChecked) || desktopChecked != "1")
+                throw Fail("NO_GNOME_SESSION", NoDesktop);
 
             bool installed = found["installed"] == "1";
             bool grdctl = found.TryGetValue("grdctl", out string? gc) && gc == "1";
-            bool remoteListening = found["rdp_port"] == "1";
             bool thorBaseline = found.TryGetValue("thor", out string? thor) && thor == "1";
-            if (remoteListening)
+            ProvisionReport report = ProvisioningPlanner.Build(found);
+            if (!report.Supported)
+                throw Fail("UNSUPPORTED_SYSTEM", UnsupportedSystem);
+            if (!report.RemoteReady && !report.CanPrepare)
+                throw Fail("PREPARE_BLOCKED", "设备状态存在未知项、受保护基线或无法自动修复的组件缺失，未做任何修改。请先查看能力体检提示，处理后再重试。");
+            if (report.RemoteReady)
             {
-                progress("verify", thorBaseline ? "Jetson AGX Thor 远程桌面端口已就绪" : "远程桌面端口已就绪");
+                progress("verify", "远端服务能力已满足，正在确认端口可达…");
+                bool reachable = RemotePortProbe.IsOpenAsync(request.Host, request.RdpPort, ct).GetAwaiter().GetResult();
+                if (!reachable)
+                    throw Fail("RDP_PORT_BLOCKED", "设备上的远程桌面服务和监听已就绪，但本机无法连接 3389。请检查网络、防火墙或端口映射；未重复修改设备。");
+                progress("verify", thorBaseline ? "Jetson AGX Thor 远程桌面已就绪" : "远程桌面已就绪");
                 return new PrepareOutcome("verify", thorBaseline ? "Jetson AGX Thor 的远程桌面已就绪，无需修改设备" : "远程桌面已就绪，无需修改设备", true, false, false, false, false);
             }
             if (installed && !grdctl)
@@ -141,8 +156,6 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             bool gnome42OnJetson = IsGnome42HeadlessCandidate(found);
             int uid = 0;
             int monitorCount = -1;
-            bool keyringLocked = false;
-            bool unlockPresent = false;
             bool needsHeadlessDisplay = false;
             bool needsKeyring = false;
             if (gnome42OnJetson)
@@ -155,17 +168,15 @@ internal sealed class RemoteProvisioner : IRemotePreparer
                     throw Fail("KEYRING_UNAVAILABLE", "无法读取 Jetson 的登录密钥环状态，未做任何修改。请确认桌面已登录且用户会话总线可用后重试。");
                 if (!found.TryGetValue("monitor_count", out string? countValue) || !int.TryParse(countValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out monitorCount))
                     throw Fail("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。");
-                keyringLocked = locked == "1";
-                unlockPresent = found.TryGetValue("unlock_present", out string? present) && present == "1";
                 if (monitorCount == 0)
                 {
                     string xorgState = found.TryGetValue("xorg_state", out string? xs) ? xs : "";
                     string monitorsState = found.TryGetValue("monitors_xml", out string? ms) ? ms : "";
                     if (xorgState is not ("stock" or "managed") || monitorsState is not ("absent" or "managed"))
                         throw Fail("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。");
-                    needsHeadlessDisplay = true;
                 }
-                needsKeyring = keyringLocked || !unlockPresent;
+                needsHeadlessDisplay = report.IsSelected("display");
+                needsKeyring = report.IsSelected("keyring");
             }
 
             shell = client.CreateShellStream("xterm", 200, 50, 0, 0, 8192);
@@ -421,13 +432,29 @@ esac
 if ! command -v systemctl >/dev/null 2>&1; then echo 'ERR:NO_SYSTEMD'; exit 1; fi
 uid="$(id -u)"
 runtime="/run/user/$uid"
-if [ ! -d "$runtime" ] || [ ! -S "$runtime/bus" ]; then echo 'ERR:NO_DESKTOP_SESSION'; exit 1; fi
-if ! pgrep -u "$uid" -x gnome-shell >/dev/null 2>&1; then echo 'ERR:NO_GNOME_SESSION'; exit 1; fi
 export XDG_RUNTIME_DIR="$runtime"
+desktop_checked=0
+if [ -d "$runtime" ] && [ -S "$runtime/bus" ] && pgrep -u "$uid" -x gnome-shell >/dev/null 2>&1; then desktop_checked=1; fi
 installed=0
 if dpkg-query -W -f='${Status}' gnome-remote-desktop 2>/dev/null | grep -q 'install ok installed'; then installed=1; fi
 grdctl=0
 if command -v grdctl >/dev/null 2>&1; then grdctl=1; fi
+service_enabled=0
+if [ "$desktop_checked" = 1 ]; then
+  enabled_state="$(systemctl --user is-enabled gnome-remote-desktop.service 2>/dev/null || true)"
+  case "$enabled_state" in enabled|enabled-runtime) service_enabled=1 ;; esac
+fi
+service_active=0
+if [ "$desktop_checked" = 1 ]; then
+  active_state="$(systemctl --user is-active gnome-remote-desktop.service 2>/dev/null || true)"
+  case "$active_state" in active|active-runtime) service_active=1 ;; esac
+fi
+tls_configured=0
+if [ "$installed" = 1 ] && [ "$grdctl" = 1 ] && command -v gsettings >/dev/null 2>&1; then
+  cert="$(gsettings get org.gnome.desktop.remote-desktop.rdp tls-cert 2>/dev/null | tr -d "'\"")"
+  key="$(gsettings get org.gnome.desktop.remote-desktop.rdp tls-key 2>/dev/null | tr -d "'\"")"
+  case "$cert:$key" in /*:/*) [ -s "$cert" ] && [ -s "$key" ] && tls_configured=1 ;; esac
+fi
 rdp_port=0
 if command -v ss >/dev/null 2>&1; then
   if ss -H -ltn 2>/dev/null | grep -Eq ':3389[[:space:]]'; then rdp_port=1; fi
@@ -511,8 +538,8 @@ unlock_present=0
 if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \
    [ -e /usr/local/libexec/gnome-rdp-keyring-unlock ] || [ -L /usr/local/libexec/gnome-rdp-keyring-unlock ] || \
    [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
-printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
-  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
+printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
+  "${ID:-unknown}" "${VERSION_ID:-unknown}" "$desktop_checked" "$installed" "$grdctl" "$tls_configured" "$service_enabled" "$service_active" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
 exit 0
 """;
 

@@ -17,7 +17,7 @@
   })();
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
-  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, form: null, ready: false, busy: false, fatal: false };
+  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, form: null, ready: false, busy: false, fatal: false };
   // Windows is the default; the native Linux shell supplies its default
   // username, credential vault and FreeRDP launch behaviour via platform=linux.
   const nativePlatform = { linux: false, defaultUsername: 'Administrator', vault: '', version: '' };
@@ -65,18 +65,19 @@
     rescan: $('discover-rescan'), close: $('discover-close'), closeX: $('discover-close-x')
   };
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
+  const report = { open: false, loading: false, record: null, generation: 0, layer: $('report-layer'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry') };
 
   // 应用界面由只读虚拟目录提供；后台 API 位于独立的虚拟源，不监听 TCP 端口。
   const API_BASE = 'https://api.remote-helper.local';
 
-  async function api(method, path, body) {
+  async function api(method, path, body, timeoutMs = 20000) {
     if (!token) {
       const e = new Error('缺少会话令牌，请关闭窗口后重新运行 ' + executableName() + '。');
       e.code = 'NO_TOKEN';
       throw e;
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const options = {
       method: method,
       credentials: 'omit',
@@ -138,6 +139,7 @@
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
     monitor: '<rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17v4"/>',
     usb: '<path d="M12 3v4M8 3v4M16 3v4"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v4M8 21h8"/>',
+    activity: '<path d="M3 12h4l2.4-6 4.2 12 2.4-6h5"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
   const icon = (name, size = 16, stroke = 2) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + stroke + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[name] + '</svg>';
@@ -201,6 +203,7 @@
         '<div class="card-id"><div class="card-alias" data-no-translate>' + esc(r.alias) + '</div>' + tagRow + '</div>' +
         '<div class="card-actions">' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
+          (isVnc ? '' : '<button type="button" class="icon-btn" data-action="inspect" data-id="' + esc(r.id) + '" title="远程桌面体检" aria-label="远程桌面体检 ' + esc(r.alias) + '"' + (r.id === state.inspectingId ? ' disabled' : '') + '>' + (r.id === state.inspectingId ? '<span class="spin"></span>' : icon('activity', 14)) + '</button>') +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(r.id) + '" title="编辑" aria-label="编辑 ' + esc(r.alias) + '">' + icon('edit', 14) + '</button>' +
           '<button type="button" class="icon-btn danger" data-action="delete" data-id="' + esc(r.id) + '" title="删除" aria-label="删除 ' + esc(r.alias) + '">' + icon('trash', 14) + '</button>' +
@@ -835,6 +838,7 @@
     const record = getRecord(id);
     if (!record) return;
     if (action === 'connect') { connectRecord(record); return; }
+    if (action === 'inspect') { inspectRecord(record); return; }
     if (action === 'pin') { togglePin(id); return; }
     if (action === 'copy') {
       const text = hostForDisplay(record.host) + ':' + record.port;
@@ -844,6 +848,107 @@
     }
     if (action === 'edit') { openForm({ mode: 'edit', recordId: id }); return; }
     if (action === 'delete') deleteRecord(id);
+  }
+
+  // ── 只读环境体检与准备计划 ───────────────────────────
+  const CAP_LABELS = {
+    system: '操作系统与桌面', desktop: 'GNOME 桌面会话', package: '远程桌面软件包',
+    'control-tool': 'grdctl 配置工具', tls: 'TLS 证书与密钥',
+    'service-enabled': '远程桌面服务启用状态', 'service-active': '远程桌面服务运行状态',
+    listener: '远端 3389 监听', display: '桌面显示输出', keyring: '登录密钥环'
+  };
+  const STATUS_LABELS = { ok: '正常', missing: '待准备', unknown: '未知', blocked: '已阻止' };
+  const ACTION_LABELS = {
+    install: ['安装远程桌面组件', '仅在软件包缺失时安装。', '软件包'],
+    keyring: ['准备登录密钥环恢复', '仅适用于已确认的 Orin NX / GNOME 42 无屏基线。', '登录凭据'],
+    display: ['配置虚拟显示', '仅适用于已确认的无屏基线，并可能重启图形会话。', '图形会话'],
+    configure: ['配置远程桌面与 TLS', '确保证书、非“仅查看”模式和远程桌面启用。', '用户设置'],
+    credentials: ['设置本次登录凭据', '密码只通过隐藏的 SSH 终端输入，不直接出现在本报告中。', '登录凭据'],
+    start: ['启动远程桌面服务', '启用并重新加载用户级服务，使配置生效。', '用户服务']
+  };
+
+  function closeReport(restoreFocus = true) {
+    if (!report.open) return;
+    report.open = false;
+    report.generation++;
+    report.layer.classList.remove('open');
+    report.layer.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = els.overlay.classList.contains('open') || els.failureLayer.classList.contains('open') ? 'hidden' : '';
+    if (restoreFocus && state.ready) {
+      const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(report.record ? report.record.id : '') + '"] [data-action="inspect"]');
+      if (btn) btn.focus();
+    }
+  }
+
+  function inspectFailure(err) {
+    const code = err && err.code;
+    if (code === 'MISSING_PASSWORD') return tr('此连接没有已保存的密码。请编辑连接、保存密码后再体检。');
+    if (code === 'MISSING_USERNAME') return tr('请先在此连接中填写用于 SSH 登录的用户名。');
+    if (code === 'UNSUPPORTED_RDP_PORT') return tr('体检仅支持默认 RDP 端口 3389。');
+    if (code === 'INSPECT_UNSUPPORTED') return tr('当前环境不支持只读体检。');
+    if (code === 'SSH_UNAVAILABLE') return tr('当前客户端缺少 SSH 组件，无法体检。');
+    return (err && err.message) ? err.message : tr('无法取得体检结果，请确认设备在线后重试。');
+  }
+
+  async function inspectRecord(record) {
+    if (!record || state.inspectingId) return;
+    const generation = ++report.generation;
+    report.open = true;
+    report.loading = true;
+    report.record = record;
+    state.inspectingId = record.id;
+    report.layer.classList.add('open');
+    report.layer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    $('report-title').textContent = tr('远程桌面体检');
+    report.sub.textContent = record.alias + ' · ' + record.host + ':' + record.port;
+    report.sub.setAttribute('data-no-translate', '');
+    report.body.innerHTML = '<div class="report-state"><div class="discover-spinner"></div><b>' + esc(tr('正在读取设备状态')) + '</b><p>' + esc(tr('通过 SSH 只读检查系统、远程桌面组件、TLS、用户服务与 3389 可达性；不安装、不重启、不改设置。')) + '</p></div>';
+    report.retry.disabled = true;
+    render();
+    report.close.focus();
+    try {
+      const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/inspect', undefined, 90000);
+      if (!data || !data.report) throw new Error(tr('后台没有返回体检结果。'));
+      if (report.open && generation === report.generation) renderReport(data.report);
+    } catch (err) {
+      if (report.open && generation === report.generation) {
+        report.body.innerHTML = '<div class="report-state error"><div class="discover-state-icon warn">' + icon('activity', 22, 1.8) + '</div><b>' + esc(tr('体检未完成')) + '</b><p>' + esc(inspectFailure(err)) + '</p></div>';
+      }
+    } finally {
+      report.loading = false;
+      report.retry.disabled = false;
+      if (state.inspectingId === record.id) state.inspectingId = null;
+      if (state.ready) render();
+    }
+  }
+
+  function renderReport(r) {
+    const caps = Array.isArray(r.capabilities) ? r.capabilities : [];
+    const actions = Array.isArray(r.actions) ? r.actions : [];
+    const warnings = Array.isArray(r.warnings) ? r.warnings.filter(Boolean) : [];
+    const unknown = caps.some(c => c.status === 'unknown');
+    const tone = r.ready ? 'ok' : 'warn';
+    const fallback = !r.supported ? '当前设备不在已知支持基线内。本次只读取状态，未修改设备。'
+      : r.ready ? '远端服务能力与 3389 端口可达性均通过；这只是登录前检查，RDP 认证、证书与桌面会话仍由客户端验证。'
+      : r.remoteReady && r.portReachable === false ? '远端服务已就绪，但本机无法连接 3389。请检查设备网络、防火墙或端口转发；不要反复重新配置设备。'
+      : '尚未就绪。以下为只读体检结果与按需准备计划；本次体检没有执行这些动作。';
+    const summary = tr(r.summary || fallback);
+    const capRows = caps.map(c => '<li class="cap-row ' + esc(c.status || 'unknown') + '"><span class="cap-dot"></span><span class="cap-name">' + esc(tr(CAP_LABELS[c.id] || c.id)) + '</span>' + (c.value ? '<code data-no-translate>' + esc(c.value) + '</code>' : '') + '<span class="cap-status">' + esc(tr(STATUS_LABELS[c.status] || c.status || '未知')) + '</span></li>').join('');
+    const actionRows = actions.map(a => {
+      const labels = ACTION_LABELS[a.id] || [a.id, '', ''];
+      return '<li class="plan-row' + (a.selected ? ' selected' : '') + '"><span class="plan-mark">' + (a.selected ? icon('check', 13, 2.4) : '—') + '</span><div><div class="plan-title"><b>' + esc(tr(labels[0])) + '</b><span class="plan-badge">' + (a.selected ? esc(tr('将执行')) : esc(tr('本次跳过'))) + '</span></div><p>' + esc(tr(labels[1])) + '</p><small>' + esc(tr(labels[2])) + (a.requiresSudo ? ' · ' + esc(tr('可能需要设备 sudo')) : '') + '</small></div></li>';
+    }).join('');
+    const notices = [];
+    if (unknown) notices.push(tr('存在未知项，自动准备不会越过这些条件；请先确认设备基线与桌面、密钥环状态。'));
+    if (r.supported && r.remoteReady && r.portReachable === false) notices.push(tr('网络可达性是本机到设备 TCP 3389 的探测，不等同于 RDP 协议握手。'));
+    if (r.supported && actions.some(a => a.selected)) notices.push(tr('确认计划后，可为该连接开启“自动准备远程桌面”，再点击连接执行。'));
+    report.body.innerHTML =
+      '<div class="report-summary ' + tone + '">' + icon(tone === 'ok' ? 'check' : 'activity', 18, 2.2) + '<p>' + esc(summary) + '</p></div>' +
+      (warnings.length ? '<div class="report-notes warnings" role="status"><strong>' + esc(tr('需要注意')) + '</strong>' + warnings.map(w => '<p>' + esc(tr(w)) + '</p>').join('') + '</div>' : '') +
+      '<section><h4>' + esc(tr('能力')) + '</h4><ul class="cap-list">' + capRows + '</ul></section>' +
+      '<section><h4>' + esc(tr('准备计划')) + '</h4><ul class="plan-list">' + actionRows + '</ul></section>' +
+      (notices.length ? '<div class="report-notes">' + notices.map(n => '<p>' + esc(n) + '</p>').join('') + '</div>' : '');
   }
 
   // ── 新建 / 编辑弹窗 ──────────────────────────────────
@@ -1240,6 +1345,9 @@
   discover.close.addEventListener('click', () => closeDiscovery(true));
   discover.closeX.addEventListener('click', () => closeDiscovery(true));
   discover.rescan.addEventListener('click', () => { if (!discovery.loading) scanDiscovery(); });
+  report.close.addEventListener('click', () => closeReport(true));
+  report.closeX.addEventListener('click', () => closeReport(true));
+  report.retry.addEventListener('click', () => { if (!report.loading && report.record) inspectRecord(report.record); });
   discover.layer.addEventListener('mousedown', e => { if (e.target === discover.layer) closeDiscovery(true); });
   discover.body.addEventListener('click', e => {
     const action = e.target.closest('[data-discovery-action]');
@@ -1274,6 +1382,18 @@
         const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
         e.preventDefault();
         if (items[next]) items[next].focus();
+      }
+      return;
+    }
+    if (report.open) {
+      if (e.key === 'Escape') { e.preventDefault(); closeReport(true); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(report.layer.querySelectorAll('button:not([disabled])'));
+        if (!items.length) return;
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
       }
       return;
     }
