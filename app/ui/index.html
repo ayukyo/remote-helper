@@ -71,20 +71,13 @@
   .group-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; margin: 0 5px; }
   .side-spacer { flex: 1; min-height: 8px; }
   .platform-box { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px; box-shadow: 0 8px 18px -16px rgba(28,38,58,.35); }
-  .box-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
-  .platform-box .cap { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 650; letter-spacing: .08em; color: #8a9199; margin-bottom: 8px; }
-  .box-head .cap { margin-bottom: 0; }
+  .box-head { display: flex; align-items: center; gap: 6px; }
   .lang-switch { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: #eef0f3; flex: none; }
   .lang-switch button { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: #6b7580; font: 600 12.5px var(--sans); cursor: pointer; white-space: nowrap; transition: color .15s; }
   .box-head .lang-switch { display: flex; width: 100%; }
   .box-head .lang-switch button { flex: 1 1 0; min-width: 0; padding: 0; }
   .lang-switch button:hover { color: var(--ink); }
   .lang-switch button[aria-pressed="true"] { background: #fff; color: var(--blue-deep); box-shadow: 0 1px 3px rgba(23,32,42,.14); }
-  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; background: #eef0f3; padding: 3px; border-radius: 10px; }
-  .seg.single { grid-template-columns: 1fr; }
-  .seg button { height: 30px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: #6b7580; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: all .15s; }
-  .seg button:hover { color: var(--ink); }
-  .seg button[aria-pressed="true"] { background: #fff; color: var(--blue-deep); box-shadow: 0 1px 4px rgba(23,32,42,.14); }
   .cache-note { display: flex; gap: 7px; align-items: flex-start; font-size: 11px; line-height: 1.55; color: #8b929a; padding: 2px 4px 0; }
   .cache-note svg { flex: none; margin-top: 1px; color: #7f8a94; }
   .cache-note b { color: #626d78; font-weight: 650; }
@@ -369,7 +362,6 @@
     .brand-sub, .nav-label, .nav, .side-spacer, .cache-note { display: none; }
     .new-btn { width: auto; padding: 0 14px; height: 38px; margin-left: auto; }
     .platform-box { padding: 3px; border-radius: 12px; display: flex; align-items: center; gap: 6px; }
-    .platform-box .cap { display: none; }
     .platform-box .box-head { margin-bottom: 0; }
     .platform-box .box-head .lang-switch { width: auto; }
     .platform-box .box-head .lang-switch button { flex: none; padding: 0 10px; }
@@ -484,9 +476,6 @@
             <button type="button" data-language="en" aria-label="English" aria-pressed="false">English</button>
           </div>
         </div>
-        <div class="seg single" role="group" aria-label="运行平台">
-          <button type="button" data-platform="windows" aria-pressed="true" id="platform-button">Windows · mstsc</button>
-        </div>
       </div>
       <div class="cache-note"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><span id="cache-copy">记录与密码仅保存在本机</span></div>
     </aside>
@@ -553,7 +542,7 @@
       <label for="f-address" id="f-address-label">设备地址</label>
       <div class="input-wrap with-icon">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.7 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.7-3.8-9S9.4 5.6 12 3Z"/></svg>
-        <input id="f-address" type="text" spellcheck="false" autocomplete="off" aria-required="true" placeholder="demo@192.0.2.47 或 demo:密码@192.0.2.47">
+        <input id="f-address" type="text" spellcheck="false" autocomplete="off" aria-required="true" placeholder="用户名@192.0.2.47 或 用户名:密码@192.0.2.47">
       </div>
       <div class="parse-row" id="parse-row"></div>
       <div class="err" id="address-err"></div>

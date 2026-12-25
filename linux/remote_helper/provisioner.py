@@ -225,10 +225,17 @@ class SshProvisioner:
             if code != 0 or "installed" not in found or "rdp_port" not in found:
                 raise ProvisionFailure("PREPARE_FAILED", "无法检查设备当前的桌面环境，未做任何修改。")
             installed = found["installed"] == "1"
+            thor_baseline = found.get("thor") == "1"
             if found["rdp_port"] == "1":
+                if thor_baseline:
+                    job.progress("verify", "Jetson AGX Thor 远程桌面端口已就绪")
+                    return "Jetson AGX Thor 的远程桌面已就绪，无需修改设备"
                 job.progress("verify", "远程桌面端口已就绪，无需修改设备")
                 return "远程桌面已就绪，无需修改设备"
-            gnome42_on_jetson = found.get("jetson") == "1" and found.get("grd_major") == "42" and found.get("xorg_running") == "1"
+            # Thor (T5000) uses Ubuntu 24.04 / GNOME Remote Desktop 46 on Xorg.  Only
+            # the fixed Orin NX baseline may receive GDM, Xorg and keyring changes.
+            gnome42_on_jetson = (not thor_baseline and found.get("jetson") == "1"
+                                 and found.get("grd_major") == "42" and found.get("xorg_running") == "1")
             if installed and found.get("grdctl") != "1":
                 raise ProvisionFailure("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。")
             uid = 0
@@ -324,6 +331,8 @@ class SshProvisioner:
                 if self._port_open(host, port, 1.2):
                     if gnome42_on_jetson:
                         return "远程桌面及所需的显示与登录环境已准备就绪"
+                    if thor_baseline:
+                        return "Jetson AGX Thor 的远程桌面已配置并准备就绪" if installed else "Jetson AGX Thor 的远程桌面已安装、启用并准备就绪"
                     return "远程桌面已安装、启用并准备就绪" if not installed else "远程桌面已配置并准备就绪"
                 time.sleep(0.3)
             raise ProvisionFailure("RDP_NOT_READY", "远程桌面服务已启动，但 3389 端口尚未接受连接。请确认设备的 GNOME 桌面仍处于登录状态后重试。")

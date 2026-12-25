@@ -28,6 +28,8 @@ elif awk 'NR > 1 && $4 == "0A" { split($2, a, ":"); if (a[length(a)] == "0D3D") 
 fi
 jetson=0
 if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin NX' /sys/firmware/devicetree/base/model; then jetson=1; fi
+thor=0
+if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1; fi
 grd_major=0
 if [ "$installed" = 1 ]; then
   version="$(dpkg-query -W -f='${Version}' gnome-remote-desktop 2>/dev/null)"
@@ -101,6 +103,6 @@ unlock_present=0
 if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \
    [ -e /usr/local/libexec/gnome-rdp-keyring-unlock ] || [ -L /usr/local/libexec/gnome-rdp-keyring-unlock ] || \
    [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
-printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
-  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
+printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
+  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
 exit 0

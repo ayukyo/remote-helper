@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RemoteHelper;
 
 internal static class Program
@@ -493,6 +494,21 @@ internal static class Program
             Check(display.Contains("xorg.conf.orig") && display.Contains("monitors.xml.absent") && display.Contains("mktemp /etc/X11/.xorg.conf.rh.XXXXXX") && !display.Contains("<monitors version=\"2\">"), "root 脚本先留备份且不再写入用户可写目录");
             Check(layout.Contains("uid=\"$(id -u)\"") && layout.Contains("[ \"$uid\" = 1000 ]") && layout.Contains(HeadlessGnome42Scripts.ManagedMonitorsSha256) && layout.Contains("mv -f -- \"$tmp\" \"$monitors\"") && !layout.Contains("sudo") && !layout.Contains("systemctl"), "monitors 由桌面用户自行核验并安装");
             Check(detect.Contains("Jetson Orin NX") && detect.Contains("version%%.*") && detect.Contains("key == \"WaylandEnable\"") && detect.Contains("wayland == \"false\"") && detect.Contains("listmonitors") && detect.Contains("unlock_present") && !detect.Contains("keyring_password"), "无屏检测识别型号、版本、自动登录、显示与密钥环状态");
+        });
+
+        Run("Jetson AGX Thor 识别为常规 GNOME 路径，不触发 Orin NX 无屏改造", () =>
+        {
+            var orin = new Dictionary<string, string> { ["jetson"] = "1", ["thor"] = "0", ["grd_major"] = "42", ["xorg_running"] = "1" };
+            Check(RemoteProvisioner.IsGnome42HeadlessCandidate(orin), "原 Orin NX / GNOME 42 / Xorg 条件保留");
+            var thor = new Dictionary<string, string> { ["jetson"] = "1", ["thor"] = "1", ["grd_major"] = "42", ["xorg_running"] = "1" };
+            Check(!RemoteProvisioner.IsGnome42HeadlessCandidate(thor), "即使版本标志异常，已识别为 Thor 也拒绝进入 Orin 专用分支");
+            thor["grd_major"] = "46";
+            thor["jetson"] = "0";
+            Check(!RemoteProvisioner.IsGnome42HeadlessCandidate(thor), "Thor 的 GNOME 46 / Xorg 使用常规路径");
+
+            string detect = RemoteProvisioner.BuildDetectScript();
+            Check(detect.Contains("thor=0") && detect.Contains("grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1; fi") && detect.Contains("thor=%s") && detect.Contains("\"$jetson\" \"$thor\" \"$grd_major\""), "检测脚本独立报告 Thor，不改变 Orin 标志或输出中凭据字段");
+            Check(Regex.IsMatch("NVIDIA Jetson AGX Thor T5000 - AVerMedia D331", "Jetson( AGX)? Thor") && Regex.IsMatch("NVIDIA Jetson Thor", "Jetson( AGX)? Thor") && !Regex.IsMatch("NVIDIA Jetson Orin NX", "Jetson( AGX)? Thor"), "Thor 型号匹配同时覆盖 T5000 设备树字符串且不误认 Orin NX");
         });
 
         Run("Orin NX 开机密钥环恢复只接受受管组件，凭据从终端而非参数读取", () =>

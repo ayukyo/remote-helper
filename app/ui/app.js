@@ -18,9 +18,9 @@
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
   const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, form: null, ready: false, busy: false, fatal: false };
-  // Windows is the default so older embedded UI tests and the Windows host keep
-  // their original copy. The native Linux shell supplies platform=linux.
-  const nativePlatform = { linux: false, engine: 'Windows 远程桌面', defaultUsername: 'Administrator', vault: '', version: '' };
+  // Windows is the default; the native Linux shell supplies its default
+  // username, credential vault and FreeRDP launch behaviour via platform=linux.
+  const nativePlatform = { linux: false, defaultUsername: 'Administrator', vault: '', version: '' };
   function executableName() { return nativePlatform.linux ? 'Remote Helper' : 'RemoteHelper.exe'; }
   function clientFallback(record) {
     const target = hostForDisplay(record.host) + ':' + record.port;
@@ -30,13 +30,9 @@
     nativePlatform.version = data && data.version ? String(data.version) : '';
     if (!data || data.platform !== 'linux') return;
     nativePlatform.linux = true;
-    nativePlatform.engine = data.engine || 'FreeRDP';
     nativePlatform.defaultUsername = data.defaultUsername || '当前用户';
     nativePlatform.vault = data.credentialVault || '本机加密存储';
     document.documentElement.dataset.platform = 'linux';
-    const platformButton = $('platform-button');
-    platformButton.dataset.platform = 'linux';
-    platformButton.textContent = 'Linux · ' + nativePlatform.engine;
     // 始终写入中文源值；已记住的英文界面可能已把初始占位提示翻译成英文，
     // 不能用当前属性值判断平台是否已生效。语言观察器会把这里的改动再翻译。
     els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
@@ -870,7 +866,7 @@
     els.privacyBox.hidden = vnc;
     if (vnc) els.clearPwRow.classList.remove('show');
     els.fAddressLabel.textContent = vnc ? 'ADB 序列号' : '设备地址';
-    els.fAddress.placeholder = vnc ? '例如 0123456789ABCDEF' : 'demo@192.0.2.47 或 demo:密码@192.0.2.47';
+    els.fAddress.placeholder = vnc ? '例如 0123456789ABCDEF' : '用户名@192.0.2.47 或 用户名:密码@192.0.2.47';
     els.fPortLabel.textContent = vnc ? 'VNC 端口' : '端口';
     els.fPort.placeholder = vnc ? '5900' : '3389';
     els.fAlias.placeholder = vnc ? '例如 RK 调试板' : '留空则用地址';
@@ -974,8 +970,8 @@
       els.fPassword.placeholder = rec.hasPassword ? '留空保持不变' : '可留空';
       els.clearPwRow.classList.toggle('show', !isVncRecord(rec) && !!rec.hasPassword);
       els.fAutoPrepare.checked = !!rec.autoPrepare;
-      els.primaryLabel.dataset.idle = '保存修改';
-      els.saveOnly.style.display = 'none';
+      els.primaryLabel.dataset.idle = '保存并连接';
+      els.saveOnly.style.display = '';
     } else {
       const pre = opts.prefill;
       els.dlgTitle.textContent = '添加设备';
@@ -1123,7 +1119,7 @@
       state.busy = false;
       setFormBusy(false);
       if (state.ready) els.primaryLabel.textContent = els.primaryLabel.dataset.idle || '保存';
-      else els.primaryLabel.textContent = '保存修改';
+      else els.primaryLabel.textContent = '保存并连接';
     }
     if (connectAfter && saved && state.ready) await connectRecord(saved);
   }

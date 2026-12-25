@@ -580,6 +580,42 @@ class HeadlessProvisionerTests(unittest.TestCase):
         self.assertEqual(len(calls["uploads"]), 4)
         self.assertEqual([call[0].split()[0] for call in calls["shell"]], ["stty", "bash", "bash", "bash"])
 
+    def test_thor_uses_regular_gnome_path_without_orin_headless_changes(self):
+        detection = self._detect(
+            installed="1", grdctl="1", jetson="1", xorg_running="1", rdp_port="0",
+            thor="1", gdm_ready="0", keyring_locked="1", unlock_present="0",
+            uid="0", monitor_count="-1", xorg_state="other", monitors_xml="other",
+        )
+        _prov, job, result, error, calls, client = self._run(detection, [0, 0, 0, 0])
+        self.assertIsNone(error)
+        self.assertEqual(result, "Jetson AGX Thor 的远程桌面已配置并准备就绪")
+        self.assertEqual((job.stage, job.message), ("verify", "正在确认远程桌面端口已就绪…"))
+        self.assertEqual(len(calls["uploads"]), 4)
+        self.assertEqual([call[0].split()[0] for call in calls["shell"]], ["stty", "bash", "bash", "bash"])
+        for command, _timeout, _secret in calls["shell"]:
+            self.assertNotIn("sudo", command)
+            self.assertNotIn("gdm3", command)
+        self.assertTrue(client.closed)
+
+    def test_thor_ready_report_is_read_only(self):
+        detection = self._detect(
+            installed="1", grdctl="1", jetson="1", xorg_running="1", rdp_port="1", thor="1",
+        )
+        _prov, job, result, error, calls, client = self._run(detection, [])
+        self.assertIsNone(error)
+        self.assertEqual(result, "Jetson AGX Thor 的远程桌面已就绪，无需修改设备")
+        self.assertEqual((job.stage, job.message), ("verify", "Jetson AGX Thor 远程桌面端口已就绪"))
+        self.assertEqual(calls["shell"], [])
+        self.assertEqual(len(calls["uploads"]), 1)
+        self.assertTrue(client.closed)
+
+    def test_thor_detection_is_independent_of_orin_nx(self):
+        script = (ROOT / "remote_helper" / "scripts" / "detect.sh").read_text(encoding="utf-8")
+        self.assertIn("grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1", script)
+        self.assertIn("printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s thor=%s", script)
+        self.assertNotIn("Jetson Thor", script.split("thor=0", 1)[0])
+        self.assertIn("grep -qaE 'Jetson Orin NX'", script)
+
 
 class BrandingTests(unittest.TestCase):
     def test_linux_scalable_icon_matches_canonical_master(self):

@@ -53,7 +53,8 @@ internal static class RemotePortProbe
 /// <summary>
 /// 以已保存的设备账号经 SSH 准备 Ubuntu 桌面。常规路径只补齐 RDP 必需的软件包和用户级配置；
 /// Jetson Orin NX / GNOME 42 / Xorg 无屏且使用原厂基线时，另外配置虚拟显示和仅 root 可读的开机密钥环恢复。
-/// 不修改 GDM 登录配置或其他型号的 Xorg。密码只经 SSH 加密通道送入远端终端读取，不进入命令行或日志。
+/// Jetson AGX Thor（Ubuntu 24.04 / GNOME 46）只走常规路径。不修改 GDM 登录配置或 Orin NX 以外的 Xorg。
+/// 密码只经 SSH 加密通道送入远端终端读取，不进入命令行或日志。
 /// </summary>
 internal sealed class RemoteProvisioner : IRemotePreparer
 {
@@ -66,6 +67,12 @@ internal sealed class RemoteProvisioner : IRemotePreparer
         => Task.Run(() => PrepareCore(request, progress, trustHostKey, cancellationToken), cancellationToken);
 
     private static ProvisionException Fail(string code, string message) => new(code, message);
+
+    internal static bool IsGnome42HeadlessCandidate(IReadOnlyDictionary<string, string> found)
+        => (!found.TryGetValue("thor", out string? thor) || thor != "1")
+            && found.TryGetValue("jetson", out string? jetson) && jetson == "1"
+            && found.TryGetValue("grd_major", out string? major) && major == "42"
+            && found.TryGetValue("xorg_running", out string? xorgRunning) && xorgRunning == "1";
 
     private static PrepareOutcome PrepareCore(PrepareRequest request, Action<string, string> progress, Func<string, bool> trustHostKey, CancellationToken ct)
     {
@@ -119,17 +126,19 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             bool installed = found["installed"] == "1";
             bool grdctl = found.TryGetValue("grdctl", out string? gc) && gc == "1";
             bool remoteListening = found["rdp_port"] == "1";
+            bool thorBaseline = found.TryGetValue("thor", out string? thor) && thor == "1";
             if (remoteListening)
             {
-                progress("verify", "远程桌面端口已就绪");
-                return new PrepareOutcome("verify", "远程桌面已就绪，无需修改设备", true, false, false, false, false);
+                progress("verify", thorBaseline ? "Jetson AGX Thor 远程桌面端口已就绪" : "远程桌面端口已就绪");
+                return new PrepareOutcome("verify", thorBaseline ? "Jetson AGX Thor 的远程桌面已就绪，无需修改设备" : "远程桌面已就绪，无需修改设备", true, false, false, false, false);
             }
             if (installed && !grdctl)
                 throw Fail("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。");
 
-            bool gnome42OnJetson = found.TryGetValue("jetson", out string? jetson) && jetson == "1"
-                && found.TryGetValue("grd_major", out string? major) && major == "42"
-                && found.TryGetValue("xorg_running", out string? xorgRunning) && xorgRunning == "1";
+            // Thor (T5000) uses Ubuntu 24.04 and GNOME Remote Desktop 46 on Xorg.  It is
+            // handled by the ordinary GNOME path below; never apply the guarded Orin NX
+            // GNOME 42 headless-display and keyring changes to it.
+            bool gnome42OnJetson = IsGnome42HeadlessCandidate(found);
             int uid = 0;
             int monitorCount = -1;
             bool keyringLocked = false;
@@ -254,7 +263,7 @@ internal sealed class RemoteProvisioner : IRemotePreparer
             {
                 ct.ThrowIfCancellationRequested();
                 if (RemotePortProbe.IsOpenAsync(request.Host, request.RdpPort, ct).GetAwaiter().GetResult())
-                    return new PrepareOutcome("verify", gnome42OnJetson ? "远程桌面及所需的显示与登录环境已准备就绪" : installed ? "远程桌面已安装、启用并准备就绪" : "远程桌面已启用并准备就绪", false, !installed, true, true, true);
+                    return new PrepareOutcome("verify", gnome42OnJetson ? "远程桌面及所需的显示与登录环境已准备就绪" : thorBaseline ? (installed ? "Jetson AGX Thor 的远程桌面已配置并准备就绪" : "Jetson AGX Thor 的远程桌面已安装、启用并准备就绪") : installed ? "远程桌面已安装、启用并准备就绪" : "远程桌面已启用并准备就绪", false, !installed, true, true, true);
                 ct.WaitHandle.WaitOne(300);
             }
             throw Fail("RDP_NOT_READY", "远程桌面服务已启动，但 3389 端口尚未接受连接。请确认设备的 GNOME 桌面仍处于登录状态后重试。");
@@ -427,6 +436,8 @@ elif awk 'NR > 1 && $4 == "0A" { split($2, a, ":"); if (a[length(a)] == "0D3D") 
 fi
 jetson=0
 if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin NX' /sys/firmware/devicetree/base/model; then jetson=1; fi
+thor=0
+if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1; fi
 grd_major=0
 if [ "$installed" = 1 ]; then
   version="$(dpkg-query -W -f='${Version}' gnome-remote-desktop 2>/dev/null)"
@@ -500,8 +511,8 @@ unlock_present=0
 if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \
    [ -e /usr/local/libexec/gnome-rdp-keyring-unlock ] || [ -L /usr/local/libexec/gnome-rdp-keyring-unlock ] || \
    [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
-printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
-  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
+printf 'DETECT installed=%s grdctl=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
+  "$installed" "$grdctl" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
 exit 0
 """;
 

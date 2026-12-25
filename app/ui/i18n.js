@@ -19,7 +19,6 @@
     '全部设备': 'All devices',
     '置顶优先 · 最近使用在前': 'Pinned first · Recently used first',
     '选择': 'Select',
-    '运行平台': 'Platform',
     '连接所选': 'Connect selected',
     '搜索': 'Search',
     '新建': 'New',
@@ -160,7 +159,7 @@
     // 新建 / 编辑连接
     '填写设备地址，其他项可选填。': 'Enter a device address. Everything else is optional.',
     '设备地址': 'Device address',
-    'demo@192.0.2.47 或 demo:密码@192.0.2.47': 'demo@192.0.2.47 or demo:password@192.0.2.47',
+    '用户名@192.0.2.47 或 用户名:密码@192.0.2.47': 'username@192.0.2.47 or username:password@192.0.2.47',
     '名称': 'Name',
     '留空则用地址': 'Leave blank to use the address',
     '端口': 'Port',

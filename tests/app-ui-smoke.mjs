@@ -60,7 +60,7 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.9.0',
+      version: '1.9.1',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -203,7 +203,7 @@ const near = (a, b, tolerance = 0.6) => Math.abs(a - b) <= tolerance;
 const sidebarControls = c => ev(c, `(() => {
   const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, cy: r.top + r.height / 2 }; };
   const box = document.querySelector('.platform-box');
-  return { box: rect(box), langSwitch: rect(box.querySelector('.lang-switch')), langButtons: Array.from(box.querySelectorAll('.lang-switch button')).map(rect), seg: rect(box.querySelector('.seg')), platformButton: rect(box.querySelector('#platform-button')) };
+  return { box: rect(box), langSwitch: rect(box.querySelector('.lang-switch')), langButtons: Array.from(box.querySelectorAll('.lang-switch button')).map(rect) };
 })()`);
 async function waitMs(c, ms) {
   await ev(c, `new Promise(r => setTimeout(r, ${Number(ms)}))`);
@@ -266,36 +266,41 @@ async function main() {
     const call = (await calls(c))[0];
     assert.deepEqual(call, { method: 'GET', url: '/api/bootstrap', requestUrl: 'https://api.remote-helper.local/api/bootstrap', body: null, token: TOKEN, credentials: 'omit', cache: 'no-store' });
     assert.equal(await ev(c, "document.body.innerHTML.includes('demo-only-1')"), false, '公共数据中不应有原型明文密码');
-    assert.equal(await count(c, '.seg button'), 1, '平台只保留 Windows 路径');
-    assert.match(await text(c, '.seg button'), /Windows/);
+    assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language])'), 0, '侧栏不展示运行平台标识');
+    assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, '平台选择器文字已移除，仅保留语言切换');
     assert.equal(await text(c, '#reset-btn'), '退出应用');
     assert.equal(await ev(c, "typeof localStorage.getItem"), 'function');
     assert.equal(await ev(c, "Object.keys(localStorage).filter(k => k.startsWith('remote-helper')).length"), 0, '业务数据不写 localStorage');
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
   });
 
-  await scenario('侧栏底部：语言切换与平台选择器等宽等高对齐，紧凑顶栏居中', async open => {
+  await scenario('侧栏底部：语言切换对齐且无平台标识，紧凑顶栏居中', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'layout cards');
+    const centered = (outer, inner, tolerance = 1) => {
+      assert.ok(near(inner.left - outer.left, outer.right - inner.right, tolerance), '左右留白对称');
+      assert.ok(near(inner.top - outer.top, outer.bottom - inner.bottom, tolerance), '上下留白对称');
+    };
     let g = await sidebarControls(c);
-    assert.ok(near(g.langSwitch.left, g.seg.left) && near(g.langSwitch.right, g.seg.right), '桌面侧栏两个选择器左右边缘对齐');
-    assert.ok(near(g.langSwitch.height, g.seg.height), '桌面侧栏两个选择器等高');
+    assert.ok(near(g.langSwitch.left, g.box.left + 13, 1) && near(g.langSwitch.right, g.box.right - 13, 1), '桌面侧栏语言切换填满卡片内容区');
+    centered(g.box, g.langSwitch);
     assert.ok(near(g.langButtons[0].width, g.langButtons[1].width), '中英文按钮等宽');
-    assert.ok(g.langButtons[0].right <= g.langSwitch.right && g.langButtons[1].right <= g.langSwitch.right && g.platformButton.right <= g.seg.right, '选择器文字不溢出卡片');
+    assert.ok(g.langButtons[0].right <= g.langSwitch.right && g.langButtons[1].right <= g.langSwitch.right, '语言按钮不溢出卡片');
     assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '桌面侧栏卡片无横向溢出');
 
     await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
     await waitMs(c, 120);
     g = await sidebarControls(c);
-    assert.ok(near(g.langSwitch.cy, g.seg.cy), '紧凑顶栏两个选择器垂直居中对齐');
-    assert.ok(near(g.langSwitch.height, g.seg.height), '紧凑顶栏两个选择器等高');
-    assert.ok(g.langSwitch.right <= g.box.right && g.seg.right <= g.box.right, '紧凑顶栏两个选择器收在底框内');
+    centered(g.box, g.langSwitch);
+    assert.ok(g.langSwitch.left >= g.box.left && g.langSwitch.right <= g.box.right, '紧凑顶栏语言切换收在底框内');
+    assert.ok(near(g.langSwitch.height, 36), '紧凑顶栏保留 36px 语言切换高度');
     assert.equal(await ev(c, 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, '紧凑顶栏无横向滚动');
 
     await c.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 700, deviceScaleFactor: 1, mobile: false });
     await waitMs(c, 120);
     g = await sidebarControls(c);
-    assert.ok(near(g.langSwitch.left, g.seg.left) && near(g.langSwitch.right, g.seg.right) && near(g.langSwitch.height, g.seg.height), '窄桌面侧栏同样左右对齐且等高');
+    assert.ok(near(g.langSwitch.left, g.box.left + 13, 1) && near(g.langSwitch.right, g.box.right - 13, 1), '窄桌面侧栏语言切换同样填满卡片内容区');
+    centered(g.box, g.langSwitch);
     assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '窄桌面侧栏卡片无横向溢出');
   });
 
@@ -306,6 +311,7 @@ async function main() {
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
     assert.equal(await text(c, '#dlg-title'), '添加设备');
     assert.equal(await text(c, '#dlg-sub'), '填写设备地址，其他项可选填。');
+    assert.equal(await ev(c, "document.querySelector('#f-address').placeholder"), '用户名@192.0.2.47 或 用户名:密码@192.0.2.47', '地址示例使用清晰的用户名占位');
     assert.equal(await text(c, '#pw-hint'), '');
     assert.equal(await text(c, '#primary-label'), '保存并连接');
     await setInput(c, '#f-address', 'demo@192.0.2.47:3400');
@@ -399,12 +405,17 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#f-address').value"), '0123456789ABCDEF');
     assert.equal(await ev(c, "document.querySelector('#f-port').value"), '5900');
     assert.equal(await ev(c, "document.querySelector('#f-password').value"), '');
+    assert.equal(await text(c, '#primary-label'), '保存并连接');
+    assert.equal(await text(c, '#save-only'), '仅保存');
+    assert.equal(await ev(c, "getComputedStyle(document.querySelector('#save-only')).display !== 'none'"), true, '编辑 RK 时也可以仅保存');
     await setInput(c, '#f-alias', 'RK 板卡');
     await setInput(c, '#f-port', '5901');
-    await click(c, '#primary-btn');
+    await click(c, '#save-only');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'RK edit saved');
-    const put = (await calls(c)).find(x => x.method === 'PUT');
+    const savedLog = await calls(c);
+    const put = savedLog.find(x => x.method === 'PUT');
     assert.deepEqual(put.body, { alias: 'RK 板卡', host: '0123456789ABCDEF', port: 5901 }, '编辑只提交序列号、端口与别名');
+    assert.equal(savedLog.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, createdLog.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 'RK 仅保存不得再次连接');
     assert.equal((await mockRecords(c)).find(r => r.id === 'new-1').port, 5901);
     assert.equal(await text(c, '.card[data-id="new-1"] .card-alias'), 'RK 板卡');
   });
@@ -438,12 +449,16 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#f-address').value"), 'demo@192.0.2.47:3389');
     assert.equal(await ev(c, "document.querySelector('#clear-pw-row').classList.contains('show')"), true);
     assert.equal(await text(c, '#pw-hint'), '已加密保存');
+    assert.equal(await text(c, '#primary-label'), '保存并连接');
+    assert.equal(await text(c, '#save-only'), '仅保存');
+    assert.equal(await ev(c, "getComputedStyle(document.querySelector('#save-only')).display !== 'none'"), true, '编辑已有连接时也可以仅保存');
     await setInput(c, '#f-alias', 'Orin NX · 新工位');
-    await click(c, '#primary-btn');
+    await click(c, '#save-only');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed after save');
     let log = await calls(c);
     const firstPut = log.find(x => x.method === 'PUT');
     assert.ok(firstPut, '应发出 PUT');
+    assert.equal(log.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 0, '仅保存不得连接或自动准备');
     assert.equal(Object.prototype.hasOwnProperty.call(firstPut.body, 'password'), false, '留空不发 password');
     assert.equal(firstPut.body.alias, 'Orin NX · 新工位');
     assert.equal(firstPut.body.host, '192.0.2.47');
@@ -456,14 +471,35 @@ async function main() {
     await click(c, '[data-action="edit"][data-id="seed-orin-nx"]');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open again');
     await ev(c, "document.querySelector('#f-clear-password').click()");
-    await click(c, '#primary-btn');
+    await click(c, '#save-only');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed after clear');
     log = await calls(c);
     const puts = log.filter(x => x.method === 'PUT');
     assert.equal(puts.length, 2);
     assert.equal(puts[1].body.password, '', '勾选清除才发送空密码');
+    assert.equal(log.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 0, '清除密码后仅保存也不得连接');
     assert.equal((await mockRecords(c)).find(r => r.id === 'seed-orin-nx').hasPassword, false);
     assert.match(await text(c, '.card[data-id="seed-orin-nx"] .cred'), /未存密码/);
+
+    const beforeConnect = (await mockRecords(c)).find(r => r.id === 'seed-orin-nx').lastConnectedAt;
+    await waitMs(c, 80);
+    await click(c, '[data-action="edit"][data-id="seed-orin-nx"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open for save and connect');
+    await setInput(c, '#f-alias', 'Orin NX · 修改后连接');
+    await click(c, '#primary-btn');
+    await waitFor(c, `window.__mock.calls.some(x => x.method === 'POST' && x.url === '/api/records/seed-orin-nx/connect')`, 'edit save and connect requested');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed after save and connect');
+    log = await calls(c);
+    const thirdPutAt = log.findIndex(x => x.method === 'PUT' && x.body.alias === 'Orin NX · 修改后连接');
+    const editConnectAt = log.findIndex(x => x.method === 'POST' && x.url === '/api/records/seed-orin-nx/connect');
+    assert.ok(thirdPutAt >= 0, '保存并连接应先保存修改');
+    assert.ok(editConnectAt > thirdPutAt, '更新成功后才有一次显式连接');
+    assert.equal(log.filter(x => x.method === 'PUT').length, 3);
+    assert.equal(log.filter(x => x.method === 'POST' && x.url.endsWith('/connect')).length, 1);
+    const connected = (await mockRecords(c)).find(r => r.id === 'seed-orin-nx');
+    assert.equal(connected.alias, 'Orin NX · 修改后连接');
+    assert.ok(connected.lastConnectedAt > beforeConnect, '显式保存并连接成功后才更新时间');
+    assert.match(await text(c, '.toast[data-kind="launch"]'), /Orin NX · 修改后连接/);
   });
 
   await scenario('自动准备：保存选项，先校验凭据与端口，再轮询到 RDP 启动成功', async open => {
@@ -600,13 +636,12 @@ async function main() {
     assert.ok((await mockRecords(c)).find(r => r.id === 'seed-win-build').lastConnectedAt >= (buildBefore.lastConnectedAt || 0));
   });
 
-  await scenario('Linux 共用界面：平台提示保留，说明默认收起，FreeRDP 启动与失败反馈正确', async open => {
+  await scenario('Linux 共用界面：不展示平台标识，说明默认收起，FreeRDP 启动与失败反馈正确', async open => {
     const c = await open({ platform: 'linux' });
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     assert.equal(await ev(c, 'document.documentElement.dataset.platform'), 'linux');
-    assert.equal(await ev(c, "document.querySelector('#platform-button').dataset.platform"), 'linux');
-    assert.equal(await text(c, '#platform-button'), 'Linux · FreeRDP');
-    assert.equal(await count(c, '.seg button'), 1);
+    assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language])'), 0, 'Linux 同样不展示运行平台标识');
+    assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, 'Linux 侧栏仅保留语言切换');
     assert.equal(await ev(c, "document.querySelector('#f-user').getAttribute('placeholder')"), '默认 nvidia');
     assert.equal(await count(c, '.hero, .platform-box .cap'), 0, 'Linux 界面同样不展示顶部提示块和“本机客户端”文案');
     assert.equal(await count(c, '.hero-stat, #date-chip, #platform-foot, #hero-platform, #dlg-eyebrow'), 0);
@@ -909,7 +944,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.9.0');
+    assert.equal(await text(c, '#about-version'), '1.9.1');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -1145,9 +1180,11 @@ async function main() {
     await setInput(c, '#search', '');
     await click(c, '#new-btn');
     await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.equal(await ev(c, "document.querySelector('#f-address').placeholder"), 'username@192.0.2.47 or username:password@192.0.2.47', '英文地址示例使用 username 占位');
     await setInput(c, '#f-alias', 'GPU 工位 07');
     await setInput(c, '#f-address', 'demo@192.0.2.88:3390');
     await switchLanguage(c, 'en');
+    assert.equal(await ev(c, "document.querySelector('#f-address').placeholder"), 'username@192.0.2.47 or username:password@192.0.2.47', '表单打开时切换英文也会更新地址示例');
     assert.equal(await text(c, '#dlg-title'), 'Add device');
     assert.equal(await text(c, '#kind-rdp b'), 'Standard Remote Desktop');
     assert.equal(await text(c, '#kind-rdp small'), 'RDP · Default port 3389');
@@ -1280,6 +1317,19 @@ async function main() {
       const editHint = await inputFits('#f-password');
       assert.equal(editHint.placeholder, lang === 'zh' ? '留空保持不变' : 'Keep current');
       assert.ok(editHint.needed <= editHint.available + 0.5, `${lang} 编辑密码占位提示完整: ${JSON.stringify(editHint)}`);
+      assert.equal(await text(c, '#primary-label'), lang === 'zh' ? '保存并连接' : 'Save & connect');
+      assert.equal(await text(c, '#save-only'), lang === 'zh' ? '仅保存' : 'Save only');
+      const editActions = await ev(c, `(() => {
+        const dialog = document.querySelector('.dialog').getBoundingClientRect();
+        const save = document.querySelector('#save-only'), primary = document.querySelector('#primary-btn');
+        const s = save.getBoundingClientRect(), p = primary.getBoundingClientRect();
+        return { saveVisible: getComputedStyle(save).display !== 'none' && getComputedStyle(save).visibility !== 'hidden' && s.width > 0 && s.height > 0,
+          apart: s.right <= p.left + 0.6 || p.right <= s.left + 0.6 || s.bottom <= p.top + 0.6 || p.bottom <= s.top + 0.6,
+          inside: s.left >= dialog.left - 0.6 && p.right <= dialog.right + 0.6 && s.bottom <= 520 && p.bottom <= 520 };
+      })()`);
+      assert.equal(editActions.saveVisible, true, lang + ' 编辑仅保存可见');
+      assert.equal(editActions.apart, true, lang + ' 编辑仅保存与保存并连接互不遮挡');
+      assert.equal(editActions.inside, true, lang + ' 编辑双操作完整位于窗口内');
       await click(c, '#dlg-close');
       await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, lang + ' edit form closed');
     }

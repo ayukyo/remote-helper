@@ -114,6 +114,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Remote Helper ${{ steps.version.outputs.tag }}
           body: |
+            **v1.9.1 更新**
+            - 适配 Jetson AGX Thor T5000 的常规远程桌面路径：Windows 与 Linux 单独识别 Thor，沿用 Ubuntu 24.04 / GNOME Remote Desktop 46 的检测、已就绪判断与配置流程，不触发 Jetson Orin NX / GNOME 42 的 GDM、Xorg、虚拟显示或登录密钥环改造。
+            - Thor 的 3389 已就绪时只读报告并直接连接；自动准备中的阶段与完成提示会明确标注 Jetson AGX Thor。防止此前将 Thor 误判为 Orin NX 基线而错误要求 GDM 自动登录配置。
+            - 编辑已有连接时同时提供「仅保存」与「保存并连接」：仅保存只更新记录，不发起连接或自动准备；需要立即连接时明确选择「保存并连接」。勾选自动准备时仍须满足用户名、已保存密码与 3389 端口的保存约束。中英文界面、紧凑窗口布局及 RDP / RK 编辑回归同步更新。
+            - 精简工作台侧栏：移除 Windows / Linux 运行平台标识，仅保留中英文切换；连接表单的地址示例改为更直观的「用户名@主机」与「用户名:密码@主机」，英文界面同步使用 username 示例。
+            - 补充 Thor 识别与隔离 Orin NX 分支的回归；README 与 Linux 说明同步更新支持范围、实测环境和验证边界。保留 1.9.0 的 USB 探索等特性。
+
             **v1.9.0 更新**
             - 工作台新增「探索 USB 设备」：扫描本机 USB ADB 与 USB 网络接口，识别 RK3576 的 ADB 序列号，以及支持远程桌面的 Jetson Orin USB 设备地址。
             - 列出可创建、可先保存、已有卡片与不可用设备；已有卡片可直接定位，重复设备不会再次创建。预填只会打开创建表单，不会自动保存或连接，也不会填入用户名或密码。
@@ -144,7 +151,7 @@ jobs:
             - 保留 1.8.0 的 RK3576 USB ADB 连接、1920×1080 预览与 1.7.0 的关于对话框等特性。
 
             Windows 10 / 11 x64 单文件自包含版本，无需安装 .NET 或 Node。
-            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持固定基线内的 Jetson Orin NX 无屏桌面与 RK USB ADB 预览。
+            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持 Jetson AGX Thor 的常规 GNOME 路径、固定基线内的 Jetson Orin NX 无屏桌面与 RK USB ADB 预览。
 
             - Windows：下载本页 Assets 中的 `RemoteHelper.exe` 后双击运行。
             - Linux：解压 `RemoteHelper-linux-x64.tar.gz` 后可直接运行 `./remote-helper`，或用 `./install.sh` 安装到当前用户目录；依赖与限制见仓库中的 Linux 说明。
