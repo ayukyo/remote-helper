@@ -377,6 +377,7 @@
     .hero { margin-bottom: 16px; }
     .toolbar { flex-wrap: wrap; }
     .add-btn { display: none; }
+    .toolbar .usb-discover-btn { display: inline-flex; padding: 0 14px; }
     .toast-layer { right: 12px; left: 12px; bottom: 12px; align-items: stretch; }
     .toast { max-width: none; }
     .main-foot .keys { display: none; }
@@ -400,7 +401,65 @@
   .kind-hint.show { display: block; }
   .tag.vnc { background: #e6f7f3; color: #0e7a63; }
   .cred.adb { color: #1f5fd1; background: #eaf1ff; }
+
+  /* ── USB 设备探索 ── */
+  .usb-discover-btn { color: var(--blue-deep); border-color: #cdd8f5; background: #f7f9ff; }
+  .usb-discover-btn:hover { background: #edf3ff; border-color: var(--blue); }
+  .discovery-dialog { width: min(560px, 100%); padding-bottom: 18px; }
+  .discovery-dialog .dlg-top { margin-bottom: 12px; }
+  .discovery-dialog .dlg-sub { line-height: 1.65; }
+  .discover-body { min-height: 168px; }
+  .discover-state { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 7px; min-height: 178px; padding: 20px 18px; }
+  .discover-state-icon { width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; margin-bottom: 3px; color: var(--blue-deep); background: var(--blue-soft); border: 1px solid #d7e2ff; }
+  .discover-state-icon.warn { color: #a3660c; background: #fff4df; border-color: #f2dfb8; }
+  .discover-state b { font-size: 14px; color: #1b2734; }
+  .discover-state p { margin: 0; max-width: 390px; color: #697583; font-size: 12.5px; line-height: 1.75; }
+  .discover-state .detail { color: #8a5a19; background: #fff7e8; border: 1px solid #f2dfb8; border-radius: 10px; padding: 7px 10px; max-width: 100%; overflow-wrap: anywhere; font-size: 11.5px; }
+  .discover-spinner { width: 24px; height: 24px; border: 3px solid #dbe6ff; border-top-color: var(--blue); border-radius: 50%; animation: discover-spin .8s linear infinite; margin: 8px 0; }
+  @keyframes discover-spin { to { transform: rotate(360deg); } }
+  .discover-warnings { margin: 0 0 10px; border: 1px solid #f2dfb8; border-radius: 11px; background: #fff9ee; color: #75521b; padding: 8px 10px; font-size: 11.5px; line-height: 1.65; }
+  .discover-warnings summary { cursor: pointer; font-weight: 650; }
+  .discover-warnings ul { margin: 6px 0 0; padding-left: 18px; }
+  .discover-warnings li + li { margin-top: 3px; }
+  .discover-warnings .raw { display: block; color: #927348; font-size: 10.5px; overflow-wrap: anywhere; }
+  .discover-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 9px; }
+  .discover-item { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 14px; background: #fdfdfb; }
+  .discover-item.ready { border-color: #cbdafb; background: #fbfcff; }
+  .discover-item.duplicate { border-color: #eddab7; background: #fffbf4; }
+  .discover-item.pending { border-color: #eddab7; background: #fffdf8; }
+  .discover-item.unavailable { background: #f8f9fa; }
+  .discover-item-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: #eef2fa; color: #4263a3; }
+  .discover-item.unavailable .discover-item-icon { background: #eff0f1; color: #7a8590; }
+  .discover-item.duplicate .discover-item-icon { background: #fff1d9; color: #a3660c; }
+  .discover-item.pending .discover-item-icon { background: #fff1d9; color: #a3660c; }
+  .discover-main { min-width: 0; }
+  .discover-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; }
+  .discover-title { font-size: 13px; font-weight: 680; color: #1c2835; }
+  .discover-badge { border-radius: 6px; padding: 1px 6px; font-size: 10px; font-weight: 650; line-height: 1.55; background: #edf0f3; color: #66717d; white-space: nowrap; }
+  .discover-badge.ready { background: #e1f5ed; color: #0d7d60; }
+  .discover-badge.duplicate { background: #fff0d6; color: #975d08; }
+  .discover-badge.warn { background: #fff0d6; color: #975d08; }
+  .discover-address { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; margin-top: 5px; min-width: 0; }
+  .discover-address b { font: 600 10px var(--sans); color: #7e8996; letter-spacing: .02em; }
+  .discover-address code { font: 600 12px var(--mono); color: #1f3c68; overflow-wrap: anywhere; }
+  .discover-hint { margin: 5px 0 0; color: #5f6c79; font-size: 11.5px; line-height: 1.65; }
+  .discover-note { margin: 3px 0 0; color: #8d97a2; font-size: 10.5px; line-height: 1.55; overflow-wrap: anywhere; }
+  .discover-action { align-self: center; border: 1.5px solid var(--line); background: #fff; color: #3d4855; border-radius: 10px; padding: 7px 10px; font: inherit; font-size: 11.5px; font-weight: 650; cursor: pointer; white-space: nowrap; transition: all .15s; }
+  .discover-action:hover { border-color: var(--line-strong); background: #f7f7f4; }
+  .discover-action.create { color: #fff; background: var(--blue); border-color: var(--blue); box-shadow: 0 8px 15px -10px rgba(36,86,240,.75); }
+  .discover-action.create:hover { background: var(--blue-deep); border-color: var(--blue-deep); }
+  .discover-action.existing { color: #8a560c; border-color: #ecd7ae; background: #fff9ed; }
+  .discover-action.existing:hover { background: #fff1d8; border-color: #e4c78e; }
+  .discover-action:focus-visible, .usb-discover-btn:focus-visible { outline: 3px solid rgba(36,86,240,.25); outline-offset: 2px; }
+  #discover-rescan { display: inline-flex; align-items: center; gap: 5px; }
   @media (max-width: 520px) { .kind-switch { grid-template-columns: 1fr; } }
+  @media (max-width: 520px) {
+    .toolbar .usb-discover-btn { padding: 0 13px; }
+    .toolbar .usb-discover-btn span { display: none; }
+    .discover-item { grid-template-columns: 34px minmax(0, 1fr); gap: 8px; }
+    .discover-action { grid-column: 2; justify-self: start; margin-top: -2px; }
+    .discover-note { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -440,6 +499,7 @@
           <button type="button" class="clear-btn" id="clear-btn" aria-label="清空搜索"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
           <kbd>Ctrl K</kbd>
         </div>
+        <button type="button" class="add-btn usb-discover-btn" id="usb-discover-btn" title="通过 USB 查找设备的 IP 地址或 ADB 序列号"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M8 3v4M16 3v4"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v4M8 21h8"/></svg><span>探索 USB 设备</span></button>
         <button type="button" class="add-btn" id="add-btn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>添加设备</button>
       </div>
 
@@ -543,6 +603,23 @@
       </div>
     </div>
   </form>
+</div>
+
+<div class="overlay" id="discover-layer" aria-hidden="true">
+  <div class="dialog discovery-dialog" role="dialog" aria-modal="true" aria-labelledby="discover-title" aria-describedby="discover-sub">
+    <div class="dlg-top">
+      <div>
+        <h3 id="discover-title">探索 USB 设备</h3>
+        <p class="dlg-sub" id="discover-sub">通过 USB 查找设备，并取得下一步需要的 IP 地址或 ADB 序列号。</p>
+      </div>
+      <button type="button" class="dlg-close" id="discover-close-x" aria-label="关闭"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="discover-body" id="discover-body" aria-live="polite"></div>
+    <div class="dlg-foot">
+      <div><button type="button" class="btn subtle" id="discover-rescan"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/></svg>重新扫描</button></div>
+      <div class="right"><button type="button" class="btn primary" id="discover-close">关闭</button></div>
+    </div>
+  </div>
 </div>
 
 <div class="failure-layer" id="failure-layer" aria-hidden="true">

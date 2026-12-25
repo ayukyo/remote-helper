@@ -9,10 +9,10 @@
     <AssemblyName>RemoteHelper</AssemblyName>
     <RootNamespace>RemoteHelper</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\remote-helper.ico</ApplicationIcon>
-    <Version>1.8.4</Version>
-    <AssemblyVersion>1.8.4.0</AssemblyVersion>
-    <FileVersion>1.8.4.0</FileVersion>
-    <InformationalVersion>1.8.4</InformationalVersion>
+    <Version>1.9.0</Version>
+    <AssemblyVersion>1.9.0.0</AssemblyVersion>
+    <FileVersion>1.9.0.0</FileVersion>
+    <InformationalVersion>1.9.0</InformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>

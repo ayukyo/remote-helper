@@ -93,6 +93,15 @@ internal sealed class AdbVncConnector : IDisposable
         _runner = runner ?? RunProcess;
     }
 
+    internal AdbCommandResult DiscoveryExecute(IReadOnlyList<string> args, int timeoutMs, string action)
+    {
+        lock (_gate)
+        {
+            if (_disposed) throw new AdbVncException(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法扫描 USB 设备。");
+            return Execute(ResolveAdb(), args, timeoutMs, action);
+        }
+    }
+
     public string Connect(string serial, int devicePort, string alias, string language)
     {
         lock (_gate)

@@ -5,6 +5,7 @@
   const I18n = window.RemoteHelperI18n;
   const esc = RH.escapeHTML;
   const $ = id => document.getElementById(id);
+  const tr = text => I18n.t(text);
   // 启动令牌只在 URL 片段里；仅读入当前页面内存并从地址栏移除，不写入任何浏览器存储。
   let token = '';
   (function readToken() {
@@ -63,6 +64,11 @@
     aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
     aboutProject: $('about-project'), aboutVersion: $('about-version')
   };
+  const discover = {
+    button: $('usb-discover-btn'), layer: $('discover-layer'), body: $('discover-body'),
+    rescan: $('discover-rescan'), close: $('discover-close'), closeX: $('discover-close-x')
+  };
+  const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
 
   // 应用界面由只读虚拟目录提供；后台 API 位于独立的虚拟源，不监听 TCP 端口。
   const API_BASE = 'https://api.remote-helper.local';
@@ -135,6 +141,7 @@
     check: '<path d="m5 12.5 4.6 4.6L19 7.5"/>',
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
     monitor: '<rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17v4"/>',
+    usb: '<path d="M12 3v4M8 3v4M16 3v4"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v4M8 21h8"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
   const icon = (name, size = 16, stroke = 2) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + stroke + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[name] + '</svg>';
@@ -363,6 +370,223 @@
       const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(recordId) + '"] [data-action="connect"]');
       if (btn) btn.focus();
     }
+  }
+
+  // ── 通过 USB 探索设备 ─────────────────────────────────
+  function discoveryErrorMessage(err) {
+    const fallback = 'USB 设备探索失败，请检查 USB 连接后重试。';
+    if (!err) return tr(fallback);
+    if (err.code === 'TIMEOUT') return tr('探索超时，请检查 USB 连接后重新扫描。');
+    const raw = err.message || '';
+    const translated = tr(raw);
+    if (I18n.language === 'en' && translated === raw && /[\u3400-\u9fff]/.test(raw)) return tr(fallback);
+    return translated || tr(fallback);
+  }
+
+  function discoveryTitle(candidate) {
+    const titles = {
+      'rk3576': 'RK3576 设备', 'rk-other': 'Rockchip 设备', 'adb-pending': 'ADB 设备', 'adb-other': 'ADB 设备',
+      'orin-usb': 'NVIDIA Orin USB 设备', 'usb-rdp': 'USB 网络设备', 'usb-network': 'USB 网络设备'
+    };
+    return tr(titles[candidate.device_type] || (candidate.kind === 'adb-vnc' ? 'ADB 设备' : 'USB 网络设备'));
+  }
+
+  function discoveryBadge(candidate, duplicate) {
+    if (duplicate) return { label: tr('已有卡片'), cls: 'duplicate' };
+    if (candidate.available) {
+      return candidate.status === 'rdp-unreachable'
+        ? { label: tr('可先保存'), cls: 'warn' }
+        : { label: tr('可创建'), cls: 'ready' };
+    }
+    const labels = {
+      'unauthorized': '等待授权', 'offline': '离线', 'no-permissions': '无设备访问权限', 'unrecognized': '未识别',
+      'unsupported': '不自动创建', 'unsupported-state': '不自动创建'
+    };
+    const label = labels[candidate.status];
+    return label ? { label: tr(label), cls: 'gray' } : { label: tr('不可用'), cls: 'gray' };
+  }
+
+  function discoveryHint(candidate, duplicate) {
+    if (duplicate) return tr('已保存在卡片「{alias}」中。可直接使用已有卡片，不会重复创建。').replace('{alias}', duplicate.alias);
+    if (candidate.available) {
+      if (candidate.kind === 'adb-vnc') return tr('已识别为 RK3576，可通过 ADB 连接内置 VNC，无需填写 IP。');
+      if (candidate.status === 'rdp-unreachable') return tr('已识别为支持远程桌面的 USB 网络设备，但远程桌面端口暂时未响应。可先保存地址，待远程桌面就绪后再连接。');
+      return tr('已通过 USB 网络取得地址，远程桌面端口可达。');
+    }
+    const hints = {
+      'unauthorized': '设备已枚举，但尚未允许这台电脑进行 USB 调试。请在设备上确认授权弹窗后重新扫描。',
+      'offline': 'ADB 显示设备离线。请重新插拔 USB 线或检查设备后重新扫描。',
+      'no-permissions': '系统拒绝了这台电脑的 USB 设备访问权限。请检查系统的 udev 权限规则后重新扫描。',
+      'unsupported-state': 'ADB 当前状态无法用于连接，请检查设备后重新扫描。',
+      'unrecognized': '检测到 USB 网络接口，但无法确认它是远程桌面设备。可查看设备网络配置，或手动添加地址。'
+    };
+    if (hints[candidate.status]) return tr(hints[candidate.status]);
+    if (candidate.device_type === 'rk-other') return tr('检测到 Rockchip ADB 设备，但当前仅自动创建 RK3576 的内置 VNC 连接。');
+    if (candidate.kind === 'adb-vnc') return tr('检测到 ADB 设备，但未能识别为支持的设备，暂不自动创建。');
+    return tr('未能识别此设备的连接方式。');
+  }
+
+  function discoveryWarningsHtml(warnings) {
+    if (!Array.isArray(warnings) || !warnings.length) return '';
+    const generic = {
+      'ADB_UNAVAILABLE': '内置 ADB 工具不可用，无法扫描 ADB 设备。',
+      'ADB_TIMEOUT': 'ADB 扫描超时，ADB 设备信息可能不完整。',
+      'ADB_DISCOVERY_FAILED': 'ADB 设备扫描失败，仍可查看 USB 网络设备。',
+      'USB_NETWORK_ENUM_FAILED': '无法读取本机 USB 网络接口，仍可查看 ADB 设备。'
+    };
+    const items = warnings.map(warning => {
+      if (!warning) return '';
+      const raw = String(warning.message || '');
+      const known = generic[warning.code];
+      let message = known ? tr(known) : tr(raw);
+      if (!known && I18n.language === 'en' && message === raw && /[\u3400-\u9fff]/.test(raw)) message = tr('USB 接口信息读取不完整，请重新扫描或查看本机日志。');
+      const detail = known && raw && !/[\u3400-\u9fff]/.test(raw) ? '<span class="raw" data-no-translate>' + esc(raw) + '</span>' : '';
+      return '<li>' + esc(message) + detail + '</li>';
+    }).join('');
+    if (!items) return '';
+    return '<details class="discover-warnings"><summary>' + esc(tr('部分 USB 信息未能读取')) + '</summary><ul>' + items + '</ul></details>';
+  }
+
+  function discoveryDuplicate(candidate) {
+    const ref = candidate.duplicateOf;
+    if (!ref) return null;
+    // Both backends return a snapshot {id, alias, host, port}. Accept an id-only
+    // reference too so older fixtures remain readable.
+    const id = typeof ref === 'object' ? ref.id : ref;
+    if (typeof id !== 'string' || !id) return null;
+    const local = getRecord(id);
+    if (local) return local;
+    return { id, alias: (typeof ref === 'object' && (ref.alias || ref.host)) || tr('已保存的连接') };
+  }
+
+  function discoveryItemHtml(candidate, index) {
+    const duplicate = discoveryDuplicate(candidate);
+    const badge = discoveryBadge(candidate, duplicate);
+    const statusClass = duplicate ? 'duplicate' : candidate.available ? (candidate.status === 'rdp-unreachable' ? 'pending' : 'ready') : 'unavailable';
+    const address = candidate.address || candidate.host || '';
+    const addressLabel = candidate.kind === 'adb-vnc' ? tr('ADB 序列号') : tr('设备地址');
+    const note = String(candidate.note || '').trim();
+    let action = '';
+    if (duplicate) {
+      action = '<button type="button" class="discover-action existing" data-discovery-action="existing" data-id="' + esc(duplicate.id) + '">' + esc(tr('查看已有卡片')) + '</button>';
+    } else if (candidate.available) {
+      action = '<button type="button" class="discover-action create" data-discovery-action="create" data-candidate-index="' + index + '">' + esc(tr('预填创建卡片')) + '</button>';
+    }
+    return '<li class="discover-item ' + statusClass + '" data-device-type="' + esc(candidate.device_type || '') + '" data-device-status="' + esc(candidate.status || '') + '">' +
+      '<span class="discover-item-icon">' + icon(candidate.kind === 'adb-vnc' ? 'usb' : 'monitor', 18, 1.9) + '</span>' +
+      '<div class="discover-main"><div class="discover-title-row"><span class="discover-title">' + esc(discoveryTitle(candidate)) + '</span><span class="discover-badge ' + badge.cls + '">' + esc(badge.label) + '</span></div>' +
+      '<div class="discover-address"><b>' + esc(addressLabel) + '</b><code data-no-translate>' + esc(address) + '</code></div>' +
+      '<p class="discover-hint">' + esc(discoveryHint(candidate, duplicate)) + '</p>' +
+      (note ? '<p class="discover-note" title="' + esc(note) + '">' + '<span data-no-translate>' + esc(note) + '</span></p>' : '') + '</div>' + action + '</li>';
+  }
+
+  function renderDiscovery() {
+    if (!discovery.open) return;
+    discover.rescan.disabled = discovery.loading;
+    if (discovery.loading) {
+      discover.body.innerHTML = '<div class="discover-state" role="status"><div class="discover-spinner" aria-hidden="true"></div><b>' + esc(tr('正在探索 USB 设备')) + '</b><p>' + esc(tr('正在读取本机的 ADB 和 USB 网络接口，请稍候…')) + '</p></div>';
+      return;
+    }
+    if (discovery.error) {
+      discover.body.innerHTML = '<div class="discover-state"><div class="discover-state-icon warn">' + icon('usb', 23, 1.8) + '</div><b>' + esc(tr('无法探索 USB 设备')) + '</b><p>' + esc(discoveryErrorMessage(discovery.error)) + '</p><p>' + esc(tr('请确认 USB 线已连接，然后点击“重新扫描”。')) + '</p></div>';
+      return;
+    }
+    const data = discovery.data || { devices: [], warnings: [] };
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    const warnings = discoveryWarningsHtml(data.warnings);
+    if (!devices.length) {
+      discover.body.innerHTML = warnings + '<div class="discover-state"><div class="discover-state-icon">' + icon('usb', 23, 1.8) + '</div><b>' + esc(tr('没有发现 USB 设备')) + '</b><p>' + esc(tr('请确认设备已通过 USB 连接，并且 USB 网络或 USB 调试已启用。')) + '</p></div>';
+      return;
+    }
+    discover.body.innerHTML = warnings + '<ul class="discover-list">' + devices.map(discoveryItemHtml).join('') + '</ul>';
+  }
+
+  async function scanDiscovery() {
+    if (!discovery.open) return;
+    const generation = ++discovery.generation;
+    discovery.loading = true;
+    discovery.data = null;
+    discovery.error = null;
+    renderDiscovery();
+    try {
+      const data = await api('POST', '/api/usb-discovery', {});
+      if (!discovery.open || generation !== discovery.generation) return;
+      discovery.data = { devices: Array.isArray(data.devices) ? data.devices : [], warnings: Array.isArray(data.warnings) ? data.warnings : [] };
+    } catch (err) {
+      if (!discovery.open || generation !== discovery.generation) return;
+      if (err && (err.code === 'UNAUTHORIZED' || err.code === 'NO_TOKEN')) {
+        closeDiscovery(false);
+        showFatal('连接会话已失效', err.message);
+        return;
+      }
+      discovery.error = err;
+    } finally {
+      if (discovery.open && generation === discovery.generation) {
+        discovery.loading = false;
+        renderDiscovery();
+      }
+    }
+  }
+
+  function openDiscovery() {
+    if (!state.ready || state.fatal || state.busy || discovery.open) return;
+    discovery.open = true;
+    discover.layer.classList.add('open');
+    discover.layer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    discover.close.focus();
+    scanDiscovery();
+  }
+
+  function closeDiscovery(restoreFocus = true) {
+    if (!discovery.open) return;
+    discovery.open = false;
+    discovery.loading = false;
+    discovery.data = null;
+    discovery.error = null;
+    discovery.generation++;
+    discover.layer.classList.remove('open');
+    discover.layer.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = els.overlay.classList.contains('open') || els.failureLayer.classList.contains('open') ? 'hidden' : '';
+    if (restoreFocus && state.ready) discover.button.focus();
+  }
+
+  function focusDiscoveredRecord(id) {
+    const record = getRecord(id);
+    closeDiscovery(false);
+    if (!record) {
+      simpleToast('<div class="toast-row"><div class="toast-ico gray">' + icon('usb', 15, 1.9) + '</div><div class="toast-body"><div class="toast-title">' + esc(tr('原卡片已不存在，正在重新扫描…')) + '</div></div></div>', 2200);
+      openDiscovery();
+      return;
+    }
+    state.query = '';
+    els.search.value = '';
+    state.filter = { type: 'all' };
+    state.selectedId = record.id;
+    render({ focusId: record.id });
+    const card = els.grid.querySelector('.card[data-id="' + CSS.escape(record.id) + '"]');
+    if (card) {
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      card.focus({ preventScroll: true });
+    }
+    simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">' + esc(tr('已定位到已有卡片')) + '</div><div class="toast-sub" data-no-translate>' + esc(record.alias) + '</div></div></div>', 2400);
+  }
+
+  function prefillDiscoveryCandidate(candidate) {
+    if (!candidate || !candidate.available || !state.ready || state.fatal || state.busy) return;
+    if (candidate.kind !== 'adb-vnc' && candidate.kind !== 'rdp') return;
+    const kind = candidate.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp';
+    const rawAlias = String(candidate.suggested_alias || '').trim();
+    const alias = rawAlias ? tr(rawAlias) : discoveryTitle(candidate);
+    closeDiscovery(false);
+    openForm({
+      mode: 'add', kind: kind,
+      prefill: {
+        host: candidate.host,
+        port: kind === 'adb-vnc' ? 5900 : (Number(candidate.port) || 3389),
+        alias: alias, username: '', password: ''
+      }
+    });
   }
 
   function copyText(text) {
@@ -1016,6 +1240,23 @@
   els.aboutClose.addEventListener('click', closeAbout);
   els.aboutLayer.addEventListener('mousedown', e => { if (e.target === els.aboutLayer) closeAbout(); });
   els.aboutProject.addEventListener('click', openProject);
+  discover.button.addEventListener('click', openDiscovery);
+  discover.close.addEventListener('click', () => closeDiscovery(true));
+  discover.closeX.addEventListener('click', () => closeDiscovery(true));
+  discover.rescan.addEventListener('click', () => { if (!discovery.loading) scanDiscovery(); });
+  discover.layer.addEventListener('mousedown', e => { if (e.target === discover.layer) closeDiscovery(true); });
+  discover.body.addEventListener('click', e => {
+    const action = e.target.closest('[data-discovery-action]');
+    if (!action || !discovery.open || discovery.loading) return;
+    if (action.dataset.discoveryAction === 'existing') {
+      focusDiscoveredRecord(action.dataset.id);
+      return;
+    }
+    if (action.dataset.discoveryAction === 'create') {
+      const devices = discovery.data && Array.isArray(discovery.data.devices) ? discovery.data.devices : [];
+      prefillDiscoveryCandidate(devices[Number(action.dataset.candidateIndex)]);
+    }
+  });
 
   document.addEventListener('keydown', async e => {
     if (els.aboutLayer.classList.contains('open')) {
@@ -1026,6 +1267,17 @@
         const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
         e.preventDefault();
         items[next].focus();
+      }
+      return;
+    }
+    if (discovery.open) {
+      if (e.key === 'Escape') { e.preventDefault(); closeDiscovery(true); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(discover.layer.querySelectorAll('button:not([disabled]), summary'));
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        if (items[next]) items[next].focus();
       }
       return;
     }
@@ -1072,6 +1324,7 @@
     if (next === I18n.language) return;
     I18n.setLanguage(next, true);
     if (state.ready) render();
+    renderDiscovery();
   }));
 
   (async function init() {

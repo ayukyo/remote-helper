@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -74,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.8.4";
+    public const string AppVersion = "1.9.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -112,6 +113,7 @@ public sealed class Backend
     private readonly Func<string, int, CancellationToken, Task<bool>> _tcpProbe;
     private readonly IRemotePreparer _preparer;
     private readonly Action<string> _externalOpener;
+    private readonly UsbDiscovery _usbDiscovery;
     internal AdbVncConnector AdbVnc { get; }
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
@@ -130,7 +132,8 @@ public sealed class Backend
         Func<string, int, CancellationToken, Task<bool>>? tcpProbe = null,
         IRemotePreparer? preparer = null,
         Action<string>? externalOpener = null,
-        AdbVncConnector? adbVnc = null)
+        AdbVncConnector? adbVnc = null,
+        UsbDiscovery? usbDiscovery = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -144,6 +147,7 @@ public sealed class Backend
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
         AdbVnc = adbVnc ?? new AdbVncConnector(DataDir);
         AdbVnc.Log = Log;
+        _usbDiscovery = usbDiscovery ?? new UsbDiscovery(AdbVnc, log: Log);
         _state = LoadState(seedPath);
     }
 
@@ -394,6 +398,7 @@ public sealed class Backend
     {
         var record = NewRecordFromData(data, NowMs(), null);
         if (!string.IsNullOrEmpty(aliasOverride)) { record.Alias = aliasOverride; AssertRecordFields(record); }
+        AssertUnique(record);
         _state.Records.Add(record);
         SaveState(_state);
         return record;
@@ -453,6 +458,7 @@ public sealed class Backend
         }
         AssertRecordFields(candidate);
         AssertAutoPrepare(candidate, !string.IsNullOrEmpty(candidate.PasswordProtected));
+        AssertUnique(candidate, id);
         bool endpointChanged = !string.Equals(candidate.Host, original.Host, StringComparison.Ordinal) || candidate.Port != original.Port;
         if (!string.Equals(candidate.Host, original.Host, StringComparison.Ordinal)) candidate.SshHostKey = null;
         if (original.CredentialDeployed && (passwordChanged || endpointChanged))
@@ -487,6 +493,7 @@ public sealed class Backend
     {
         if (!_undo.TryGetValue(id, out Record? record)) throw new KeyNotFoundException("这条连接已经恢复，或撤销机会已失效。");
         if (Find(record.Id) is not null) throw new ArgumentException("这条连接已经存在。");
+        AssertUnique(record);
         _state.Records.Add(record);
         SaveState(_state);
         _undo.Remove(id);
@@ -804,45 +811,105 @@ public sealed class Backend
 
     public ApiResponse Handle(string method, string target, string? host, string? origin, string? token, string? body)
     {
+        string verb = method.ToUpperInvariant();
+        int query = target.IndexOf('?');
+        string path = query >= 0 ? target[..query] : target;
+        // Discovery may wait for ADB and a TCP probe. Run only its read-only probing
+        // outside the vault lock so typing, saving and other API requests never
+        // wait on a slow or disconnected USB device. The candidate hints are
+        // attached afterwards under the lock against the current saved records.
+        if (verb == "POST" && path == "/api/usb-discovery")
+        {
+            ApiResponse? rejected;
+            lock (_gate) rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+            if (rejected is not null) return rejected;
+            UsbDiscoveryResult discovered;
+            try
+            {
+                discovered = _usbDiscovery.Discover();
+            }
+            catch (Exception ex)
+            {
+                return FailureResponse(ex);
+            }
+            lock (_gate)
+            {
+                try
+                {
+                    return CompleteUsbDiscovery(discovered);
+                }
+                catch (Exception ex)
+                {
+                    return FailureResponse(ex);
+                }
+            }
+        }
         lock (_gate)
         {
             try
             {
-                return Route(method.ToUpperInvariant(), target, host, origin, token, body);
+                return Route(verb, target, host, origin, token, body);
             }
             catch (Exception ex)
             {
-                int status;
-                string code;
-                string display;
-                if (ex is AdbVncException adbVncError)
-                {
-                    status = adbVncError.Status; code = adbVncError.Code; display = adbVncError.Message;
-                }
-                else if (ex is CredentialUnavailableException)
-                {
-                    status = 409; code = "CREDENTIAL_UNAVAILABLE"; display = ex.Message;
-                }
-                else if (ex is KeyNotFoundException)
-                {
-                    status = 404; code = "NOT_FOUND"; display = ex.Message;
-                }
-                else if (ex is ArgumentException)
-                {
-                    status = 400; code = "INVALID_INPUT"; display = ex.Message;
-                }
-                else if (ex is FileNotFoundException || ex is Win32Exception || ex.Message.Contains("mstsc") || ex.Message.Contains("远程桌面"))
-                {
-                    status = 500; code = "LAUNCH_FAILED"; display = ex.Message;
-                }
-                else
-                {
-                    status = 500; code = "INTERNAL_ERROR"; display = "服务内部错误，请查看日志。";
-                }
-                Log("ERROR status=" + status + " code=" + code + " message=" + ex.Message);
-                return Error(status, code, display);
+                return FailureResponse(ex);
             }
         }
+    }
+
+    private ApiResponse? ValidateUsbDiscoveryRequest(string? host, string? origin, string? token)
+    {
+        if (!string.Equals(host, ApiHost, StringComparison.OrdinalIgnoreCase))
+            return Error(403, "BAD_HOST", "请求来源无效。");
+        if (!string.IsNullOrEmpty(origin) && !string.Equals(origin, AppOrigin, StringComparison.OrdinalIgnoreCase))
+            return Error(403, "BAD_ORIGIN", "请求来源无效。");
+        if (!FixedEquals(token, _token))
+            return Error(401, "UNAUTHORIZED", "会话已失效，请重新运行 RemoteHelper。");
+        return null;
+    }
+
+    private ApiResponse CompleteUsbDiscovery(UsbDiscoveryResult result)
+    {
+        foreach (UsbDeviceCandidate candidate in result.Devices) candidate.DuplicateOf = FindUsbDuplicate(candidate);
+        Log("USB_DISCOVERY devices=" + result.Devices.Count + " duplicates=" + result.Devices.Count(item => item.DuplicateOf is not null));
+        return Json(200, new { ok = true, devices = result.Devices, warnings = result.Warnings });
+    }
+
+    private ApiResponse FailureResponse(Exception ex)
+    {
+        int status;
+        string code;
+        string display;
+        if (ex is AdbVncException adbVncError)
+        {
+            status = adbVncError.Status; code = adbVncError.Code; display = adbVncError.Message;
+        }
+        else if (ex is CredentialUnavailableException)
+        {
+            status = 409; code = "CREDENTIAL_UNAVAILABLE"; display = ex.Message;
+        }
+        else if (ex is DuplicateConnectionException)
+        {
+            status = 409; code = "DUPLICATE_CONNECTION"; display = ex.Message;
+        }
+        else if (ex is KeyNotFoundException)
+        {
+            status = 404; code = "NOT_FOUND"; display = ex.Message;
+        }
+        else if (ex is ArgumentException)
+        {
+            status = 400; code = "INVALID_INPUT"; display = ex.Message;
+        }
+        else if (ex is FileNotFoundException || ex is Win32Exception || ex.Message.Contains("mstsc") || ex.Message.Contains("远程桌面"))
+        {
+            status = 500; code = "LAUNCH_FAILED"; display = ex.Message;
+        }
+        else
+        {
+            status = 500; code = "INTERNAL_ERROR"; display = "服务内部错误，请查看日志。";
+        }
+        Log("ERROR status=" + status + " code=" + code + " message=" + ex.Message);
+        return Error(status, code, display);
     }
 
     private ApiResponse Route(string method, string target, string? host, string? origin, string? token, string? body)
@@ -887,6 +954,11 @@ public sealed class Backend
                 Log("POST /api/open-project -> 500 " + ex.GetType().Name);
                 return Error(500, "OPEN_FAILED", "无法打开项目主页，请在浏览器中访问 " + ProjectUrl + "。");
             }
+        }
+        if (method == "POST" && path == "/api/usb-discovery")
+        {
+            UsbDiscoveryResult result = _usbDiscovery.Discover();
+            return CompleteUsbDiscovery(result);
         }
 
         Match prepare = PrepareRoute.Match(path);
@@ -956,4 +1028,36 @@ public sealed class Backend
             return Error(404, "NOT_FOUND", "没有这个接口或连接记录。");
         return Error(405, "METHOD_NOT_ALLOWED", "不支持这个请求方法。");
     }
+
+    private object? FindUsbDuplicate(UsbDeviceCandidate candidate)
+    {
+        Record? match = FindDuplicate(candidate.Kind, candidate.Host, candidate.Port);
+        return match is null ? null : new { id = match.Id, alias = string.IsNullOrWhiteSpace(match.Alias) ? match.Host : match.Alias, host = match.Host, port = match.Port };
+    }
+
+    private Record? FindDuplicate(string kind, string host, int port, string? excludeId = null)
+    {
+        if (kind is not (Backend.RdpKind or Backend.AdbVncKind) || string.IsNullOrWhiteSpace(host)) return null;
+        static string RdpKey(string value)
+        {
+            string normalized = value.Trim().Trim('[', ']');
+            return IPAddress.TryParse(normalized, out IPAddress? ip) ? ip.ToString() : normalized.TrimEnd('.').ToLowerInvariant();
+        }
+        string key = kind == Backend.AdbVncKind ? host.Trim() : RdpKey(host);
+        return _state.Records.FirstOrDefault(record =>
+            !string.Equals(record.Id, excludeId, StringComparison.Ordinal) && record.Kind == kind && record.Port == port &&
+            (kind == Backend.AdbVncKind ? record.Host.Trim() == key : RdpKey(record.Host) == key));
+    }
+
+    private void AssertUnique(Record record, string? excludeId = null)
+    {
+        Record? duplicate = FindDuplicate(record.Kind, record.Host, record.Port, excludeId);
+        if (duplicate is not null)
+            throw new DuplicateConnectionException("这台设备已经保存在卡片「" + (string.IsNullOrWhiteSpace(duplicate.Alias) ? duplicate.Host : duplicate.Alias) + "」中，请直接使用已有卡片。");
+    }
+}
+
+internal sealed class DuplicateConnectionException : Exception
+{
+    public DuplicateConnectionException(string message) : base(message) { }
 }

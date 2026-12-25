@@ -310,6 +310,15 @@ public sealed class HostForm : Form
                     body = reader.ReadToEnd();
                 }
                 if (Encoding.UTF8.GetByteCount(body) > 65536) throw new ArgumentException("请求内容过大。");
+                if (method == "POST" && uri.AbsolutePath == "/api/usb-discovery")
+                {
+                    // Keep the native window responsive while ADB enumeration and
+                    // TCP reachability hints run in the background.
+                    CoreWebView2Deferral deferral = e.GetDeferral();
+                    _ = RunDiscoveryRequestAsync(environment, e, deferral, method, pathAndQuery, uri.Host,
+                        requestOrigin, Header(e.Request.Headers, "X-Remote-Helper-Token"), body);
+                    return;
+                }
                 result = _backend.Handle(
                     method,
                     pathAndQuery,
@@ -325,7 +334,54 @@ public sealed class HostForm : Form
             _backend.Log("BRIDGE ERROR " + ex.GetType().Name + ": " + ex.Message);
             result = MakeError(500, "INTERNAL_ERROR", "服务内部错误，请查看日志。");
         }
+        WriteApiResponse(environment, e, method, requestOrigin, pathAndQuery, result);
+    }
 
+    private async Task RunDiscoveryRequestAsync(CoreWebView2Environment environment,
+        CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral,
+        string method, string pathAndQuery, string host, string? requestOrigin, string? token, string body)
+    {
+        ApiResponse result;
+        try
+        {
+            result = await Task.Run(() => _backend.Handle(method, pathAndQuery, host, requestOrigin, token, body));
+        }
+        catch (Exception ex)
+        {
+            _backend.Log("BRIDGE discovery error " + ex.GetType().Name + ": " + ex.Message);
+            result = MakeError(500, "INTERNAL_ERROR", "服务内部错误，请查看日志。");
+        }
+        try
+        {
+            if (!_closed && !IsDisposed && IsHandleCreated)
+            {
+                await InvokeAsync(new Action(() =>
+                {
+                    try
+                    {
+                        if (!IsDisposed)
+                            WriteApiResponse(environment, e, method, requestOrigin, pathAndQuery, result);
+                    }
+                    catch (Exception ex)
+                    {
+                        _backend.Log("BRIDGE discovery response failed " + ex.GetType().Name + ": " + ex.Message);
+                    }
+                }));
+            }
+        }
+        catch (Exception ex)
+        {
+            _backend.Log("BRIDGE discovery marshal failed " + ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            try { deferral.Complete(); } catch { /* window closed before the response */ }
+        }
+    }
+
+    private void WriteApiResponse(CoreWebView2Environment environment, CoreWebView2WebResourceRequestedEventArgs e,
+        string method, string? requestOrigin, string pathAndQuery, ApiResponse result)
+    {
         byte[] payload = Encoding.UTF8.GetBytes(result.Body);
         var stream = new MemoryStream(payload, writable: false);
         var headers = new StringBuilder();

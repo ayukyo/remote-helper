@@ -22,6 +22,7 @@ function mockServer(expectedToken, platform = 'windows') {
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
     nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    discovery: { devices: [], warnings: [] }, discoveryCalls: 0, failDiscovery: null, discoveryDelay: 0,
     records: [
       { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true, hasPassword: true, lastConnectedAt: now - 8 * minute, createdAt: now - 9 * day },
       { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
@@ -59,7 +60,7 @@ function mockServer(expectedToken, platform = 'windows') {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.8.4',
+      version: '1.9.0',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
@@ -121,6 +122,12 @@ function mockServer(expectedToken, platform = 'windows') {
       return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/shutdown') { store.stopped = true; return reply(200, { ok: true }); }
+    if (method === 'POST' && url === '/api/usb-discovery') {
+      store.discoveryCalls++;
+      if (store.failDiscovery) return fail(store.failDiscovery.status || 500, store.failDiscovery.code || 'DISCOVERY_FAILED', store.failDiscovery.message || 'USB 设备探索失败，请检查 USB 连接后重试。');
+      if (store.discoveryDelay) await new Promise(resolve => setTimeout(resolve, store.discoveryDelay));
+      return reply(200, { ok: true, ...clone(store.discovery) });
+    }
     if (method === 'POST' && url === '/api/open-project') {
       if (store.failOpen) return fail(500, 'OPEN_FAILED', '无法打开项目主页，请在浏览器中访问 https://github.com/ayukyo/remote-helper。');
       store.opened.push('https://github.com/ayukyo/remote-helper');
@@ -754,6 +761,136 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#form').style.display"), 'none');
   });
 
+  await scenario('USB 探索：展示 RK3576、Orin USB、已有卡片及不可用设备，预填创建不自动连接', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const discovery = {
+      devices: [
+        { id: 'adb:0123456789ABCDEF', transport: 'adb', kind: 'adb-vnc', device_type: 'rk3576', host: '0123456789ABCDEF', address: '0123456789ABCDEF', port: 5900, available: true, status: 'ready', reachable: true, suggested_alias: 'RK 设备', note: 'rk3576-evb · RK3576' },
+        { id: 'usb-net:192.168.55.1', transport: 'usb-network', kind: 'rdp', device_type: 'orin-usb', host: '192.168.55.1', address: '192.168.55.1', port: 3389, available: true, status: 'rdp-unreachable', reachable: false, suggested_alias: 'Orin USB', note: 'nvidia usb rndis' },
+        { id: 'usb-net:192.0.2.47', transport: 'usb-network', kind: 'rdp', device_type: 'orin-usb', host: '192.0.2.47', address: '192.0.2.47', port: 3389, available: true, status: 'ready', reachable: true, suggested_alias: 'Orin USB', note: 'nvidia usb rndis', duplicateOf: { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389 } },
+        { id: 'adb:rock3a', transport: 'adb', kind: 'adb-vnc', device_type: 'rk-other', host: 'rock3a', address: 'rock3a', port: 5900, available: false, status: 'unsupported', reachable: true, suggested_alias: 'RK 设备', note: 'rock3a · RK3568' },
+        { id: 'adb:pending', transport: 'adb', kind: 'adb-vnc', device_type: 'adb-pending', host: 'pending', address: 'pending', port: 5900, available: false, status: 'unauthorized', reachable: false, suggested_alias: '', note: '' }
+      ],
+      warnings: [
+        { code: 'USB_NETWORK_NO_ADDRESS', message: 'USB 网络接口 usb0 尚无可用设备地址。' },
+        { code: 'ADB_UNAVAILABLE', message: 'adb server version mismatch (raw diagnostic)' }
+      ]
+    };
+    await ev(c, 'window.__mock.discovery = ' + JSON.stringify(discovery) + '; window.__mock.discoveryDelay = 120; true');
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelector('#discover-layer').classList.contains('open')`, 'discovery open');
+    assert.equal(await activeId(c), 'discover-close', '打开探索后焦点先落在关闭按钮');
+    assert.equal(await ev(c, "document.querySelector('#discover-rescan').disabled"), true, '扫描中禁用重新扫描');
+    assert.equal(await count(c, '#discover-body .discover-spinner'), 1, '扫描中显示进度');
+    await waitFor(c, `document.querySelectorAll('#discover-body .discover-item').length === 5`, 'five discovery rows');
+    assert.equal(await ev(c, "document.querySelector('#discover-rescan').disabled"), false);
+    const badges = await ev(c, "Array.from(document.querySelectorAll('.discover-item .discover-badge')).map(x => x.textContent.trim())");
+    assert.deepEqual(badges, ['可创建', '可先保存', '已有卡片', '不自动创建', '等待授权']);
+    const actions = await ev(c, "Array.from(document.querySelectorAll('.discover-item')).map(x => { const b = x.querySelector('[data-discovery-action]'); return b ? b.dataset.discoveryAction : ''; })");
+    assert.deepEqual(actions, ['create', 'create', 'existing', '', '']);
+    assert.equal(await ev(c, "document.querySelector('.discover-item.duplicate .discover-hint').textContent.includes('Orin NX · 工位')"), true, '已有卡片提示显示原别名');
+    assert.equal(await text(c, '.discover-warnings summary'), '部分 USB 信息未能读取');
+    assert.equal(await count(c, '.discover-warnings ul li'), 2);
+    assert.equal(await ev(c, "document.querySelector('.discover-warnings').textContent.includes('raw diagnostic')"), true, '保留可诊断的原始错误');
+    const firstDiscoveryCall = (await calls(c)).filter(x => x.url === '/api/usb-discovery').pop();
+    assert.equal(firstDiscoveryCall.method, 'POST'); assert.equal(firstDiscoveryCall.token, TOKEN);
+    assert.equal((await ev(c, 'window.__mock.discoveryCalls')), 1);
+    assert.equal((await ev(c, 'window.__mock.records.length')), 5, '扫描和展示不改写记录');
+
+    await click(c, '.discover-item.duplicate [data-discovery-action="existing"]');
+    await waitFor(c, `!document.querySelector('#discover-layer').classList.contains('open')`, 'existing card located');
+    assert.equal(await ev(c, "document.activeElement.matches('.card[data-id=\"seed-orin-nx\"]')"), true, '定位已有卡片并聚焦');
+    assert.equal(await ev(c, 'document.body.style.overflow'), '', '关闭探索恢复滚动');
+    assert.equal(await ev(c, "document.querySelectorAll('#grid .card').length"), 5, '已有卡片不重复创建');
+    assert.equal(await ev(c, "window.__mock.records.some(r => r.host === '192.168.55.1')"), false, '仅查看不保存设备');
+
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelectorAll('#discover-body .discover-item').length === 5`, 'second scan');
+    await click(c, '.discover-item [data-candidate-index="0"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'prefilled form open');
+    assert.equal(await ev(c, "document.querySelector('#discover-layer').classList.contains('open')"), false, '预填时关闭探索');
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), '0123456789ABCDEF');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '', '默认 VNC 端口留空，沿用设备默认 5900');
+    assert.match(await text(c, '#parse-row'), /VNC 端口\s*5900/, '预填预览使用默认 5900');
+    assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'RK 设备');
+    assert.equal(await ev(c, "document.querySelector('#kind-switch .kind-btn.active').dataset.kind"), 'adb-vnc');
+    assert.equal(await ev(c, "window.__mock.records.length"), 5, '预填后尚未保存或连接');
+    assert.equal((await calls(c)).some(x => /\/connect$/.test(x.url)), false, '预填不会自动连接');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'prefilled card saved');
+    const created = (await calls(c)).filter(x => x.url === '/api/records' && x.method === 'POST').pop();
+    assert.deepEqual(created.body, { kind: 'adb-vnc', host: '0123456789ABCDEF', port: 5900, alias: 'RK 设备', username: '', password: '', group: '未分组', autoPrepare: false });
+    assert.equal(await ev(c, 'window.__mock.records.length'), 6);
+    assert.equal(await ev(c, 'window.__mock.records[5].kind'), 'adb-vnc');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 120);
+    assert.notEqual(await ev(c, "getComputedStyle(document.querySelector('#usb-discover-btn')).display"), 'none', '紧凑窗口仍可进入 USB 探索');
+    assert.equal(await ev(c, "document.querySelector('#usb-discover-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"), true, '探索按钮收在紧凑窗口内');
+    assert.equal(await ev(c, 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, '紧凑工具栏无横向滚动');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 120);
+    assert.equal(await ev(c, "getComputedStyle(document.querySelector('#usb-discover-btn span')).display"), 'none', '窄窗口用图标保留探索入口');
+    assert.equal(await ev(c, "document.querySelector('#usb-discover-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"), true, '窄窗口探索按钮不溢出');
+    assert.equal(await ev(c, 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, '窄窗口无横向滚动');
+    await c.send('Emulation.clearDeviceMetricsOverride');
+  });
+
+  await scenario('USB 探索：加载竞态、失败重扫、键盘焦点和英文界面', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await ev(c, "window.__mock.discoveryDelay = 260; window.__mock.discovery = { devices: [], warnings: [] }; true");
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelector('#discover-body .discover-spinner') !== null`, 'loading state');
+    await ev(c, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await waitFor(c, `!document.querySelector('#discover-layer').classList.contains('open')`, 'Escape cancels discovery view');
+    assert.equal(await activeId(c), 'usb-discover-btn', '关闭探索归还入口焦点');
+    const ready = { id: 'usb-net:192.168.55.1', transport: 'usb-network', kind: 'rdp', device_type: 'orin-usb', host: '192.168.55.1', address: '192.168.55.1', port: 3389, available: true, status: 'rdp-unreachable', reachable: false, suggested_alias: 'Orin USB', note: 'nvidia usb rndis' };
+    await ev(c, 'window.__mock.discoveryDelay = 0; window.__mock.discovery = ' + JSON.stringify({ devices: [ready], warnings: [] }) + '; true');
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelectorAll('#discover-body .discover-item').length === 1`, 'fresh scan result');
+    await waitMs(c, 320);
+    assert.equal(await ev(c, "document.querySelectorAll('#discover-body .discover-item').length"), 1, '已取消的旧响应不能覆盖或追加');
+    assert.equal(await text(c, '.discover-item .discover-badge'), '可先保存');
+    assert.equal(await activeId(c), 'discover-close');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'discover-close-x', 'Tab 在探索对话框内循环');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await ev(c, "document.activeElement.dataset.candidateIndex"), '0');
+    await ev(c, "window.__mock.failDiscovery = { status: 504, code: 'TIMEOUT', message: 'transport timeout' }; true");
+    await click(c, '#discover-rescan');
+    await waitFor(c, `document.querySelector('.discover-state') && document.querySelector('.discover-state').textContent.includes('探索超时')`, 'timeout error state');
+    assert.equal(await ev(c, "document.querySelector('#discover-layer').classList.contains('open')"), true);
+    await ev(c, 'window.__mock.failDiscovery = null; window.__mock.discovery = { devices: [], warnings: [{ code: "USB_NETWORK_NO_ADDRESS", message: "USB 网络接口 usb0 尚无可用设备地址。" }] }; true');
+    await click(c, '#discover-rescan');
+    await waitFor(c, `document.querySelector('.discover-state') && document.querySelector('.discover-state').textContent.includes('没有发现 USB 设备')`, 'empty state after retry');
+    assert.equal(await ev(c, "document.querySelector('.discover-warnings').textContent.includes('usb0')"), true);
+    assert.equal((await ev(c, 'window.__mock.discoveryCalls')), 4);
+
+    await click(c, '[data-language="en"]');
+    await waitFor(c, `document.documentElement.lang === 'en' && document.querySelector('#discover-title').textContent === 'Discover USB devices'`, 'discovery rerenders in English');
+    assert.equal(await ev(c, "document.querySelector('.discover-state').textContent.includes('No USB devices found')"), true);
+    await ev(c, 'window.__mock.discovery = ' + JSON.stringify({ devices: [ready, { id: 'adb:pending', transport: 'adb', kind: 'adb-vnc', device_type: 'adb-pending', host: 'pending', address: 'pending', port: 5900, available: false, status: 'unauthorized', note: '' }, { id: 'usb-net:192.0.2.47', transport: 'usb-network', kind: 'rdp', device_type: 'orin-usb', host: '192.0.2.47', address: '192.0.2.47', port: 3389, available: true, status: 'ready', suggested_alias: 'Orin USB', note: '' }], warnings: [{ code: 'ADB_PLATFORM_UNREADABLE', message: '无法读取 ADB 设备 pending 的板卡平台信息：permission denied' }] }) + '; true');
+    await click(c, '#discover-rescan');
+    await waitFor(c, `document.querySelectorAll('#discover-body .discover-item').length === 3`, 'English discovery rows');
+    assert.equal(await text(c, '.discover-item .discover-badge'), 'Can save now');
+    const englishTexts = await ev(c, "Array.from(document.querySelectorAll('.discover-item')).map(x => x.textContent + ' ' + Array.from(x.querySelectorAll('button')).map(b => b.textContent).join(' '))");
+    assert.match(englishTexts[0], /NVIDIA Orin USB device/); assert.match(englishTexts[0], /Add card with details filled in/);
+    assert.match(englishTexts[1], /Awaiting authorization/); assert.match(englishTexts[2], /Ready to add/);
+    assert.deepEqual(await untranslated(c), [], '英文探索对话框没有遗漏中文');
+    await ev(c, "window.__mock.discovery = { devices: [ { id: 'usb-net:192.0.2.47', transport: 'usb-network', kind: 'rdp', device_type: 'orin-usb', host: '192.0.2.47', address: '192.0.2.47', port: 3389, available: true, status: 'ready', suggested_alias: 'Orin USB', note: '' } ], warnings: [] }; true");
+    await click(c, '.discover-item [data-candidate-index="2"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'English prefilled RDP form');
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), '192.0.2.47:3389');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '3389');
+    assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'Orin USB');
+    assert.equal(await ev(c, "document.querySelector('#kind-switch .kind-btn.active').dataset.kind"), 'rdp');
+    assert.equal(await ev(c, "document.querySelector('#f-user').value === '' || document.querySelector('#f-user').value === 'Administrator'"), true, '不猜测或填入设备密码/用户名');
+    assert.equal(await ev(c, "document.querySelector('#f-password').value"), '');
+    assert.equal(await ev(c, "window.__mock.records.length"), 5, 'RDP 仅预填/保存草稿，不创建记录');
+    await ev(c, "localStorage.removeItem('remote-helper.language')");
+  });
+
   await scenario('退出应用：二次确认触发 API，随后页面显示已退出状态', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
@@ -772,7 +909,7 @@ async function main() {
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.8.4');
+    assert.equal(await text(c, '#about-version'), '1.9.0');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。

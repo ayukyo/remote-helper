@@ -156,6 +156,13 @@ class AdbVncConnector:
             raise AdbVncError(500, "ADB_UNAVAILABLE",
                               f"内置 ADB 工具无法运行（{exc}）。请确认 remote_helper/vendor/adb 存在且可执行。") from exc
 
+    def _discovery_execute(self, args: list[str], timeout: float, action: str) -> AdbResult:
+        """Run a read-only discovery command through the same ADB runner as connections."""
+        with self._gate:
+            if self._disposed:
+                raise AdbVncError(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法扫描 USB 设备。")
+            return self._execute(self._resolve_adb(), args, timeout, action)
+
     @staticmethod
     def _state_error(serial: str, detail: str) -> AdbVncError:
         lower = detail.lower()

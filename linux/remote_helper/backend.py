@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import getpass
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from typing import Any
 
 from . import __version__
 from .adb_vnc import AdbVncConnector, AdbVncError
+from .discovery import UsbDiscovery
 from .rdp import FreeRdpLauncher, LaunchError, display_host
 from .vault import SecretVault, VaultUnavailable
 
@@ -99,7 +101,7 @@ def _parse_port(value: Any) -> int:
 class Backend:
     def __init__(self, data_dir: str | os.PathLike[str] | None = None, *, launcher: Any = None,
                  vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None,
-                 opener: Any = None, adb_vnc: Any = None):
+                 opener: Any = None, adb_vnc: Any = None, discovery: Any = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -120,6 +122,7 @@ class Backend:
         self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
         self.opener = opener or _open_external
         self.adb_vnc = adb_vnc if adb_vnc is not None else AdbVncConnector(self.data_dir, log=self.log)
+        self.discovery = discovery if discovery is not None else UsbDiscovery(self.adb_vnc, log=self.log)
         if provisioner is None:
             from .provisioner import SshProvisioner
             provisioner = SshProvisioner(self.data_dir)
@@ -283,6 +286,7 @@ class Backend:
 
     def _add(self, data: dict[str, Any]) -> dict[str, Any]:
         record = self._new_record(data)
+        self._assert_unique(record)
         self._state["records"].append(record)
         self._save()
         return record
@@ -332,6 +336,7 @@ class Backend:
         if candidate["host"] != record["host"]:
             candidate.pop("sshHostKey", None)
         self._assert_auto_prepare(candidate)
+        self._assert_unique(candidate, exclude_id=record["id"])
         index = self._state["records"].index(record)
         self._state["records"][index] = candidate
         self._save()
@@ -477,6 +482,19 @@ class Backend:
                                    "无法打开项目主页，请在浏览器中访问 " + PROJECT_URL + "。") from exc
             self.log("OPEN_PROJECT")
             return _json(200, {"ok": True, "url": PROJECT_URL})
+        if method == "POST" and path == "/api/usb-discovery":
+            # Probing ADB and USB network adapters can wait on a disconnected board.
+            # Keep it outside the vault lock so saving, editing and searching records
+            # remain responsive; attach duplicate hints to the latest store afterwards.
+            result = self.discovery.discover()
+            with self._gate:
+                devices = result.get("devices", [])
+                for candidate in devices:
+                    duplicate = self._find_duplicate(candidate)
+                    candidate["duplicateOf"] = duplicate
+                self.log("USB_DISCOVERY devices=%d duplicates=%d" %
+                         (len(devices), sum(1 for item in devices if item.get("duplicateOf"))))
+                return _json(200, {"ok": True, "devices": devices, "warnings": result.get("warnings", [])})
         prepare_match = _PREPARE_ROUTE.fullmatch(path)
         if prepare_match:
             if method != "GET":
@@ -503,12 +521,14 @@ class Backend:
                     self.log("DELETE record=%s" % record_id)
                     return _json(200, {"ok": True, "id": record_id})
                 if method == "POST" and action == "restore":
-                    restored = self._undo.pop(record_id, None)
+                    restored = self._undo.get(record_id)
                     if restored is None:
                         raise BackendError(404, "NOTHING_TO_RESTORE", "这条连接已经恢复，或撤销机会已失效。")
                     if any(r.get("id") == restored["id"] for r in self._state["records"]):
                         raise BackendError(409, "ALREADY_EXISTS", "这条连接已经存在。")
+                    self._assert_unique(restored)
                     self._state["records"].append(restored)
+                    self._undo.pop(record_id, None)
                     self._save()
                     self.log("RESTORE record=%s" % record_id)
                     return _json(200, {"ok": True, "record": public_record(restored)})
@@ -524,3 +544,49 @@ class Backend:
         if path == "/api/records" or path.startswith("/api/records/"):
             return _json(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": "没有这个接口或连接记录。"}})
         return _json(405, {"ok": False, "error": {"code": "METHOD_NOT_ALLOWED", "message": "不支持这个请求方法。"}})
+
+    def _find_duplicate(self, candidate: dict[str, Any], exclude_id: str | None = None) -> dict[str, Any] | None:
+        """Match an ADB serial or normalized RDP host + port against every other saved card."""
+        kind = candidate.get("kind")
+        host = str(candidate.get("host") or "").strip()
+        try:
+            port = int(candidate.get("port"))
+        except (TypeError, ValueError):
+            return None
+        if kind not in (RDP_KIND, ADB_VNC_KIND) or not host:
+            return None
+        # ADB serials are opaque identifiers and stay case-sensitive. Only RDP
+        # hostnames are case-insensitive and tolerate a trailing DNS dot.
+        key = host if kind == ADB_VNC_KIND else host.rstrip(".").casefold()
+        if kind == RDP_KIND:
+            try:
+                key = ipaddress.ip_address(host.strip("[]")).compressed
+            except ValueError:
+                pass
+        for record in self._state["records"]:
+            if exclude_id is not None and record.get("id") == exclude_id:
+                continue
+            if record.get("kind", RDP_KIND) != kind:
+                continue
+            other_host = str(record.get("host") or "").strip()
+            try:
+                if int(record.get("port", 3389)) != port:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            other_key = other_host if kind == ADB_VNC_KIND else other_host.rstrip(".").casefold()
+            if kind == RDP_KIND:
+                try:
+                    other_key = ipaddress.ip_address(other_host.strip("[]")).compressed
+                except ValueError:
+                    pass
+            if key == other_key:
+                return {"id": record["id"], "alias": record.get("alias") or other_host,
+                        "host": other_host, "port": int(record.get("port", port))}
+        return None
+
+    def _assert_unique(self, candidate: dict[str, Any], exclude_id: str | None = None) -> None:
+        duplicate = self._find_duplicate(candidate, exclude_id)
+        if duplicate is not None:
+            raise BackendError(409, "DUPLICATE_CONNECTION",
+                               "这台设备已经保存在卡片「%s」中，请直接使用已有卡片。" % duplicate["alias"])
