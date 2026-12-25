@@ -375,6 +375,24 @@
     .main { padding: 26px 26px 20px; }
     .hero-stat { display: none; }
   }
+  /* 低高度桌面窗口（含高 DPI 缩放）：收紧间距；导航和主区各自滚动，更新提醒不把整页撑出滚动条。 */
+  @media (max-height: 860px) and (min-width: 841px) {
+    .canvas { padding: 10px; overflow: hidden; }
+    .shell { height: calc(100vh - 20px); min-height: 0; }
+    .side { padding: 14px 16px 10px; gap: 9px; min-height: 0; overflow: hidden; }
+    .side > * { flex-shrink: 0; }
+    .side-actions { gap: 8px; }
+    .new-btn { height: 38px; }
+    .side-actions .usb-discover-btn { min-height: 36px; }
+    .nav { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+    .nav-item { height: 32px; }
+    .nav-divider { margin: 3px 10px; }
+    .side-spacer { flex: 1 0 0; min-height: 0; }
+    .platform-box { padding: 7px 12px; }
+    .update-reminder { padding: 7px 9px; gap: 8px; }
+    .update-reminder-icon { width: 24px; height: 24px; }
+    .main { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  }
   @media (max-width: 840px) {
     .canvas { padding: 0; }
     .shell { grid-template-columns: 1fr; border-radius: 0; border: 0; min-height: 100vh; }

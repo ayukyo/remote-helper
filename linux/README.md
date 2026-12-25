@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.11.0，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持启动及「关于」中检查正式版更新：有新版本才显示提醒，点击由系统浏览器打开本机校验后的 Release 页面，不自动下载或安装。可在工作台点击「探索 USB 设备」查找已连接的 RK3576（ADB 序列号）和 Jetson Orin USB 网络设备（RDP 地址），查看是否已有卡片并预填创建；只识别支持的 USB 设备，需先在本机配置 USB 网络或 adb 权限。支持只读「远程桌面体检」与按需自动准备常规 Ubuntu GNOME 桌面和固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面；体检不修改设备，未知能力、受保护基线与无法自动修复的问题会阻断准备。Jetson AGX Thor（已在 Windows 侧核验 Ubuntu 24.04 / GNOME Remote Desktop 46 / Xorg）作为常规 GNOME 目标单独识别，不进入 Orin NX 无屏分支，也不修改 GDM、Xorg、显示布局或登录密钥环。还可通过 USB ADB 连接 RK 板卡，在应用内 VNC 窗口中直接使用鼠标与键盘操作远程桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布；Linux 的 Thor 回归目前为单元测试替身，未在真机执行 Linux 客户端端到端验证。
+> 当前 Linux 客户端版本为 1.11.1，与 Windows 共用默认简体中文、可即时切换的 English 界面。支持启动及「关于」中检查正式版更新：有新版本才显示提醒，点击由系统浏览器打开本机校验后的 Release 页面，不自动下载或安装。可在工作台点击「探索 USB 设备」查找已连接的 RK3576（ADB 序列号）和 Jetson Orin USB 网络设备（RDP 地址），查看是否已有卡片并预填创建；只识别支持的 USB 设备，需先在本机配置 USB 网络或 adb 权限。支持只读「远程桌面体检」与按需自动准备常规 Ubuntu GNOME 桌面和固定基线内的 Jetson Orin NX / GNOME 42 / Xorg 无屏桌面；体检不修改设备，未知能力、受保护基线与无法自动修复的问题会阻断准备。Jetson AGX Thor（已在 Windows 侧核验 Ubuntu 24.04 / GNOME Remote Desktop 46 / Xorg）作为常规 GNOME 目标单独识别，不进入 Orin NX 无屏分支，也不修改 GDM、Xorg、显示布局或登录密钥环。还可通过 USB ADB 连接 RK 板卡，在应用内 VNC 窗口中直接使用鼠标与键盘操作远程桌面。便携归档由本仓库的 Linux 测试与打包脚本生成，随正式版 GitHub Release 一同发布；Linux 的 Thor 回归目前为单元测试替身，未在真机执行 Linux 客户端端到端验证。
 
 ## 运行条件
 

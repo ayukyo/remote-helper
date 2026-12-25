@@ -80,17 +80,17 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.11.0',
+      version: '1.11.1',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
     if (method === 'GET' && url === '/api/update-check') {
       if (store.updateDelay) await new Promise(resolve => setTimeout(resolve, store.updateDelay));
       if (store.updateCheckFail) return fail(503, 'UPDATE_CHECK_FAILED', '更新服务暂时不可用。');
-      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.11.0', latestVersion: '1.12.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0' });
-      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.11.0', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
-      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.11.0', latestVersion: null, releaseUrl: null });
-      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.11.0', latestVersion: '1.11.0', releaseUrl: null });
+      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.11.1', latestVersion: '1.12.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0' });
+      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.11.1', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
+      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.11.1', latestVersion: null, releaseUrl: null });
+      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.11.1', latestVersion: '1.11.1', releaseUrl: null });
     }
     if (method === 'POST' && url === '/api/records') {
       const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
@@ -1040,7 +1040,7 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), true, '无更新时不显示 Release 按钮');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.11.0');
+    assert.equal(await text(c, '#about-version'), '1.11.1');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -1251,6 +1251,41 @@ async function main() {
     await click(c, '#about-open-release');
     await waitFor(c, `window.__mock.opened.length === 1`, 'compact release click');
     await click(c, '#about-close');
+  });
+
+  await scenario('更新提醒：高 DPI 常规窗口有提醒时侧栏完整显示，主区域独立滚动', async open => {
+    const c = await open({ mockOptions: { update: 'available' } });
+    await waitFor(c, `document.querySelector('#update-reminder').hidden === false`, 'available reminder');
+    // 175% scaling on a 1920x1200-class window leaves about 1082x645 CSS pixels.
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 1082, height: 645, deviceScaleFactor: 1.75, mobile: false });
+    await waitMs(c, 120);
+    const layout = await ev(c, `(() => {
+      const reminder = document.querySelector('#update-reminder'), note = document.querySelector('.cache-note'), main = document.querySelector('main');
+      const rr = reminder.getBoundingClientRect(), nr = note.getBoundingClientRect();
+      return { overflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        reminderTop: rr.top, reminderBottom: rr.bottom,
+        noteTop: nr.top, noteBottom: nr.bottom,
+        noteHit: reminder.parentElement.contains(document.elementFromPoint(nr.left + nr.width / 2, nr.top + nr.height / 2)),
+        version: document.querySelector('#update-reminder-version').textContent,
+        copy: reminder.innerText,
+        mainScrolls: main.scrollHeight > main.clientHeight + 1 };
+    })()`);
+    assert.equal(layout.version, 'v1.12.0');
+    assert.ok(layout.overflow <= 1, `有更新提醒时页面不应出现纵向滚动，实际多出 ${layout.overflow}px`);
+    assert.equal(layout.noteHit, true, '侧栏隐私提示仍在视口内可见');
+    assert.ok(layout.reminderTop >= 0 && layout.reminderBottom <= 645 && layout.noteBottom <= 645, '提醒和隐私提示均完整位于视口内');
+    assert.match(layout.copy, /发现新版本/);
+    assert.match(layout.copy, /Release|发布/);
+    assert.equal(layout.mainScrolls, true, '卡片较多时由主区域内部滚动');
+    const footer = await ev(c, `(() => {
+      const main = document.querySelector('main'), foot = document.querySelector('.main-foot');
+      main.scrollTop = main.scrollHeight;
+      const fr = foot.getBoundingClientRect(), mr = main.getBoundingClientRect();
+      return { visible: fr.top >= mr.top && fr.bottom <= mr.bottom + 0.5 && fr.bottom <= innerHeight,
+        pageStillFits: document.documentElement.scrollHeight <= document.documentElement.clientHeight + 1 };
+    })()`);
+    assert.equal(footer.visible, true, '主区域滚动到底后页脚完整可见');
+    assert.equal(footer.pageStillFits, true, '主区域滚动不带动整页和侧栏');
   });
 
   await scenario('紧凑窗口：默认表单无需滚动，展开说明后可读完，失败弹窗不溢出', async open => {
