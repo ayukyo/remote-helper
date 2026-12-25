@@ -310,10 +310,11 @@ public sealed class HostForm : Form
                     body = reader.ReadToEnd();
                 }
                 if (Encoding.UTF8.GetByteCount(body) > 65536) throw new ArgumentException("请求内容过大。");
-                if (method == "POST" && uri.AbsolutePath == "/api/usb-discovery")
+                if ((method == "POST" && uri.AbsolutePath == "/api/usb-discovery") ||
+                    (method == "GET" && uri.AbsolutePath == "/api/update-check"))
                 {
                     // Keep the native window responsive while ADB enumeration and
-                    // TCP reachability hints run in the background.
+                    // the read-only GitHub update check run in the background.
                     CoreWebView2Deferral deferral = e.GetDeferral();
                     _ = RunDiscoveryRequestAsync(environment, e, deferral, method, pathAndQuery, uri.Host,
                         requestOrigin, Header(e.Request.Headers, "X-Remote-Helper-Token"), body);

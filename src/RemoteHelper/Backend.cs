@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.10.0";
+    public const string AppVersion = "1.11.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -110,6 +110,7 @@ public sealed class Backend
     private readonly object _gate = new();
     private readonly object _prepareGate = new();
     private readonly object _logGate = new();
+    private readonly object _updateGate = new();
     private readonly string _token;
     private readonly Action<string, string, string> _credentialWriter;
     private readonly Func<string, int> _launcher;
@@ -118,6 +119,8 @@ public sealed class Backend
     private readonly IRemotePreparer _preparer;
     private readonly Action<string> _externalOpener;
     private readonly UsbDiscovery _usbDiscovery;
+    private readonly Func<CancellationToken, string> _releaseFeed;
+    private string? _verifiedReleaseUrl;
     internal AdbVncConnector AdbVnc { get; }
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
@@ -137,7 +140,8 @@ public sealed class Backend
         IRemotePreparer? preparer = null,
         Action<string>? externalOpener = null,
         AdbVncConnector? adbVnc = null,
-        UsbDiscovery? usbDiscovery = null)
+        UsbDiscovery? usbDiscovery = null,
+        Func<CancellationToken, string>? releaseFeed = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -147,6 +151,7 @@ public sealed class Backend
         _tcpProbe = tcpProbe ?? RemotePortProbe.IsOpenAsync;
         _preparer = preparer ?? new RemoteProvisioner();
         _externalOpener = externalOpener ?? OpenExternal;
+        _releaseFeed = releaseFeed ?? ReleaseUpdater.FetchLatestReleaseJson;
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
         AdbVnc = adbVnc ?? new AdbVncConnector(DataDir);
@@ -840,6 +845,17 @@ public sealed class Backend
                 }
             }
         }
+        // Update metadata comes from the public internet and must never hold the
+        // vault lock or freeze editing while GitHub is slow or unreachable.
+        if (verb == "GET" && path == "/api/update-check")
+        {
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+            }
+            return CheckForUpdates();
+        }
         // Capability inspection performs bounded SSH/TCP probes only. Keep it outside
         // the vault lock so an offline board never blocks card editing or shutdown.
         if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/inspect", StringComparison.Ordinal))
@@ -927,6 +943,42 @@ public sealed class Backend
         return Json(200, new { ok = true, devices = result.Devices, warnings = result.Warnings });
     }
 
+    private ApiResponse CheckForUpdates()
+    {
+        ReleaseUpdateInfo info;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6)))
+        {
+            try
+            {
+                info = ReleaseUpdater.Evaluate(_releaseFeed(timeout.Token), AppVersion);
+            }
+            catch (OperationCanceledException)
+            {
+                info = ReleaseUpdater.UnavailableResult(AppVersion);
+            }
+            catch (Exception ex)
+            {
+                info = ReleaseUpdater.UnavailableResult(AppVersion);
+                Log("UPDATE_CHECK unavailable error=" + ex.GetType().Name);
+            }
+        }
+        lock (_updateGate)
+        {
+            if (info.Status == ReleaseUpdater.Available) _verifiedReleaseUrl = info.ReleaseUrl;
+            else if (info.Status == ReleaseUpdater.UpToDate) _verifiedReleaseUrl = null;
+        }
+        Log("UPDATE_CHECK status=" + info.Status + " current=" + info.CurrentVersion +
+            " latest=" + (info.LatestVersion ?? "-"));
+        return Json(200, new
+        {
+            ok = true,
+            status = info.Status,
+            currentVersion = info.CurrentVersion,
+            latestVersion = info.LatestVersion,
+            releaseUrl = info.ReleaseUrl,
+        });
+    }
+
     private ApiResponse FailureResponse(Exception ex)
     {
         int status;
@@ -1005,6 +1057,23 @@ public sealed class Backend
             {
                 Log("POST /api/open-project -> 500 " + ex.GetType().Name);
                 return Error(500, "OPEN_FAILED", "无法打开项目主页，请在浏览器中访问 " + ProjectUrl + "。");
+            }
+        }
+        if (method == "POST" && path == "/api/open-release")
+        {
+            string? url;
+            lock (_updateGate) url = _verifiedReleaseUrl;
+            if (url is null) return Error(409, "NO_UPDATE_AVAILABLE", "当前没有可用的新版本发布页，请先检查更新。");
+            try
+            {
+                _externalOpener(url);
+                Log("POST /api/open-release -> 200");
+                return Json(200, new { ok = true, url });
+            }
+            catch (Exception ex)
+            {
+                Log("POST /api/open-release -> 500 " + ex.GetType().Name);
+                return Error(500, "OPEN_RELEASE_FAILED", "无法打开浏览器，请手动访问 " + url + "。");
             }
         }
         if (method == "POST" && path == "/api/usb-discovery")

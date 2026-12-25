@@ -114,54 +114,15 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Remote Helper ${{ steps.version.outputs.tag }}
           body: |
-            **v1.10.0 更新**
-            - 新增「远程桌面体检」：只读检查目标系统、桌面会话、RDP 服务、端口、显示与登录密钥环，并给出能力状态、准备计划及可操作的警告；体检不会执行准备动作。未知能力、缺失工具和受保护基线会明确阻断自动准备，不再把未确认的能力当作已就绪。
-            - 自动准备改为基于实际体检结果按需执行：远程能力已就绪时不再重复修改设备；未知、受保护或无法自动修复时在修改前停止；只运行计划选中的准备动作。准备与连接提示更明确地区分远端就绪与本机 3389 可达性，避免网络问题触发无意义的重复准备。
-            - Windows 与 Linux 共用能力判定和动作选择规则；中英文界面、紧凑窗口、警告与失败反馈同步更新，补充原生、界面、Linux 单测及真机回归。保留 1.9.1 的 Jetson AGX Thor 常规桌面路径与 1.9.0 的 USB 设备探索。
+            **Remote Helper v1.11.0**
+            - 新增检查更新：启动或「关于」中检查最新正式版，有新版本才提醒；点击后在系统浏览器打开经校验的固定 Release 页面，不自动下载或安装。
+            - 整理工作台快捷入口，「新建连接」「连接 USB 设备」移入左侧操作区并突出主次，紧凑窗口仍保持同排、不裁字；细节含手形链接指针及清晰的更新检查/打开反馈。
+            - README 精简；完整更新历史移至 [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)，测试环境与限制见 [验证记录](https://github.com/${{ github.repository }}/blob/main/docs/verification.md)。
+            - 保留 1.10.0 只读远程桌面体检与按需准备、1.9.1 Jetson AGX Thor 常规路径、1.9.0 USB 设备探索及 RK USB ADB 预览。
 
-            **v1.9.1 更新**
-            - 适配 Jetson AGX Thor T5000 的常规远程桌面路径：Windows 与 Linux 单独识别 Thor，沿用 Ubuntu 24.04 / GNOME Remote Desktop 46 的检测、已就绪判断与配置流程，不触发 Jetson Orin NX / GNOME 42 的 GDM、Xorg、虚拟显示或登录密钥环改造。
-            - Thor 的 3389 已就绪时只读报告并直接连接；自动准备中的阶段与完成提示会明确标注 Jetson AGX Thor。防止此前将 Thor 误判为 Orin NX 基线而错误要求 GDM 自动登录配置。
-            - 编辑已有连接时同时提供「仅保存」与「保存并连接」：仅保存只更新记录，不发起连接或自动准备；需要立即连接时明确选择「保存并连接」。勾选自动准备时仍须满足用户名、已保存密码与 3389 端口的保存约束。中英文界面、紧凑窗口布局及 RDP / RK 编辑回归同步更新。
-            - 精简工作台侧栏：移除 Windows / Linux 运行平台标识，仅保留中英文切换；连接表单的地址示例改为更直观的「用户名@主机」与「用户名:密码@主机」，英文界面同步使用 username 示例。
-            - 补充 Thor 识别与隔离 Orin NX 分支的回归；README 与 Linux 说明同步更新支持范围、实测环境和验证边界。保留 1.9.0 的 USB 探索等特性。
+            **下载**：Windows 10/11 x64 单文件自包含 `RemoteHelper.exe`，下载后双击；Linux x86_64 下载 `RemoteHelper-linux-x64.tar.gz`，解压运行 `./remote-helper`，依赖与限制见 Linux 说明。
 
-            **v1.9.0 更新**
-            - 工作台新增「探索 USB 设备」：扫描本机 USB ADB 与 USB 网络接口，识别 RK3576 的 ADB 序列号，以及支持远程桌面的 Jetson Orin USB 设备地址。
-            - 列出可创建、可先保存、已有卡片与不可用设备；已有卡片可直接定位，重复设备不会再次创建。预填只会打开创建表单，不会自动保存或连接，也不会填入用户名或密码。
-            - 保留部分扫描失败原因并可重新扫描；窄窗口与中英文界面的入口、弹窗和键盘焦点均可用。Windows 与 Linux 共用这一界面，Linux 慢扫描不阻塞卡片的查看、编辑或保存。
-            - 保留 1.8.4 的紧凑窗口、英文界面修正与 Linux FreeRDP 进程回收。
-
-            **v1.8.4 更新**
-            - Linux 紧凑窗口与英文界面：缩短表单辅助提示，连接类型和保存凭据标牌可自然换行，密码显示按钮固定在输入框内；英文冷启动默认用户名取 Linux 当前用户，双语句间保留正确空格。
-            - 每次新建或编辑表单都会重置上次展开的说明与滚动位置。
-            - Linux 客户端关闭 FreeRDP 窗口后在后台及时回收进程，多次连接不再留下僵尸进程；关闭工作台仍保留已经打开的远程桌面，后续退出也由系统正常回收。
-            - 保留 1.8.3 的「RK 远程桌面」命名，以及免管理员的 Windows RK 预览、Linux 原生客户端与自动准备等特性。
-
-            **v1.8.3 更新**
-            - RK 连接类型同步改称「RK 远程桌面」，副标题保持「USB ADB · 内置 VNC」。
-            - 内置 VNC 窗口标题、设备卡片标牌、连接成功通知与表单说明统一采用「远程桌面」称呼，并明确支持鼠标与键盘直接操作；中英文文案及回归断言同步更新。
-            - 保留 1.8.2 的侧栏控件对齐修正、「标准远程桌面」命名与 1.8.1 的免管理员进程内桥接。
-
-            **v1.8.2 更新**
-            - 修正侧栏底部语言切换与平台选择器的排版：桌面布局下两者占满同一内容宽度、等高且左右边缘对齐，中英文按钮等宽；紧凑顶栏两个选择器保持等高水平居中。
-            - RDP 连接类型改称「标准远程桌面」（副标题「RDP · 默认 3389」），避免误以为只能连接 Windows 设备；连接成功通知同步改为「已启动远程桌面连接」。
-            - 界面布局优化已同步更新回归测试与文档截图。
-            - 保留 1.8.1 的免管理员 Windows RK 预览（进程内桥接、无本机监听）、Linux 回环桥接，以及 RK3576 USB ADB 连接与 1920×1080 预览等特性。
-
-            **v1.8.1 更新**
-            - Windows 版 RK 设备（USB ADB）预览改用应用内桥接：预览页面由进程内虚拟 HTTPS 源提供，画面与键鼠输入经 WebView2 消息和进程内桥接传输，不再在本机开启回环监听端口。
-            - 普通 Windows 用户可直接使用 RK 预览，无需管理员权限或添加防火墙放行规则；关闭预览仍会自动释放 ADB 转发。
-            - Linux 版保留带会话令牌与 Origin 校验的仅回环 WebSocket 桥接；中英文失败提示同步更新。
-            - 保留 1.8.0 的 RK3576 USB ADB 连接、1920×1080 预览与 1.7.0 的关于对话框等特性。
-
-            Windows 10 / 11 x64 单文件自包含版本，无需安装 .NET 或 Node。
-            Linux x86_64 原生客户端便携归档，需要系统 GTK 3、WebKit2GTK 与 FreeRDP；可明确勾选自动准备，也支持 Jetson AGX Thor 的常规 GNOME 路径、固定基线内的 Jetson Orin NX 无屏桌面与 RK USB ADB 预览。
-
-            - Windows：下载本页 Assets 中的 `RemoteHelper.exe` 后双击运行。
-            - Linux：解压 `RemoteHelper-linux-x64.tar.gz` 后可直接运行 `./remote-helper`，或用 `./install.sh` 安装到当前用户目录；依赖与限制见仓库中的 Linux 说明。
-            - 构建提交：`${{ github.sha }}`
-            - CI 运行：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            构建提交：`${{ github.sha }}` · [CI 运行](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
           files: |
             dist/RemoteHelper.exe
             linux/dist/RemoteHelper-linux-x64.tar.gz

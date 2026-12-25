@@ -215,6 +215,18 @@
     '许可证': 'License',
     '未知': 'Unknown',
     '打开项目主页失败': 'Couldn’t open the project page',
+    '发现新版本': 'Update available',
+    '点击前往 GitHub Release': 'View release on GitHub',
+    '软件更新': 'Software updates',
+    '尚未检查': 'Not checked yet',
+    '正在检查更新…': 'Checking for updates…',
+    '检查更新': 'Check for updates',
+    '检查更新失败': 'Couldn’t check for updates',
+    '已是最新版本': 'You’re up to date',
+    '暂时无法检查更新': 'Couldn’t check for updates',
+    '前往 GitHub Release': 'View on GitHub Release',
+    '打开 Release 页面失败': 'Couldn’t open the release page',
+    '当前没有可用的新版本发布页，请先检查更新。': 'No new release page is available. Check for updates first.',
 
     // 后台返回的原因（保留诊断信息，不改写用户名、路径或错误代码）
     'Windows 远程桌面启动失败（模拟）。': 'Windows Remote Desktop failed to start (simulated).',
@@ -295,6 +307,7 @@
     // 通过 USB 探索设备
     '通过 USB 查找设备的 IP 地址或 ADB 序列号': 'Find a device’s IP address or ADB serial over USB',
     '探索 USB 设备': 'Discover USB devices',
+    '连接 USB 设备': 'Connect USB device',
     '通过 USB 查找设备，并取得下一步需要的 IP 地址或 ADB 序列号。': 'Find connected devices over USB and get the IP address or ADB serial you need next.',
     '重新扫描': 'Scan again',
     'USB 设备探索失败，请检查 USB 连接后重试。': 'USB device discovery failed. Check the USB connection and try again.',
@@ -411,6 +424,7 @@
   };
 
   const patterns = [
+    [/^发现新版本 v(.+)$/, (m) => 'Update available: v' + m[1]],
     [/^已启动 (.+)$/, (m) => 'Started ' + (EN[m[1]] || m[1])],
     [/^已删除「(.+)」$/, (m) => 'Deleted “' + m[1] + '”'],
     [/^默认 (.+)$/, (m) => 'Default: ' + (EN[m[1]] || m[1])],
@@ -433,6 +447,7 @@
     [/^USB 接口信息读取不完整，请重新扫描或查看本机日志。$/, () => 'Some USB interface information couldn’t be read. Scan again or check the local logs.'],
     [/^应用后台返回错误（HTTP (\d+)）。$/, (m) => 'The app backend returned an error (HTTP ' + m[1] + ').'],
     [/^无法打开项目主页，请在浏览器中访问 (.+)。$/, (m) => 'Couldn’t open the project page. Open ' + m[1] + ' in your browser.'],
+    [/^无法打开浏览器，请手动访问 (.+)。$/, (m) => 'Couldn’t open the browser. Visit ' + m[1] + ' manually.'],
     [/^保存后由(.+?)加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 \/etc\/gnome-rdp\/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。$/, (m) => 'Saved passwords are encrypted in the private local data directory by ' + (EN[m[1]] || m[1]) + '; when connecting, only the backend passes them to FreeRDP over standard input, never on the command line. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.']
   ];
 

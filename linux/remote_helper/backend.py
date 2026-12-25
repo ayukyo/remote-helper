@@ -20,9 +20,10 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import __version__
+from . import updater
 from .adb_vnc import AdbVncConnector, AdbVncError
 from .discovery import UsbDiscovery
 from .rdp import FreeRdpLauncher, LaunchError, display_host
@@ -101,7 +102,8 @@ def _parse_port(value: Any) -> int:
 class Backend:
     def __init__(self, data_dir: str | os.PathLike[str] | None = None, *, launcher: Any = None,
                  vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None,
-                 opener: Any = None, adb_vnc: Any = None, discovery: Any = None):
+                 opener: Any = None, adb_vnc: Any = None, discovery: Any = None,
+                 update_feed: Callable[[], str] | None = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -121,6 +123,9 @@ class Backend:
         self.vault = vault or SecretVault(self.data_dir, vault_mode)
         self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
         self.opener = opener or _open_external
+        self.update_feed = update_feed or updater.fetch_latest_release
+        self._update_gate = threading.Lock()
+        self._verified_release_url: str | None = None
         self.adb_vnc = adb_vnc if adb_vnc is not None else AdbVncConnector(self.data_dir, log=self.log)
         self.discovery = discovery if discovery is not None else UsbDiscovery(self.adb_vnc, log=self.log)
         if provisioner is None:
@@ -448,6 +453,8 @@ class Backend:
                 # Bounded SSH/TCP observations run outside the vault lock so an
                 # offline board cannot freeze editing, saving, or shutdown.
                 return self._inspect_record(urllib.parse.unquote(inspect_match.group(1)))
+            if method == "GET" and urllib.parse.urlsplit(target or "").path == "/api/update-check":
+                return self._check_for_updates()
             return self._route(method, target, self._parse_body(body))
         except BackendError as exc:
             return _json(exc.status, {"ok": False, "error": {"code": exc.code, "message": str(exc)}})
@@ -488,6 +495,21 @@ class Backend:
     def set_token(self, token: str) -> None:
         self._token_bytes = token.encode("utf-8")
 
+    def _check_for_updates(self) -> ApiResponse:
+        try:
+            info = updater.evaluate_release(self.update_feed(), __version__)
+        except Exception as exc:
+            info = updater._unavailable(__version__)
+            self.log("UPDATE_CHECK unavailable error=%s" % type(exc).__name__)
+        with self._update_gate:
+            if info["status"] == updater.AVAILABLE:
+                self._verified_release_url = info["releaseUrl"]
+            elif info["status"] == updater.UP_TO_DATE:
+                self._verified_release_url = None
+        self.log("UPDATE_CHECK status=%s current=%s latest=%s" %
+                 (info["status"], info["currentVersion"], info["latestVersion"] or "-"))
+        return _json(200, {"ok": True, **info})
+
     def _route(self, method: str, target: str, body: dict[str, Any]) -> ApiResponse:
         parsed = urllib.parse.urlsplit(target)
         path = parsed.path
@@ -512,6 +534,18 @@ class Backend:
                                    "无法打开项目主页，请在浏览器中访问 " + PROJECT_URL + "。") from exc
             self.log("OPEN_PROJECT")
             return _json(200, {"ok": True, "url": PROJECT_URL})
+        if method == "POST" and path == "/api/open-release":
+            with self._update_gate:
+                url = self._verified_release_url
+            if url is None:
+                raise BackendError(409, "NO_UPDATE_AVAILABLE", "当前没有可用的新版本发布页，请先检查更新。")
+            try:
+                self.opener(url)
+            except Exception as exc:
+                self.log("OPEN_RELEASE_FAILED " + type(exc).__name__)
+                raise BackendError(500, "OPEN_RELEASE_FAILED", "无法打开浏览器，请手动访问 " + url + "。") from exc
+            self.log("OPEN_RELEASE")
+            return _json(200, {"ok": True, "url": url})
         if method == "POST" and path == "/api/usb-discovery":
             # Probing ADB and USB network adapters can wait on a disconnected board.
             # Keep it outside the vault lock so saving, editing and searching records

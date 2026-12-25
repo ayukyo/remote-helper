@@ -596,6 +596,7 @@ internal static class Program
         AdbVncTests.RunAll(Run);
         UsbDiscoveryTests.RunAll(Run);
         ProvisioningTests.RunAll(Run);
+        UpdaterTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");

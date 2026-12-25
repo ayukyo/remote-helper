@@ -17,7 +17,8 @@
   })();
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
-  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, form: null, ready: false, busy: false, fatal: false };
+  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, form: null, ready: false, busy: false, fatal: false,
+    update: { status: 'idle', latestVersion: '', releaseUrl: '', checking: false, opening: false, generation: 0 } };
   // Windows is the default; the native Linux shell supplies its default
   // username, credential vault and FreeRDP launch behaviour via platform=linux.
   const nativePlatform = { linux: false, defaultUsername: 'Administrator', vault: '', version: '' };
@@ -58,7 +59,9 @@
     failureReason: $('failure-reason'), failureHint: $('failure-hint'), failureCode: $('failure-code'),
     failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
     aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
-    aboutProject: $('about-project'), aboutVersion: $('about-version')
+    aboutProject: $('about-project'), aboutVersion: $('about-version'),
+    aboutUpdateStatus: $('about-update-status'), aboutCheckUpdate: $('about-check-update'), aboutOpenRelease: $('about-open-release'),
+    updateReminder: $('update-reminder'), updateReminderVersion: $('update-reminder-version')
   };
   const discover = {
     button: $('usb-discover-btn'), layer: $('discover-layer'), body: $('discover-body'),
@@ -256,6 +259,7 @@
         '<button type="button" class="add-tile" data-action="new" aria-label="添加设备"><span class="plus"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><b>添加设备</b></button>';
     }
     renderNav();
+    renderUpdateState();
   }
 
   function renderUnavailable(title, detail) {
@@ -1259,7 +1263,6 @@
   els.search.addEventListener('input', () => { state.query = els.search.value; state.selectedId = null; render(); });
   els.clearBtn.addEventListener('click', () => { els.search.value = ''; state.query = ''; state.selectedId = null; render(); els.search.focus(); });
   $('new-btn').addEventListener('click', () => openForm({ mode: 'add' }));
-  $('add-btn').addEventListener('click', () => openForm({ mode: 'add' }));
   els.kindRdp.addEventListener('click', () => switchFormKind('rdp'));
   els.kindAdb.addEventListener('click', () => switchFormKind('adb-vnc'));
   els.fAddress.addEventListener('input', () => parsePreview({ sync: true }));
@@ -1323,6 +1326,7 @@
   function openAbout() {
     if (!state.ready) return;
     els.aboutVersion.textContent = nativePlatform.version || '未知';
+    renderUpdateState();
     els.aboutLayer.classList.add('open');
     els.aboutLayer.setAttribute('aria-hidden', 'false');
     els.aboutClose.focus();
@@ -1337,10 +1341,73 @@
     try { await api('POST', '/api/open-project'); }
     catch (err) { showError(err, '打开项目主页失败'); }
   }
+  // Metadata-only update check. The release page is opened by the backend
+  // after it verifies the tag; this UI never downloads or installs an asset.
+  async function checkForUpdates() {
+    const update = state.update;
+    if (update.checking || !state.ready) return;
+    const generation = ++update.generation;
+    update.checking = true;
+    update.status = 'checking';
+    renderUpdateState();
+    let status = 'unavailable', latestVersion = '', releaseUrl = '';
+    try {
+      const data = await api('GET', '/api/update-check', undefined, 12000);
+      if (data && ['available', 'up_to_date', 'unavailable'].includes(data.status)) {
+        status = data.status;
+        if (status === 'available' && data.latestVersion && typeof data.releaseUrl === 'string' &&
+            /^https:\/\/github\.com\/ayukyo\/remote-helper\/releases\/tag\/[A-Za-z0-9._-]+$/.test(data.releaseUrl)) {
+          latestVersion = String(data.latestVersion).replace(/^v/i, '');
+          releaseUrl = data.releaseUrl;
+        } else if (status !== 'up_to_date') {
+          status = 'unavailable';
+        }
+      }
+    } catch (err) {
+      // Offline or rate-limited checks stay non-blocking; the About dialog
+      // reports the unavailable state without interrupting the workspace.
+    }
+    if (generation !== update.generation) return;
+    update.status = status;
+    update.latestVersion = status === 'available' ? latestVersion : '';
+    update.releaseUrl = status === 'available' ? releaseUrl : '';
+    update.checking = false;
+    renderUpdateState();
+  }
+  function renderUpdateState() {
+    const update = state.update;
+    const available = update.status === 'available' && !!update.releaseUrl;
+    els.updateReminder.hidden = !available;
+    els.updateReminder.disabled = update.opening;
+    els.updateReminderVersion.textContent = available ? 'v' + update.latestVersion : '';
+    els.aboutOpenRelease.hidden = !available;
+    els.aboutOpenRelease.disabled = update.opening;
+    els.aboutCheckUpdate.disabled = update.checking;
+    els.aboutCheckUpdate.textContent = I18n.t(update.checking ? '正在检查更新…' : '检查更新');
+    let message = '尚未检查';
+    if (update.status === 'checking') message = '正在检查更新…';
+    else if (available) message = '发现新版本 v' + update.latestVersion;
+    else if (update.status === 'up_to_date') message = '已是最新版本';
+    else if (update.status === 'unavailable') message = '暂时无法检查更新';
+    els.aboutUpdateStatus.textContent = I18n.t(message);
+    els.aboutUpdateStatus.classList.toggle('available', available);
+  }
+  async function openRelease() {
+    const update = state.update;
+    if (update.status !== 'available' || !update.releaseUrl || update.opening) return;
+    update.opening = true;
+    renderUpdateState();
+    try { await api('POST', '/api/open-release', {}, 12000); }
+    catch (err) { showError(err, '打开 Release 页面失败'); }
+    finally { update.opening = false; renderUpdateState(); }
+  }
   els.aboutBtn.addEventListener('click', openAbout);
   els.aboutClose.addEventListener('click', closeAbout);
   els.aboutLayer.addEventListener('mousedown', e => { if (e.target === els.aboutLayer) closeAbout(); });
   els.aboutProject.addEventListener('click', openProject);
+  els.aboutCheckUpdate.addEventListener('click', () => { checkForUpdates().catch(err => showError(err, '检查更新失败')); });
+  els.aboutOpenRelease.addEventListener('click', openRelease);
+  els.updateReminder.addEventListener('click', openRelease);
   discover.button.addEventListener('click', openDiscovery);
   discover.close.addEventListener('click', () => closeDiscovery(true));
   discover.closeX.addEventListener('click', () => closeDiscovery(true));
@@ -1366,7 +1433,7 @@
     if (els.aboutLayer.classList.contains('open')) {
       if (e.key === 'Escape') { e.preventDefault(); closeAbout(); return; }
       if (e.key === 'Tab') {
-        const items = Array.from(els.aboutLayer.querySelectorAll('button')).filter(el => !el.disabled);
+        const items = Array.from(els.aboutLayer.querySelectorAll('button')).filter(el => !el.disabled && !el.hidden);
         const i = items.indexOf(document.activeElement);
         const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
         e.preventDefault();
@@ -1462,6 +1529,7 @@
       state.ready = true;
       render();
       markReady();
+      checkForUpdates().catch(() => {});
     } catch (err) {
       showFatal('无法读取本机连接', err.message);
       markReady();
