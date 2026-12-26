@@ -367,14 +367,6 @@
   .about-meta > div:last-child { border-bottom: 0; padding-bottom: 0; }
   .about-meta dt { font-size: 12px; color: #7c8691; }
   .about-meta dd { margin: 0; font-size: 13px; color: #26303a; text-align: right; overflow-wrap: anywhere; }
-  .about-update dd { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px 10px; }
-  .update-status { font-size: 12px; color: #65717e; }
-  .update-status.available { color: #1550c4; font-weight: 650; }
-  .update-action { height: 28px; padding: 0 10px; border: 1px solid #cfddff; border-radius: 8px; background: #eef3ff; color: var(--blue-deep); font: 600 12px var(--sans); cursor: pointer; white-space: nowrap; }
-  .update-action:hover { background: #e3ecff; border-color: #b5caff; }
-  .update-action:disabled { opacity: .62; cursor: progress; }
-  .update-action[hidden] { display: none; }
-
   @media (max-height: 600px) {
     .dialog { padding: 12px 22px 6px; }
     .dlg-top { margin-bottom: 7px; }
@@ -807,10 +799,6 @@
   html[data-theme="dark"] .failure-code { color: #8798ad; }
   html[data-theme="dark"] .about-meta > div { border-bottom-color: #2b3a4d; }
   html[data-theme="dark"] .about-meta dt { color: #9aaabd; }
-  html[data-theme="dark"] .update-status { color: #a7b6c9; }
-  html[data-theme="dark"] .update-status.available { color: #9dbfff; }
-  html[data-theme="dark"] .update-action { background: #20365e; border-color: #3a5489; color: #c1d6ff; }
-  html[data-theme="dark"] .update-action:hover { background: #284374; border-color: #5171ae; }
   html[data-theme="dark"] .kind-btn { background: #182230; border-color: #334256; color: var(--ink-2); }
   html[data-theme="dark"] .kind-btn:hover { border-color: #4a5e7a; }
   html[data-theme="dark"] .kind-btn.active { background: #1e3259; border-color: #6f9aff; box-shadow: 0 0 0 3px rgba(77,124,255,.12); }
@@ -1103,10 +1091,6 @@
       <div><dt id="about-version-label">版本</dt><dd id="about-version" data-no-translate>—</dd></div>
       <div><dt>项目主页</dt><dd><button type="button" class="link-btn" id="about-project" data-no-translate>github.com/ayukyo/remote-helper</button></dd></div>
       <div><dt>许可证</dt><dd data-no-translate>MIT License</dd></div>
-      <div class="about-update">
-        <dt>软件更新</dt>
-        <dd><span class="update-status" id="about-update-status" role="status">尚未检查</span><button type="button" class="update-action" id="about-check-update">检查更新</button><button type="button" class="update-action" id="about-open-release" hidden>前往 GitHub Release</button></dd>
-      </div>
     </dl>
     <div class="dlg-foot">
       <span></span>

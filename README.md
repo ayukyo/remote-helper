@@ -22,7 +22,7 @@
 
 ## 快速开始
 
-当前版本 **1.12.1**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
+当前版本 **1.12.2**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。
@@ -44,7 +44,7 @@ tar -xzf RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 - 仅查询固定仓库 `ayukyo/remote-helper` 的最新正式 Release；忽略草稿和预发布，按语义化版本只提醒**严格更新**的版本。
 - 发布页地址由本机根据经过校验的版本标签生成，不跟随 API 返回的下载或外部链接；携带令牌、页面 HTML 和下载指令都不会被执行。
 - 点击提醒只调用系统浏览器打开该 Release 页面；工具本身没有下载、替换程序或自更新逻辑。检查失败或离线时保持安静，不影响连接。
-- 检查不写入连接记录、不上传本机数据。可在「关于」中手动检查并打开版本页。
+- 检查不写入连接记录、不上传本机数据。新版本提醒只在主页侧栏显示；「关于」不重复提供更新入口。
 
 ## 卡片在线状态
 

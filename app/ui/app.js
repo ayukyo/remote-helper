@@ -159,7 +159,6 @@
     failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
     aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
     aboutProject: $('about-project'), aboutVersion: $('about-version'),
-    aboutUpdateStatus: $('about-update-status'), aboutCheckUpdate: $('about-check-update'), aboutOpenRelease: $('about-open-release'),
     updateReminder: $('update-reminder'), updateReminderVersion: $('update-reminder-version'),
     rebootLayer: $('reboot-layer'), rebootTarget: $('reboot-target'), rebootCancel: $('reboot-cancel'), rebootConfirm: $('reboot-confirm'),
     screenshotLayer: $('screenshot-layer'), screenshotPreview: $('screenshot-preview'), screenshotMeta: $('screenshot-meta'),
@@ -1575,7 +1574,6 @@
   function openAbout() {
     if (!state.ready) return;
     els.aboutVersion.textContent = nativePlatform.version || '未知';
-    renderUpdateState();
     els.aboutLayer.classList.add('open');
     els.aboutLayer.setAttribute('aria-hidden', 'false');
     els.aboutClose.focus();
@@ -1629,17 +1627,6 @@
     els.updateReminder.hidden = !available;
     els.updateReminder.disabled = update.opening;
     els.updateReminderVersion.textContent = available ? 'v' + update.latestVersion : '';
-    els.aboutOpenRelease.hidden = !available;
-    els.aboutOpenRelease.disabled = update.opening;
-    els.aboutCheckUpdate.disabled = update.checking;
-    els.aboutCheckUpdate.textContent = I18n.t(update.checking ? '正在检查更新…' : '检查更新');
-    let message = '尚未检查';
-    if (update.status === 'checking') message = '正在检查更新…';
-    else if (available) message = '发现新版本 v' + update.latestVersion;
-    else if (update.status === 'up_to_date') message = '已是最新版本';
-    else if (update.status === 'unavailable') message = '暂时无法检查更新';
-    els.aboutUpdateStatus.textContent = I18n.t(message);
-    els.aboutUpdateStatus.classList.toggle('available', available);
   }
   async function openRelease() {
     const update = state.update;
@@ -1654,8 +1641,6 @@
   els.aboutClose.addEventListener('click', closeAbout);
   els.aboutLayer.addEventListener('mousedown', e => { if (e.target === els.aboutLayer) closeAbout(); });
   els.aboutProject.addEventListener('click', openProject);
-  els.aboutCheckUpdate.addEventListener('click', () => { checkForUpdates().catch(err => showError(err, '检查更新失败')); });
-  els.aboutOpenRelease.addEventListener('click', openRelease);
   els.updateReminder.addEventListener('click', openRelease);
   discover.button.addEventListener('click', openDiscovery);
   discover.close.addEventListener('click', () => closeDiscovery(true));

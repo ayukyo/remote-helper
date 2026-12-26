@@ -23,7 +23,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const store = {
     nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
-    update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail,
+    update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
     discovery: { devices: [], warnings: [] }, discoveryCalls: 0, failDiscovery: null, discoveryDelay: 0,
     records: [
@@ -82,17 +82,20 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.12.1',
+      version: '1.12.2',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
     if (method === 'GET' && url === '/api/update-check') {
       if (store.updateDelay) await new Promise(resolve => setTimeout(resolve, store.updateDelay));
-      if (store.updateCheckFail) return fail(503, 'UPDATE_CHECK_FAILED', '更新服务暂时不可用。');
-      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.1', latestVersion: '1.13.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0' });
-      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.1', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
-      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.12.1', latestVersion: null, releaseUrl: null });
-      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.12.1', latestVersion: '1.12.1', releaseUrl: null });
+      let result;
+      if (store.updateCheckFail) result = await fail(503, 'UPDATE_CHECK_FAILED', '更新服务暂时不可用。');
+      else if (store.update === 'available') result = await reply(200, { ok: true, status: 'available', currentVersion: '1.12.2', latestVersion: '1.13.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0' });
+      else if (store.update === 'invalid-url') result = await reply(200, { ok: true, status: 'available', currentVersion: '1.12.2', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
+      else if (store.update === 'unavailable') result = await reply(200, { ok: true, status: 'unavailable', currentVersion: '1.12.2', latestVersion: null, releaseUrl: null });
+      else result = await reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.12.2', latestVersion: '1.12.2', releaseUrl: null });
+      store.updateCompleted++;
+      return result;
     }
     if (method === 'GET' && url === '/api/statuses') {
       if (store.failStatuses) return fail(503, 'STATUS_UNAVAILABLE', '状态检查暂时不可用');
@@ -1180,25 +1183,32 @@ async function main() {
   await scenario('关于：版本与项目链接；点击由后台打开，Esc 关闭，英文完整', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
-    await waitFor(c, `document.querySelector('#about-update-status').textContent === '已是最新版本'`, 'initial update result');
+    await waitFor(c, `window.__mock.updateCompleted === 1`, 'initial update completed');
+    await waitMs(c, 50);
+    assert.equal(await ev(c, "window.__mock.calls.some(x => x.url === '/api/update-check')"), true, '启动时仍自动检查更新');
     assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden"), true, '无更新时不显示侧栏提醒');
-    assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), true, '无更新时不显示 Release 按钮');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.12.1');
+    assert.equal(await text(c, '#about-version'), '1.12.2');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
+    const aboutAudit = await ev(c, `(() => ({
+      labels: [...document.querySelectorAll('#about-layer dt')].map(x => x.textContent),
+      buttons: [...document.querySelectorAll('#about-layer button')].map(x => x.id),
+      updateNodes: document.querySelectorAll('#about-layer .about-update, #about-layer .update-status, #about-layer .update-action').length,
+      copy: document.querySelector('#about-layer').innerText
+    }))()`);
+    assert.deepEqual(aboutAudit.labels, ['版本', '项目主页', '许可证'], '关于只保留版本、项目主页和许可证');
+    assert.deepEqual(aboutAudit.buttons, ['about-project', 'about-close'], '关于不再提供检查更新或 Release 按钮');
+    assert.equal(aboutAudit.updateNodes, 0);
+    assert.doesNotMatch(aboutAudit.copy, /软件更新|检查更新|发现新版本|GitHub Release/);
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
     await pressKey(c, 'Tab', 'Tab', 9);
     assert.equal(await activeId(c), 'about-project', 'Tab 从关闭回到项目主页');
     await pressKey(c, 'Tab', 'Tab', 9);
-    assert.equal(await activeId(c), 'about-check-update', 'Tab 到检查更新');
-    await pressKey(c, 'Tab', 'Tab', 9);
-    assert.equal(await activeId(c), 'about-close', 'Tab 在对话框内循环，不聚焦隐藏的 Release 按钮');
+    assert.equal(await activeId(c), 'about-close', 'Tab 在对话框内循环');
     await pressKey(c, 'Tab', 'Tab', 9, 8);
-    assert.equal(await activeId(c), 'about-check-update', 'Shift+Tab 反向循环');
-    await pressKey(c, 'Tab', 'Tab', 9, 8);
-    assert.equal(await activeId(c), 'about-project', 'Shift+Tab 回到项目主页');
+    assert.equal(await activeId(c), 'about-project', 'Shift+Tab 反向回到项目主页');
     assert.equal(await ev(c, "document.querySelector('#about-layer').classList.contains('open')"), true, 'Tab 不会关闭对话框');
     await click(c, '#about-project');
     await waitFor(c, `window.__mock.opened.length === 1`, 'project opened');
@@ -1225,6 +1235,7 @@ async function main() {
     assert.equal(await text(c, '#about-version-label'), 'Version');
     assert.equal(await text(c, '.about-hero .dlg-sub'), 'Remote desktop connection manager.');
     assert.equal(await text(c, '#about-close'), 'Close');
+    assert.doesNotMatch(await text(c, '#about-layer'), /software update|check for updates|view on GitHub/i);
     assert.deepEqual(await untranslated(c), [], '英文关于没有遗漏的中文');
     await click(c, '#about-close');
     await ev(c, "localStorage.removeItem('remote-helper.language')");
@@ -1239,9 +1250,8 @@ async function main() {
     assert.equal(await ev(c, "window.__mock.opened.length"), 0, '查询不会自动打开浏览器');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about during check');
-    assert.equal(await text(c, '#about-update-status'), '正在检查更新…');
-    assert.equal(await ev(c, "document.querySelector('#about-check-update').disabled"), true, '检查期间防止重复请求');
-    assert.equal(await text(c, '#about-check-update'), '正在检查更新…');
+    assert.equal(await ev(c, "document.querySelectorAll('#about-layer .about-update, #about-layer #about-check-update, #about-layer #about-open-release').length"), 0, '自动检查期间关于弹窗不显示更新控件');
+    assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden"), true, '检查未完成前侧栏不提前提示');
     await click(c, '#about-close');
     await waitFor(c, `document.querySelector('#update-reminder').hidden === false`, 'available reminder', 5000);
     assert.equal(await text(c, '#update-reminder-version'), 'v1.13.0');
@@ -1267,72 +1277,47 @@ async function main() {
     assert.deepEqual(log.map(x => x.method + ' ' + x.url), ['GET /api/bootstrap', 'GET /api/update-check', 'POST /api/open-release']);
     assert.equal(log.some(x => /download|install|connect/i.test(x.url)), false, '检查与打开过程不下载、不安装、不连接设备');
 
-    await ev(c, 'window.__mock.updateDelay = 120');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about available');
-    assert.equal(await text(c, '#about-update-status'), '发现新版本 v1.13.0');
-    assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden || document.querySelector('#about-open-release').disabled"), false);
+    assert.equal(await ev(c, "document.querySelectorAll('#about-layer .about-update, #about-layer #about-check-update, #about-layer #about-open-release').length"), 0, '有更新时关于弹窗也不重复显示入口');
+    assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden === false && document.querySelector('#update-reminder').disabled === false"), true, '侧栏更新入口保持可用');
     await pressKey(c, 'Tab', 'Tab', 9);
     assert.equal(await activeId(c), 'about-project');
     await pressKey(c, 'Tab', 'Tab', 9);
-    assert.equal(await activeId(c), 'about-check-update');
-    await pressKey(c, 'Tab', 'Tab', 9);
-    assert.equal(await activeId(c), 'about-open-release', '有更新时 Release 按钮可聚焦');
-    await pressKey(c, 'Tab', 'Tab', 9);
-    assert.equal(await activeId(c), 'about-close');
+    assert.equal(await activeId(c), 'about-close', '有更新时关于仍只有项目主页和关闭可聚焦');
     await pressKey(c, 'Tab', 'Tab', 9, 8);
-    assert.equal(await activeId(c), 'about-open-release');
-    await click(c, '#about-open-release');
-    await waitFor(c, `window.__mock.opened.length === 2`, 'about release opened');
-    assert.equal((await ev(c, 'window.__mock.opened'))[1], 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0');
-    await click(c, '#about-check-update');
-    assert.equal(await ev(c, "document.querySelector('#about-check-update').disabled"), true);
-    assert.equal(await text(c, '#about-update-status'), '正在检查更新…');
-    await waitFor(c, `document.querySelector('#about-check-update').disabled === false && document.querySelector('#about-update-status').textContent === '发现新版本 v1.13.0'`, 'manual recheck');
-    assert.equal((await calls(c)).filter(x => x.url === '/api/update-check').length, 2, '手动再次检查只发元数据请求');
-    assert.equal(await ev(c, 'window.__mock.opened.length'), 2, '检查有新版本本身不会打开浏览器');
+    assert.equal(await activeId(c), 'about-project');
+    assert.equal((await calls(c)).filter(x => x.url === '/api/update-check').length, 1, '关于弹窗不会重复触发更新检查');
+    assert.equal(await ev(c, 'window.__mock.opened.length'), 1, '打开关于不会额外打开发布页');
     await click(c, '#about-close');
     await switchLanguage(c, 'en');
     assert.match(await text(c, '#update-reminder'), /Update available\s*v1\.13\.0[\s\S]*View release on GitHub/);
     assert.deepEqual(await untranslated(c), [], '新版本提醒与关于弹窗英文无遗漏');
     await click(c, '#about-btn');
-    assert.equal(await text(c, '#about-update-status'), 'Update available: v1.13.0');
-    assert.equal(await text(c, '#about-open-release'), 'View on GitHub Release');
-    assert.equal(await text(c, '#about-check-update'), 'Check for updates');
+    assert.deepEqual(await ev(c, "[...document.querySelectorAll('#about-layer dt')].map(x => x.textContent)"), ['Version', 'Project', 'License']);
     await click(c, '#about-close');
     await ev(c, "localStorage.removeItem('remote-helper.language')");
   });
 
-  await scenario('更新检查：不可用不打扰，手动重试恢复；异常发布地址不生成入口', async open => {
+  await scenario('更新检查：不可用或异常发布地址保持静默，侧栏不生成入口', async open => {
     const c = await open({ mockOptions: { update: 'unavailable' } });
-    await waitFor(c, `window.__mock.calls.some(x => x.url === '/api/update-check')`, 'automatic check');
-    await waitFor(c, `document.querySelector('#about-update-status').textContent === '暂时无法检查更新'`, 'unavailable rendered');
+    await waitFor(c, `window.__mock.updateCompleted === 1`, 'unavailable response');
+    await waitMs(c, 50);
     assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden"), true);
     assert.equal(await count(c, '.toast'), 0, '后台检查不可用时不弹窗打扰');
     assert.deepEqual(await ev(c, 'window.__mock.opened'), []);
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about unavailable');
-    assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), true);
-    assert.equal(await ev(c, "document.querySelector('#about-check-update').disabled"), false);
-    await ev(c, "window.__mock.updateCheckFail = true; window.__mock.update = 'available'; true");
-    await click(c, '#about-check-update');
-    await waitFor(c, `document.querySelector('#about-check-update').disabled === false && document.querySelector('#about-update-status').textContent === '暂时无法检查更新'`, 'failed retry stays quiet');
-    assert.equal(await count(c, '.toast'), 0, '主动检查网络失败也由状态文案反馈，不抛未处理错误');
+    assert.equal(await ev(c, "document.querySelectorAll('#about-layer .about-update, #about-layer #about-check-update, #about-layer #about-open-release').length"), 0, '失败后关于也没有更新入口');
     assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden"), true);
-    await ev(c, "window.__mock.updateCheckFail = false; true");
-    await click(c, '#about-check-update');
-    await waitFor(c, `document.querySelector('#about-update-status').textContent === '发现新版本 v1.13.0'`, 'manual recovery');
-    assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden || document.querySelector('#update-reminder').disabled"), false);
-    assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), false);
-    assert.deepEqual(await ev(c, 'window.__mock.opened'), [], '恢复检查后仍须用户点击才跳转');
     await click(c, '#about-close');
 
     const bad = await open({ mockOptions: { update: 'invalid-url' } });
-    await waitFor(bad, `window.__mock.calls.some(x => x.url === '/api/update-check')`, 'bad URL check');
-    await waitFor(bad, `document.querySelector('#about-update-status').textContent === '暂时无法检查更新'`, 'bad URL rejected');
+    await waitFor(bad, `window.__mock.updateCompleted === 1`, 'bad URL response');
+    await waitMs(bad, 50);
     assert.equal(await ev(bad, "document.querySelector('#update-reminder').hidden"), true, '仅接受项目 releases/tag 地址');
     await click(bad, '#about-btn');
-    assert.equal(await ev(bad, "document.querySelector('#about-open-release').hidden"), true);
+    assert.equal(await ev(bad, "document.querySelectorAll('#about-layer .about-update, #about-layer #about-check-update, #about-layer #about-open-release').length"), 0);
     assert.deepEqual(await ev(bad, 'window.__mock.opened'), []);
     await click(bad, '#about-close');
   });
@@ -1378,7 +1363,7 @@ async function main() {
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'compact about');
     const about = await ev(c, `(() => {
       const d = document.querySelector('#about-layer .dialog'), r = d.getBoundingClientRect();
-      const buttons = ['about-close', 'about-project', 'about-check-update', 'about-open-release'].map(id => {
+      const buttons = ['about-close', 'about-project'].map(id => {
         const b = document.getElementById(id), br = b.getBoundingClientRect();
         return { id, visible: !!b.getClientRects().length, top: br.top, bottom: br.bottom, left: br.left, right: br.right,
           noX: b.scrollWidth <= b.clientWidth + 1, inside: br.left >= r.left - 1 && br.right <= r.right + 1 && br.top >= r.top - 1 && br.bottom <= r.bottom + 1 };
@@ -1387,15 +1372,15 @@ async function main() {
     })()`);
     assert.ok(about.top >= 0 && about.bottom <= 520 && about.left >= 0 && about.right <= 760, '关于弹窗在紧凑窗口内完整显示');
     assert.equal(about.dialogNoX, true, '关于弹窗不横向溢出');
+    assert.equal(await ev(c, "document.querySelectorAll('#about-layer .about-update, #about-layer #about-check-update, #about-layer #about-open-release').length"), 0, '紧凑窗口的关于弹窗不含更新入口');
     for (const button of about.buttons) {
       assert.equal(button.visible, true, button.id + ' 应可见');
       assert.equal(button.noX, true, button.id + ' 文案不横向截断');
       assert.equal(button.inside, true, button.id + ' 应位于弹窗内');
     }
-    assert.equal(await text(c, '#about-update-status'), '发现新版本 v1.13.0');
-    await click(c, '#about-open-release');
-    await waitFor(c, `window.__mock.opened.length === 1`, 'compact release click');
     await click(c, '#about-close');
+    await click(c, '#update-reminder');
+    await waitFor(c, `window.__mock.opened.length === 1`, 'compact sidebar release click');
   });
 
   await scenario('更新提醒：高 DPI 常规窗口有提醒时侧栏完整显示，主区域独立滚动', async open => {
