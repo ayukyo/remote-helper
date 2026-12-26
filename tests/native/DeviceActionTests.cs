@@ -44,8 +44,7 @@ internal static class DeviceActionTests
             int gotPort = 0;
             var opened = new List<string>();
             var adb = new AdbVncConnector(dir,
-                runner: (_, _, _) => throw new Exception("RDP 操作不得调用 adb"),
-                binaryRunner: (_, _, _) => throw new Exception("RDP 操作不得调用 adb"));
+                runner: (_, _, _) => throw new Exception("RDP 操作不得调用 adb"));
             var actions = new DeviceActions(dir, adb,
                 rdpScreenshot: (host, user, password, port, alias) =>
                 {
@@ -155,16 +154,25 @@ internal static class DeviceActionTests
             Assert(result.TryGetProperty("preview", out JsonElement preview) && preview.ValueKind == JsonValueKind.Null, "大图不内嵌预览");
         });
 
-        run("RK 截图通过 ADB 二进制通道获取 PNG，重启仅在确认后发送 adb reboot，不混用 RDP 回调", () =>
+        run("RK 截图只经临时 ADB 转发读取 VNC PNG 并清理转发，重启仅在确认后发送 adb reboot", () =>
         {
             string dir = NewDir();
             string serial = "0123456789ABCDEF";
             var textCalls = new List<string>();
-            var binaryCalls = new List<string>();
+            var capturePorts = new List<int>();
             byte[] png = Png.ToArray();
             var adb = new AdbVncConnector(dir, adbPathOverride: "fake-adb.exe",
-                runner: (_, args, _) => { textCalls.Add(string.Join(" ", args)); return new AdbCommandResult(0, "device\n", ""); },
-                binaryRunner: (_, args, _) => { binaryCalls.Add(string.Join(" ", args)); return png.ToArray(); });
+                runner: (_, args, _) =>
+                {
+                    string command = string.Join(" ", args);
+                    textCalls.Add(command);
+                    if (command.EndsWith(" get-state", StringComparison.Ordinal)) return new AdbCommandResult(0, "device\n", "");
+                    if (command.EndsWith(" forward tcp:0 tcp:5900", StringComparison.Ordinal)) return new AdbCommandResult(0, "45123\n", "");
+                    if (command.EndsWith(" forward --remove tcp:45123", StringComparison.Ordinal)) return new AdbCommandResult(0, "", "");
+                    if (command.EndsWith(" reboot", StringComparison.Ordinal)) return new AdbCommandResult(0, "", "");
+                    throw new Exception("unexpected adb command: " + command);
+                },
+                vncCapture: port => { capturePorts.Add(port); return png.ToArray(); });
             var actions = new DeviceActions(dir, adb,
                 rdpScreenshot: (_, _, _, _, _) => throw new Exception("RK 截图不得走 SSH"),
                 rdpReboot: (_, _, _) => throw new Exception("RK 重启不得走 SSH"),
@@ -175,18 +183,21 @@ internal static class DeviceActionTests
             ApiResponse shot = Req(backend, "POST", "/api/records/" + id + "/screenshot", "{}");
             Assert(shot.Status == 200 && Body(shot).GetProperty("preview").GetString() == "data:image/png;base64," + Convert.ToBase64String(Png),
                 "RK 截图应成功并返回预览");
-            Assert(textCalls.Count == 1 && textCalls[0] == "-s " + serial + " get-state", "先核验当前 USB 序列号的 ADB 状态");
-            Assert(binaryCalls.Count == 1 && binaryCalls[0] == "-s " + serial + " exec-out screencap -p", "二进制通道直接取 PNG，绝不能当作 UTF-8 文本");
+            Assert(textCalls.SequenceEqual(new[] {
+                "-s " + serial + " get-state",
+                "-s " + serial + " forward tcp:0 tcp:5900",
+                "-s " + serial + " forward --remove tcp:45123" }), "只核验同一序列号、临时转发并清理，不调用设备 screencap");
+            Assert(capturePorts.SequenceEqual(new[] { 45123 }), "只读取同次 forward 返回的本地端口");
             string path = Body(shot).GetProperty("path").GetString() ?? "";
             Assert(File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(Png), "RK 截图应保存原始 PNG");
             string route = "/api/records/" + id + "/reboot";
             int textBefore = textCalls.Count;
-            int binaryBefore = binaryCalls.Count;
+            int capturesBefore = capturePorts.Count;
             ApiResponse denied = Req(backend, "POST", route, "{}");
-            Assert(denied.Status == 409 && Code(denied) == "REBOOT_CONFIRMATION_REQUIRED" && textCalls.Count == textBefore && binaryCalls.Count == binaryBefore,
+            Assert(denied.Status == 409 && Code(denied) == "REBOOT_CONFIRMATION_REQUIRED" && textCalls.Count == textBefore && capturePorts.Count == capturesBefore,
                 "未确认不得向 adb 发送任何命令");
             ApiResponse accepted = Req(backend, "POST", route, "{\"confirmed\":true}");
-            Assert(accepted.Status == 200 && Body(accepted).GetProperty("accepted").GetBoolean() && binaryCalls.Count == binaryBefore,
+            Assert(accepted.Status == 200 && Body(accepted).GetProperty("accepted").GetBoolean() && capturePorts.Count == capturesBefore,
                 "RK 重启确认成功且不读取截图");
             Assert(textCalls.Skip(textBefore).SequenceEqual(new[] { "-s " + serial + " get-state", "-s " + serial + " reboot" }),
                 "RK 重启先核验同一序列号在线，再发送一次 reboot");
@@ -194,6 +205,11 @@ internal static class DeviceActionTests
             png = new byte[] { 1, 2, 3 };
             ApiResponse invalid = Req(backend, "POST", "/api/records/" + id + "/screenshot", "{}");
             Assert(invalid.Status == 502 && Code(invalid) == "ADB_SCREENSHOT_FAILED", "RK 返回非 PNG 应稳定报截图无效");
+            Assert(textCalls.Skip(textBefore + 2).SequenceEqual(new[] {
+                "-s " + serial + " get-state",
+                "-s " + serial + " forward tcp:0 tcp:5900",
+                "-s " + serial + " forward --remove tcp:45123" }),
+                "捕获返回无效数据时也必须清理本次转发，每次只使用当前串口记录");
             Assert(Directory.EnumerateFiles(Path.Combine(dir, "screenshots")).Count() == 1 && File.ReadAllBytes(path).SequenceEqual(Png),
                 "无效 RK 截图不得覆盖或新增文件");
         });

@@ -82,17 +82,17 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.12.0',
+      version: '1.12.1',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
     if (method === 'GET' && url === '/api/update-check') {
       if (store.updateDelay) await new Promise(resolve => setTimeout(resolve, store.updateDelay));
       if (store.updateCheckFail) return fail(503, 'UPDATE_CHECK_FAILED', '更新服务暂时不可用。');
-      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.0', latestVersion: '1.13.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0' });
-      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.0', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
-      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.12.0', latestVersion: null, releaseUrl: null });
-      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.12.0', latestVersion: '1.12.0', releaseUrl: null });
+      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.1', latestVersion: '1.13.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0' });
+      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.1', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
+      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.12.1', latestVersion: null, releaseUrl: null });
+      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.12.1', latestVersion: '1.12.1', releaseUrl: null });
     }
     if (method === 'GET' && url === '/api/statuses') {
       if (store.failStatuses) return fail(503, 'STATUS_UNAVAILABLE', '状态检查暂时不可用');
@@ -1185,7 +1185,7 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), true, '无更新时不显示 Release 按钮');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.12.0');
+    assert.equal(await text(c, '#about-version'), '1.12.1');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。

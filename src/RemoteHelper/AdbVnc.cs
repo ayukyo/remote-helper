@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace RemoteHelper;
@@ -77,7 +79,7 @@ internal sealed class AdbVncConnector : IDisposable
     private readonly string _dataDir;
     private readonly string? _adbPathOverride;
     private readonly Func<string, IReadOnlyList<string>, int, AdbCommandResult> _runner;
-    private readonly Func<string, IReadOnlyList<string>, int, byte[]>? _binaryRunner;
+    private readonly Func<int, byte[]>? _vncCapture;
     private readonly object _gate = new();
     private readonly List<AdbVncSession> _sessions = new();
     private bool _disposed;
@@ -88,15 +90,15 @@ internal sealed class AdbVncConnector : IDisposable
 
     public AdbVncConnector(string dataDir, string? adbPathOverride = null,
         Func<string, IReadOnlyList<string>, int, AdbCommandResult>? runner = null,
-        Func<string, IReadOnlyList<string>, int, byte[]>? binaryRunner = null)
+        Func<int, byte[]>? vncCapture = null)
     {
         _dataDir = dataDir;
         _adbPathOverride = adbPathOverride;
         _runner = runner ?? RunProcess;
-        _binaryRunner = binaryRunner;
+        _vncCapture = vncCapture;
     }
 
-    /// <summary>读取已选中 USB 序列号的设备帧缓冲，不在本机落盘或开启端口。</summary>
+    /// <summary>通过临时 ADB 转发读取已选 RK 设备的 VNC 全帧，返回 PNG 并始终移除本次转发。</summary>
     public byte[] CaptureScreen(string serial)
     {
         lock (_gate)
@@ -106,13 +108,34 @@ internal sealed class AdbVncConnector : IDisposable
             AdbCommandResult state = Execute(adb, new[] { "-s", serial, "get-state" }, 15000, "读取 ADB 设备状态");
             if (state.ExitCode != 0 || FirstLine(state.StdOut) != "device")
                 throw ClassifyStateFailure(serial, FirstLine(state.StdErr + "\n" + state.StdOut));
-            string[] args = { "-s", serial, "exec-out", "screencap", "-p" };
+            int localPort = CreateForward(adb, serial, 5900);
             byte[] bytes;
-            try { bytes = (_binaryRunner ?? RunBinaryProcess)(adb, args, 30000); }
+            try
+            {
+                if (_vncCapture is not null) bytes = _vncCapture(localPort);
+                else
+                {
+                    using var client = new TcpClient();
+                    client.NoDelay = true;
+                    IAsyncResult connecting = client.BeginConnect(IPAddress.Loopback, localPort, null, null);
+                    if (!connecting.AsyncWaitHandle.WaitOne(3000))
+                        throw new AdbVncException(504, "ADB_SCREENSHOT_TIMEOUT", "连接 RK 的 VNC 画面服务超时，请确认 Weston 正在运行后重试。");
+                    client.EndConnect(connecting);
+                    bytes = RfbFramebuffer.Capture(client.GetStream(), 30000);
+                }
+            }
             catch (AdbVncException) { throw; }
-            catch { throw new AdbVncException(502, "ADB_SCREENSHOT_FAILED", "无法读取 RK 设备屏幕，请检查 USB 连接后重试。"); }
+            catch (Exception ex)
+            {
+                Log("ADB-VNC screenshot capture failed serial=" + serial + " type=" + ex.GetType().Name);
+                throw new AdbVncException(502, "ADB_SCREENSHOT_FAILED", "无法连接 RK 的 VNC 画面服务，请确认 Weston 正在运行且 5900 端口正在监听后重试。");
+            }
+            finally
+            {
+                RemoveForwardCore(adb, serial, localPort, 6000);
+            }
             if (bytes.Length < 24 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47)
-                throw new AdbVncException(502, "ADB_SCREENSHOT_FAILED", "RK 设备返回的截图数据无效，请确认设备已解锁且屏幕可用后重试。");
+                throw new AdbVncException(502, "ADB_SCREENSHOT_FAILED", "RK 设备返回的截图数据无效，请确认 VNC 画面服务可用后重试。");
             return bytes;
         }
     }
@@ -427,25 +450,4 @@ internal sealed class AdbVncConnector : IDisposable
         return new AdbCommandResult(process.ExitCode, (stdout.Result ?? string.Empty).Trim(), (stderr.Result ?? string.Empty).Trim());
     }
 
-    private static byte[] RunBinaryProcess(string adb, IReadOnlyList<string> args, int timeoutMs)
-    {
-        var start = new ProcessStartInfo
-        {
-            FileName = adb, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = false,
-        };
-        foreach (string arg in args) start.ArgumentList.Add(arg);
-        using Process process = Process.Start(start) ?? throw new InvalidOperationException("adb 进程未能启动。");
-        using var output = new MemoryStream();
-        Task copy = process.StandardOutput.BaseStream.CopyToAsync(output);
-        Task<string> error = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(timeoutMs))
-        {
-            try { process.Kill(true); } catch { }
-            throw new AdbVncException(504, "ADB_TIMEOUT", "ADB 截图超时，请检查 USB 连接后重试。");
-        }
-        Task.WaitAll(new Task[] { copy, error }, 5000);
-        if (process.ExitCode != 0) throw new IOException("adb screenshot failed");
-        return output.ToArray();
-    }
 }

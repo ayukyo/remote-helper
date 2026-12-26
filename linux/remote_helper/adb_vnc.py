@@ -24,6 +24,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
+from . import rfb
+
 AdbResult = collections.namedtuple("AdbResult", "exitcode stdout stderr")
 
 
@@ -73,18 +75,6 @@ def _run_process(adb: str, args: list[str], timeout: float) -> AdbResult:
                      proc.stderr.decode("utf-8", "replace").strip())
 
 
-def _run_binary_process(adb: str, args: list[str], timeout: float) -> AdbResult:
-    """Capture raw stdout for binary device output such as a PNG screenshot."""
-    try:
-        proc = subprocess.run([adb, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise AdbVncError(504, "SCREENSHOT_TIMEOUT", "等待设备返回截图超时，请检查 USB 连接与屏幕状态后重试。") from exc
-    except OSError as exc:
-        raise AdbVncError(500, "ADB_UNAVAILABLE", "内置 ADB 工具无法运行，请确认 ADB 存在且可执行。") from exc
-    return AdbResult(proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace").strip())
-
-
 class AdbVncSession:
     def __init__(self, owner: "AdbVncConnector", adb_path: str, serial: str, device_port: int, local_port: int,
                  alias: str, language: str, viewer_url: str, command: str, server: "VncLoopbackServer"):
@@ -127,12 +117,10 @@ class AdbVncConnector:
 
     def __init__(self, data_dir: Any = None, *, adb_path: str | None = None,
                  runner: Callable[[str, list[str], float], AdbResult] | None = None,
-                 binary_runner: Callable[[str, list[str], float], AdbResult] | None = None,
                  log: Callable[[str], None] | None = None):
         self.data_dir = Path(data_dir) if data_dir is not None else None
         self.adb_path = adb_path
         self._runner = runner or _run_process
-        self._binary_runner = binary_runner or _run_binary_process
         self.log = log or (lambda message: None)
         self.opener: Callable[[AdbVncSession], Any] = self._default_opener
         self._gate = threading.RLock()
@@ -202,26 +190,32 @@ class AdbVncConnector:
             raise self._state_error(serial, detail)
 
     def capture_screen(self, serial: str) -> bytes:
-        """Return raw PNG from the device framebuffer; never captures the host desktop."""
+        """Read a complete VNC frame through a temporary USB forward and return PNG."""
         with self._gate:
             if self._disposed:
                 raise AdbVncError(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法截取远端屏幕。")
             adb = self._resolve_adb()
             self._ready_device(serial, adb, "截取屏幕前读取设备状态")
+            local_port = self._create_forward(adb, serial, 5900)
             try:
-                result = self._binary_runner(adb, ["-s", serial, "exec-out", "screencap", "-p"], 30.0)
-            except subprocess.TimeoutExpired as exc:
-                raise AdbVncError(504, "SCREENSHOT_TIMEOUT", "等待设备返回截图超时，请检查 USB 连接与屏幕状态后重试。") from exc
-            except AdbVncError:
-                raise
-            except Exception as exc:
-                raise AdbVncError(502, "ADB_UNAVAILABLE", f"无法运行 ADB 截图命令（{type(exc).__name__}）。") from exc
-            if result.exitcode != 0:
-                detail = _first_line(str(result.stderr or "") + " " + str(result.stdout or ""))
-                raise AdbVncError(502, "SCREENSHOT_FAILED", f"设备未能返回屏幕截图（{detail or 'adb 返回失败'}）。请确认屏幕已点亮并解锁。")
-            if not isinstance(result.stdout, (bytes, bytearray)):
-                raise AdbVncError(502, "SCREENSHOT_INVALID", "截图工具未返回二进制 PNG 数据。")
-            return bytes(result.stdout)
+                try:
+                    with socket.create_connection(("127.0.0.1", local_port), timeout=3.0) as sock:
+                        sock.settimeout(30.0)
+                        return rfb.capture_rfb(sock, timeout=30.0)
+                except rfb.RfbTimeout as exc:
+                    raise AdbVncError(504, "SCREENSHOT_TIMEOUT",
+                                      "等待 RK 返回屏幕截图超时，请检查 USB 连接、VNC 服务和屏幕状态后重试。") from exc
+                except socket.timeout as exc:
+                    raise AdbVncError(504, "SCREENSHOT_TIMEOUT",
+                                      "连接或等待 RK 的 VNC 画面服务超时，请确认 Weston 正在运行后重试。") from exc
+                except rfb.RfbError as exc:
+                    raise AdbVncError(502, "SCREENSHOT_FAILED",
+                                      f"无法从 RK 的 VNC 画面服务读取屏幕（{exc}）。请确认 Weston 正在运行且屏幕可用后重试。") from exc
+                except OSError as exc:
+                    raise AdbVncError(502, "SCREENSHOT_FAILED",
+                                      "无法连接 RK 的 VNC 画面服务，请确认 Weston 正在运行且 5900 端口正在监听后重试。") from exc
+            finally:
+                self._remove_forward(adb, serial, local_port)
 
     def reboot(self, serial: str) -> None:
         with self._gate:

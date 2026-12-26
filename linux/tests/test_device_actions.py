@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from remote_helper.adb_vnc import AdbResult, AdbVncConnector, AdbVncError
 from remote_helper.backend import Backend
 from remote_helper.device_actions import DeviceActions, DeviceOperationError, _capture_rdp, _reboot_rdp
+from remote_helper import rfb
 from remote_helper.vault import SecretVault
 
 
@@ -166,52 +168,83 @@ class DeviceActionsTests(unittest.TestCase):
 
 
 class AdbFramebufferTests(unittest.TestCase):
-    def make(self, text, binary=None):
+    def make(self, text):
         self.text_calls = []
-        self.binary_calls = []
 
         def run_text(adb, args, timeout):
             self.text_calls.append((adb, args, timeout))
+            if "forward" in args and "tcp:0" in args:
+                return AdbResult(0, "45123\n", "")
+            if "forward" in args:
+                return AdbResult(0, "", "")
             return text(args)
 
-        def run_binary(adb, args, timeout):
-            self.binary_calls.append((adb, args, timeout))
-            if binary is not None:
-                return binary(adb, args, timeout)
-            return AdbResult(0, PNG, "")
+        return AdbVncConnector(tempfile.mkdtemp(), adb_path=sys.executable, runner=run_text)
 
-        return AdbVncConnector(tempfile.mkdtemp(), adb_path=sys.executable, runner=run_text, binary_runner=run_binary)
+    def capture(self, connector, serial, capture, connect=None):
+        client = mock.MagicMock()
+        context = mock.MagicMock()
+        context.__enter__.return_value = client
+        kwargs = {"return_value": context}
+        if connect is not None:
+            kwargs = {"side_effect": connect}
+        with mock.patch("remote_helper.adb_vnc.socket.create_connection", **kwargs) as create, \
+                mock.patch("remote_helper.adb_vnc.rfb.capture_rfb", side_effect=capture) as receive:
+            try:
+                return connector.capture_screen(serial), create, receive, client, context
+            except Exception as exc:
+                exc._capture_mocks = (create, receive, client, context)
+                raise
 
-    def test_binary_screencap_is_byte_exact_and_reboot_uses_text_only(self):
+    def test_rfb_capture_uses_temporary_forward_cleans_up_and_reboot_only_sends_reboot(self):
         serial = "0123456789ABCDEF"
         connector = self.make(lambda _args: AdbResult(0, "device\n", ""))
-        self.assertEqual(connector.capture_screen(serial), PNG)
-        self.assertEqual(self.text_calls[0][1], ["-s", serial, "get-state"])
-        self.assertEqual(self.binary_calls[0][1], ["-s", serial, "exec-out", "screencap", "-p"])
-        self.assertEqual(self.binary_calls[0][2], 30.0)
-        before_text, before_binary = len(self.text_calls), len(self.binary_calls)
-        connector.reboot(serial)
-        self.assertEqual([call[1] for call in self.text_calls[before_text:]], [["-s", serial, "get-state"], ["-s", serial, "reboot"]])
-        self.assertEqual(len(self.binary_calls), before_binary)
+        received = []
 
-    def test_screencap_timeout_invalid_type_exit_error_are_stable(self):
+        def capture(stream, timeout):
+            received.append((stream, timeout))
+            return PNG
+
+        png, create, receive, client, context = self.capture(connector, serial, capture)
+        self.assertEqual(png, PNG)
+        create.assert_called_once_with(("127.0.0.1", 45123), timeout=3.0)
+        client.settimeout.assert_called_once_with(30.0)
+        receive.assert_called_once_with(client, timeout=30.0)
+        context.__exit__.assert_called_once()
+        self.assertEqual([call[1] for call in self.text_calls], [
+            ["-s", serial, "get-state"],
+            ["-s", serial, "forward", "tcp:0", "tcp:5900"],
+            ["-s", serial, "forward", "--remove", "tcp:45123"],
+        ])
+        self.assertFalse(any("exec-out" in call[1] or "screencap" in call[1] for call in self.text_calls))
+        before = len(self.text_calls)
+        connector.reboot(serial)
+        self.assertEqual([call[1] for call in self.text_calls[before:]], [["-s", serial, "get-state"], ["-s", serial, "reboot"]])
+
+    def test_capture_failures_are_stable_and_always_remove_forward(self):
         serial = "0123456789ABCDEF"
         offline = self.make(lambda _args: AdbResult(0, "offline\n", ""))
         with self.assertRaises(AdbVncError) as raised:
             offline.capture_screen(serial)
         self.assertEqual((raised.exception.status, raised.exception.code), (409, "ADB_OFFLINE"))
-        self.assertEqual(self.binary_calls, [])
+        self.assertEqual([call[1][-1] for call in self.text_calls], ["get-state"])
         cases = [
-            (lambda *_: (_ for _ in ()).throw(subprocess.TimeoutExpired("adb", 30)), (504, "SCREENSHOT_TIMEOUT")),
-            (lambda *_: AdbResult(0, "not-binary", ""), (502, "SCREENSHOT_INVALID")),
-            (lambda *_: AdbResult(1, b"", "device offline"), (502, "SCREENSHOT_FAILED")),
+            (mock.Mock(side_effect=rfb.RfbTimeout()), None, (504, "SCREENSHOT_TIMEOUT")),
+            (mock.Mock(side_effect=socket.timeout("timed out")), None, (504, "SCREENSHOT_TIMEOUT")),
+            (mock.Mock(side_effect=rfb.RfbError("unsupported encoding")), None, (502, "SCREENSHOT_FAILED")),
+            (mock.Mock(return_value=PNG), OSError("connection refused"), (502, "SCREENSHOT_FAILED")),
         ]
-        for binary, expected in cases:
+        for capture, connect, expected in cases:
             with self.subTest(expected=expected):
-                connector = self.make(lambda _args: AdbResult(0, "device\n", ""), binary=binary)
+                connector = self.make(lambda _args: AdbResult(0, "device\n", ""))
                 with self.assertRaises(AdbVncError) as raised:
-                    connector.capture_screen(serial)
+                    self.capture(connector, serial, capture, connect)
                 self.assertEqual((raised.exception.status, raised.exception.code), expected)
+                self.assertEqual([call[1] for call in self.text_calls], [
+                    ["-s", serial, "get-state"],
+                    ["-s", serial, "forward", "tcp:0", "tcp:5900"],
+                    ["-s", serial, "forward", "--remove", "tcp:45123"],
+                ])
 
 
 class SshTransportTests(unittest.TestCase):

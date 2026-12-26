@@ -22,7 +22,7 @@
 
 ## 快速开始
 
-当前版本 **1.12.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
+当前版本 **1.12.1**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。
@@ -54,7 +54,7 @@ tar -xzf RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 
 ## 远端截图与重启
 
-- **截图**：每张 RDP 或 RK 卡片都有「截图」按钮，截取的是远端设备的当前屏幕而非本机桌面。RDP 通过 SSH 在远端桌面会话取图，RK 通过 ADB 获取当前帧缓冲；不需要先打开远程桌面，也不会断开或改变现有 VNC/RDP 会话。
+- **截图**：每张 RDP 或 RK 卡片都有「截图」按钮，截取的是远端设备的当前屏幕而非本机桌面。RDP 通过 SSH 在远端桌面会话取图；RK 通过 USB ADB 临时转发读取设备现有 Weston VNC 服务提供的远端画面，不要求先打开应用内预览，也不会主动断开或改为截取本机桌面。RK 截图依赖设备已运行的 VNC 服务及 ADB 授权。
 - 成功后在弹窗中预览本机已保存的 PNG，并可「打开图片」或「打开截图目录」。文件位于应用数据目录的 `screenshots` 子目录（Windows 默认 `%LOCALAPPDATA%\RemoteHelper\screenshots`，Linux 默认 `~/.local/share/remote-helper/screenshots`）。预览不可用时可打开原图查看。
 - **重启**：点击「重启」仅打开确认弹窗；取消、Esc 或点击遮罩都不发送请求。只有明确点击「确认重启」才向当前设备发出一次重启请求，等待时不能重复操作或关闭弹窗，失败后可重试。RDP 走 SSH 管理通道，RK 走 ADB，均不修改已保存的连接记录或凭据。
 - 重启请求成功仅代表设备管理通道已接收；设备可能暂时离线，工具不会自动重连、重试或判断何时恢复。截图和重启的结果依赖远端权限、桌面会话或 ADB 授权状态，失败会在界面提示原因，不会向其他设备发送。

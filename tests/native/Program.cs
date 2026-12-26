@@ -605,6 +605,7 @@ internal static class Program
         });
 
         AdbVncTests.RunAll(Run);
+        RfbFramebufferTests.RunAll(Run);
         DeviceActionTests.RunAll(Run);
         UsbDiscoveryTests.RunAll(Run);
         ProvisioningTests.RunAll(Run);
