@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Remote Helper · SSH 工作台</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
+  <link rel="stylesheet" href="workspace.css">
+</head>
+<body>
+  <div id="app" class="workspace">
+    <header class="titlebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="25" height="25" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#F0A95F"/><path d="M8.5 11.5 13 16l-4.5 4.5M15.5 20.5h8" stroke="#11171F" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <div class="brand-copy">
+          <div class="brand-title"><span data-i18n="appTitle">SSH 工作台</span><span class="brand-product">Remote Helper</span></div>
+          <div class="target"><span class="target-dot" id="statusDot"></span><span id="targetLabel">&nbsp;</span></div>
+        </div>
+      </div>
+      <div class="title-center" aria-hidden="true">
+        <span class="protocol-pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>SSH-2 · SFTP</span>
+      </div>
+      <div class="title-actions">
+        <span class="session-state" id="headerState" role="status"><span class="mini-spinner" aria-hidden="true"></span><span data-i18n="connecting">正在连接…</span></span>
+        <button type="button" class="lang-btn" id="langBtn" aria-label="Switch language">EN</button>
+      </div>
+    </header>
+
+    <main class="split" id="split">
+      <section class="pane terminal-pane" aria-labelledby="terminalTitle">
+        <div class="pane-head">
+          <div class="pane-title-wrap">
+            <span class="pane-icon terminal-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5M13 17h6"/></svg></span>
+            <h1 id="terminalTitle" data-i18n="terminalTitle">终端</h1>
+            <span class="pane-sub">xterm-256color</span>
+          </div>
+          <div class="pane-tools">
+            <button type="button" class="ghost-btn" id="clearBtn" title="清空终端视图" data-i18n-title="clearTitle">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/></svg><span data-i18n="clear">清屏</span>
+            </button>
+          </div>
+        </div>
+        <div class="terminal-shell">
+          <div id="terminalHost" class="terminal-host" aria-label="SSH terminal"></div>
+          <div id="terminalOverlay" class="terminal-overlay">
+            <div class="overlay-card">
+              <div id="overlayIcon" class="overlay-icon"><span class="spinner"></span></div>
+              <b id="overlayTitle" data-i18n="openingTitle">正在打开 SSH 会话</b>
+              <span id="overlayText" data-i18n="openingText">通过加密通道连接终端…</span>
+            </div>
+          </div>
+        </div>
+        <footer class="pane-foot terminal-foot">
+          <span class="foot-state"><span class="pulse-dot" id="termFootDot"></span><span id="termFootText" data-i18n="connecting">正在连接…</span></span>
+          <span class="foot-meta">UTF-8 <span class="foot-sep">·</span> <span id="termDimensions">—</span></span>
+        </footer>
+      </section>
+
+      <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-label="调整终端与文件区域宽度" tabindex="0">
+        <span class="resizer-grip"></span>
+      </div>
+
+      <section class="pane files-pane" aria-labelledby="filesTitle">
+        <div class="pane-head files-head">
+          <div class="pane-title-wrap">
+            <span class="pane-icon files-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg></span>
+            <h1 id="filesTitle" data-i18n="filesTitle">文件互传</h1>
+            <span class="pane-sub">SFTP</span>
+          </div>
+          <div class="pane-tools">
+            <button type="button" class="icon-btn" id="refreshBtn" title="刷新文件列表" aria-label="刷新" data-i18n-title="refreshTitle">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8.2A7 7 0 0 1 18.7 8L20 12M4 12l1.3 4a7 7 0 0 0 12.6-.2"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="path-row">
+          <button type="button" class="icon-btn path-btn" id="upBtn" title="上一级目录" aria-label="上一级目录" data-i18n-title="upTitle">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+          <button type="button" class="icon-btn path-btn" id="homeBtn" title="主目录" aria-label="主目录" data-i18n-title="homeTitle">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10 8-6 8 6v9a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1Z"/></svg>
+          </button>
+          <form id="pathForm" class="path-form" autocomplete="off">
+            <input id="pathInput" type="text" spellcheck="false" aria-label="远端路径" placeholder="/home/user" />
+            <button type="submit" class="go-btn" aria-label="转到路径" title="转到路径" data-i18n-title="goTitle"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+          </form>
+        </div>
+
+        <div class="file-toolbar" role="toolbar" aria-label="文件操作">
+          <button type="button" class="tool-btn primary" id="uploadBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg><span data-i18n="upload">上传</span></button>
+          <button type="button" class="tool-btn" id="downloadBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg><span data-i18n="download">下载</span></button>
+          <span class="tool-divider" aria-hidden="true"></span>
+          <button type="button" class="tool-btn" id="mkdirBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v6M9 14h6"/></svg><span data-i18n="newFolder">新建</span></button>
+          <button type="button" class="tool-btn" id="renameBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5.5 4 4M4 20l1-5L16.5 3.5a1.4 1.4 0 0 1 2 0l2 2a1.4 1.4 0 0 1 0 2L9 19Z"/></svg><span data-i18n="rename">重命名</span></button>
+          <button type="button" class="tool-btn danger" id="deleteBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg><span data-i18n="delete">删除</span></button>
+        </div>
+
+        <div class="transfer-card" id="transferCard" hidden aria-live="polite">
+          <div class="transfer-top">
+            <span class="transfer-kind" id="transferKind"><span class="transfer-arrow">↑</span><span data-i18n="uploading">正在上传</span></span>
+            <span class="transfer-percent" id="transferPercent">0%</span>
+            <button type="button" class="transfer-cancel" id="transferCancel" data-i18n="cancel">取消</button>
+          </div>
+          <div class="transfer-name" id="transferName"></div>
+          <div class="progress-track" id="progressTrack"><div class="progress-bar" id="progressBar"></div></div>
+          <div class="transfer-meta"><span id="transferBytes">0 B / 0 B</span><span id="transferSpeed"></span></div>
+        </div>
+
+        <div class="file-table">
+          <div class="file-columns" aria-hidden="true"><span data-i18n="colName">名称</span><span data-i18n="colSize">大小</span><span data-i18n="colModified">修改时间</span></div>
+          <div id="fileList" class="file-list" role="listbox" aria-label="远端文件" tabindex="0">
+            <div class="files-placeholder"><span class="spinner"></span><span data-i18n="loadingFiles">正在读取远端目录…</span></div>
+          </div>
+        </div>
+        <div class="load-more-wrap" id="loadMoreWrap" hidden><button type="button" class="load-more" id="loadMoreBtn"></button></div>
+        <footer class="pane-foot files-foot">
+          <span id="itemCount">—</span>
+          <span class="foot-meta"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span data-i18n="encrypted">SFTP 加密传输</span></span>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalMessage">
+      <h2 id="modalTitle"></h2>
+      <p id="modalMessage"></p>
+      <input id="modalInput" type="text" hidden spellcheck="false" autocomplete="off" aria-labelledby="modalLabel">
+      <label id="modalLabel" class="sr-only" hidden for="modalInput"></label>
+      <div class="modal-actions">
+        <button type="button" class="modal-btn secondary" id="modalCancel"></button>
+        <button type="button" class="modal-btn primary" id="modalConfirm"></button>
+      </div>
+    </div>
+  </div>
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
+  <script src="vendor/xterm/xterm.js"></script>
+  <script src="vendor/xterm/addon-fit.js"></script>
+  <script src="workspace.js"></script>
+</body>
+</html>

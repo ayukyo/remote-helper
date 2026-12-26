@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-        public const string AppVersion = "1.12.2";
+        public const string AppVersion = "1.13.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -120,9 +120,15 @@ public sealed class Backend
     private readonly Action<string> _externalOpener;
     private readonly UsbDiscovery _usbDiscovery;
     private readonly DeviceActions _deviceActions;
+    private readonly SshWorkspaceManager _sshWorkspace;
     private readonly Func<CancellationToken, string> _releaseFeed;
     private string? _verifiedReleaseUrl;
     internal AdbVncConnector AdbVnc { get; }
+    internal Action<ISshWorkspaceSession>? SshWorkspaceOpener
+    {
+        get => _sshWorkspace.Opener;
+        set => _sshWorkspace.Opener = value;
+    }
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
     private readonly VaultState _state;
@@ -143,7 +149,8 @@ public sealed class Backend
         AdbVncConnector? adbVnc = null,
         UsbDiscovery? usbDiscovery = null,
         Func<CancellationToken, string>? releaseFeed = null,
-        DeviceActions? deviceActions = null)
+        DeviceActions? deviceActions = null,
+        SshWorkspaceManager? sshWorkspace = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -159,6 +166,7 @@ public sealed class Backend
         AdbVnc = adbVnc ?? new AdbVncConnector(DataDir);
         AdbVnc.Log = Log;
         _deviceActions = deviceActions ?? new DeviceActions(DataDir, AdbVnc);
+        _sshWorkspace = sshWorkspace ?? new SshWorkspaceManager(Log);
         _usbDiscovery = usbDiscovery ?? new UsbDiscovery(AdbVnc, log: Log);
         _state = LoadState(seedPath);
     }
@@ -896,6 +904,54 @@ public sealed class Backend
             catch (Exception ex)
             {
                 return FailureResponse(ex is KeyNotFoundException ? ex : new ProvisionException("INSPECT_FAILED", "体检时发生内部错误，请稍后重试。"));
+            }
+        }
+        // SSH authenticates and negotiates host keys outside the vault lock. The
+        // terminal/SFTP window owns its session and closes it when dismissed.
+        if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/ssh-workspace", StringComparison.Ordinal))
+        {
+            ApiResponse? rejected;
+            Record? sessionRecord = null;
+            string sessionPassword = "";
+            string sessionId = "";
+            try
+            {
+                lock (_gate)
+                {
+                    rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                    if (rejected is not null) return rejected;
+                    const string prefix = "/api/records/";
+                    sessionId = Uri.UnescapeDataString(path[prefix.Length..^"/ssh-workspace".Length]);
+                    if (sessionId.Length == 0 || sessionId.Contains('/')) return Error(404, "NOT_FOUND", "没有这个连接记录。");
+                    Record found = Find(sessionId) ?? throw new KeyNotFoundException("没有这个连接记录。");
+                    if (found.Kind != RdpKind) return Error(409, "SSH_RDP_ONLY", "SSH 终端与文件互传用于远程桌面连接；RK 远程桌面请使用 USB 预览。");
+                    if (string.IsNullOrWhiteSpace(found.Username) || string.IsNullOrEmpty(found.PasswordProtected))
+                        return Error(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要已保存用户名和密码的远程桌面连接。");
+                    sessionRecord = found.Clone();
+                    sessionPassword = UnprotectSecret(found.PasswordProtected);
+                }
+            }
+            catch (Exception ex)
+            {
+                return FailureResponse(ex);
+            }
+            try
+            {
+                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
+                sessionPassword = "";
+                Log("POST /api/records/" + sessionId + "/ssh-workspace -> 200");
+                return Json(200, new { ok = true });
+            }
+            catch (SshWorkspaceException ex)
+            {
+                int status = ex.Code.StartsWith("SSH_", StringComparison.Ordinal) ? 502 : 409;
+                Log("POST /api/records/" + sessionId + "/ssh-workspace failed code=" + ex.Code);
+                return Error(status, ex.Code, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Log("POST /api/records/" + sessionId + "/ssh-workspace failed type=" + ex.GetType().Name);
+                return Error(500, "SSH_WORKSPACE_FAILED", "无法打开 SSH 工作台，请稍后重试。");
             }
         }
         lock (_gate)

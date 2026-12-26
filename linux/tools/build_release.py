@@ -26,6 +26,9 @@ def build(output: Path) -> Path:
     for source in sorted((REPO / "app" / "vnc").rglob("*")):
         if source.is_file():
             files.append((source, source.relative_to(REPO).as_posix(), 0o644))
+    for source in sorted((REPO / "app" / "ssh").rglob("*")):
+        if source.is_file():
+            files.append((source, source.relative_to(REPO).as_posix(), 0o644))
     for name in ("adb", "NOTICE-platform-tools.txt"):
         mode = 0o755 if name == "adb" else 0o644
         files.append((ROOT / "remote_helper" / "vendor" / name, "remote_helper/vendor/" + name, mode))

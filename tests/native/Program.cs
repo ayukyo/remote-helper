@@ -610,6 +610,7 @@ internal static class Program
         UsbDiscoveryTests.RunAll(Run);
         ProvisioningTests.RunAll(Run);
         UpdaterTests.RunAll(Run);
+        SshWorkspaceTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");

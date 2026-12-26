@@ -116,7 +116,7 @@
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
   const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, form: null, ready: false, busy: false, fatal: false,
-    ops: { screenshotId: null, rebootId: null, rebooting: false },
+    ops: { screenshotId: null, rebootId: null, workspaceId: null, rebooting: false },
     update: { status: 'idle', latestVersion: '', releaseUrl: '', checking: false, opening: false, generation: 0 } };
   // Windows is the default; the native Linux shell supplies its default
   // username, credential vault and FreeRDP launch behaviour via platform=linux.
@@ -259,6 +259,7 @@
     activity: '<path d="M3 12h4l2.4-6 4.2 12 2.4-6h5"/>',
     camera: '<path d="M4 7h3l1.5-2h7L17 7h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7Z"/><circle cx="12" cy="13" r="3.5"/>',
     power: '<path d="M12 3v9"/><path d="M6.3 6.4a8 8 0 1 0 11.4 0"/>',
+    terminal: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M13 15h4"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
   const icon = (name, size = 16, stroke = 2) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + stroke + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[name] + '</svg>';
@@ -311,7 +312,8 @@
     const active = r.id === state.selectedId;
     const launching = r.id === state.launchingId;
     const capturing = r.id === state.ops.screenshotId;
-    const opsLocked = !!state.ops.screenshotId || state.ops.rebooting;
+    const openingWorkspace = r.id === state.ops.workspaceId;
+    const opsLocked = !!state.ops.screenshotId || state.ops.rebooting || !!state.ops.workspaceId;
     const port = r.port === RH.DEFAULT_PORT ? '' : ':' + r.port;
     const tags = [];
     if (isVnc) tags.push('<span class="tag vnc">RK 设备</span>');
@@ -335,6 +337,7 @@
       '<div class="card-ops">' +
         '<button type="button" class="op-btn" data-action="screenshot" data-id="' + esc(r.id) + '" title="截取远端设备屏幕" aria-label="截取远端屏幕 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (capturing ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Capturing…' : '截取中…') : icon('camera', 13) + tr('截图')) + '</button>' +
         '<button type="button" class="op-btn reboot" data-action="reboot" data-id="' + esc(r.id) + '" title="重启远端设备（需要确认）" aria-label="重启远端设备 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (r.id === state.ops.rebootId ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Restarting…' : '重启中…') : icon('power', 13) + tr('重启')) + '</button>' +
+        (isVnc ? '' : '<button type="button" class="op-btn ssh" data-action="workspace" data-id="' + esc(r.id) + '" title="SSH 终端与文件互传（需要已保存用户名和密码）" aria-label="打开 SSH 工作台 ' + esc(r.alias) + '"' + (!hasCred || !r.username || opsLocked ? ' disabled' : '') + '>' + (openingWorkspace ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Opening…' : '打开中…') : icon('terminal', 13) + tr('SSH')) + '</button>') +
       '</div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
@@ -1036,6 +1039,24 @@
     els.rebootConfirm.disabled = false;
     els.rebootCancel.focus();
   }
+  async function openWorkspace(record) {
+    if (!record || isVncRecord(record) || state.ops.workspaceId) return;
+    if (!record.hasPassword || !record.username) {
+      showError({ message: 'SSH 终端和文件互传需要连接中已保存的用户名和密码。请编辑连接后重试。' }, '无法打开 SSH 工作台');
+      return;
+    }
+    state.ops.workspaceId = record.id;
+    render();
+    try {
+      await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/ssh-workspace', {}, 30000);
+    } catch (err) {
+      showError(err, '无法打开 SSH 工作台');
+    } finally {
+      state.ops.workspaceId = null;
+      render();
+      restoreOperationFocus(record.id, 'workspace');
+    }
+  }
   async function captureRecord(record) {
     if (!record || state.ops.screenshotId || state.ops.rebooting) return;
     state.ops.screenshotId = record.id;
@@ -1112,6 +1133,7 @@
     if (action === 'connect') { connectRecord(record); return; }
     if (action === 'inspect') { inspectRecord(record); return; }
     if (action === 'screenshot') { captureRecord(record); return; }
+    if (action === 'workspace') { openWorkspace(record); return; }
     if (action === 'reboot') { openRebootDialog(record); return; }
     if (action === 'pin') { togglePin(id); return; }
     if (action === 'copy') {

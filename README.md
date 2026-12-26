@@ -15,6 +15,7 @@
 - **标准远程桌面**：保存主机与账号，一键调用 Windows `mstsc.exe` 或 Linux FreeRDP；密码交由系统凭据或平台安全存储保护。
 - **RK 远程桌面**：通过 USB ADB 连接 RK3576，内置 VNC 预览并支持鼠标、键盘操作；Windows 普通用户无需管理员权限或防火墙放行。
 - **远端截图与重启**：标准 RDP 和 RK 卡片都支持截取远端当前屏幕到本机；重启必须先弹窗明确确认，取消或 Esc 不会发送请求。
+- **SSH 终端与文件互传**：Windows 与 Linux 均提供内置分栏工作台，在同一连接中同时使用交互式终端和 SFTP 文件管理，不需要另装终端客户端。
 - **USB 设备探索**：只读发现受支持的 RK3576、NVIDIA Jetson USB 网络设备，已有卡片可定位，新设备可预填创建；不会自动保存、连接或填入凭据。
 - **按需准备 Ubuntu 桌面**：先只读体检，再按计划配置常规 Ubuntu GNOME，或固定基线内的 Jetson Orin NX 无屏环境。默认关闭，不擅自修改设备。
 - **检查更新**：启动或点击「检查更新」时查询最新正式版；有新版本才显示提醒，点击后由系统浏览器打开经过校验的固定 Release 页面，**不自动下载、不自动安装**。
@@ -22,13 +23,14 @@
 
 ## 快速开始
 
-当前版本 **1.12.2**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
+当前版本 **1.13.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。
 3. 未保存密码时，由原生远程桌面客户端提示输入。修改已有连接时，「仅保存」不会发起连接；只有点击「保存并连接」才会保存后连接。
 4. RK 板卡选择 **「RK 远程桌面」**，填写 `adb devices` 显示的 ADB 序列号并保存。板端需启用 USB 调试、已授权当前电脑，并运行带 VNC 后端的 Weston；默认端口 `5900`。关闭预览会释放 ADB 转发。
 5. 需要时点「探索 USB 设备」，或对保存了 Ubuntu 凭据的连接执行只读「远程桌面体检」。
+6. 标准连接保存了用户名和密码后，卡片上的「SSH」可打开终端与文件互传工作台；它使用独立的 SSH 22 连接，不要求远程桌面正在运行。
 
 Linux 原生客户端使用 GTK 3 + WebKit2GTK + FreeRDP，从同一 Release 下载 `RemoteHelper-linux-x64.tar.gz`：
 
@@ -59,6 +61,14 @@ tar -xzf RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 - **重启**：点击「重启」仅打开确认弹窗；取消、Esc 或点击遮罩都不发送请求。只有明确点击「确认重启」才向当前设备发出一次重启请求，等待时不能重复操作或关闭弹窗，失败后可重试。RDP 走 SSH 管理通道，RK 走 ADB，均不修改已保存的连接记录或凭据。
 - 重启请求成功仅代表设备管理通道已接收；设备可能暂时离线，工具不会自动重连、重试或判断何时恢复。截图和重启的结果依赖远端权限、桌面会话或 ADB 授权状态，失败会在界面提示原因，不会向其他设备发送。
 
+## SSH 终端与文件互传
+
+- 在已保存用户名和密码的标准连接卡片点击「SSH」。工作台左侧是交互式 SSH 终端，右侧是 SFTP 文件区；可拖动中间分隔条调整宽度，终端支持清屏和随窗口调整行列。关闭工作台只结束本次 SSH 会话，不会修改连接记录或远程桌面状态。
+- 文件区可刷新、输入路径跳转、返回上级或主目录，并支持上传、下载、新建文件夹、重命名与删除。删除非空目录需要确认；上传不覆盖远端同名文件。上传与下载都先写随机命名的临时文件，完整关闭后才发布为正式文件（下载成功时以完整内容替换目标）；失败或取消不会把半成品显示为成功，传输显示进度并可取消。
+- SSH 工作台复用本机已保存的凭据，但密码只由后台用于建立会话，不返回前端或出现在终端命令行。首次连接时记录并信任设备主机指纹，之后固定比对，指纹变化时拒绝连接；需要重装或更换主机密钥时，应按设备安全要求清理对应的本机 SSH 指纹记录。
+- Windows 使用 .NET 原生 SSH/SFTP 组件；Linux 需要系统提供 `python3-paramiko`（部分发行版把该库拆成单独软件包）。终端使用进程内消息桥接，不需要启用系统的 Telnet/SSH 服务，也不会把远端文件同步到本机应用目录，除非你主动下载。
+- SSH 文件操作以登录账号的权限为准；下载内容保存在你选择的本机位置。请只在已授权设备上使用，并在传输或删除前核对当前主机、路径与文件名。
+
 ## Ubuntu 远程桌面自动准备
 
 此功能默认关闭，仅用于明确勾选「自动准备远程桌面」且已保存设备用户名与密码的连接。先只读体检，只执行计划选择的动作。
@@ -80,6 +90,7 @@ tar -xzf RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 - Windows 保存并连接会写入/覆盖该目标的 `TERMSRV/...`；端点、密码变化或删除会清理对应凭据。RDP 证书提示由原生客户端处理；Linux FreeRDP 使用 `/cert:tofu`，交互不同。
 - 工作台主界面与 API 在 Windows 使用进程内虚拟 HTTPS 桥接，不监听本机端口；RK Windows 预览通过 WebView2 消息到进程内 VNC 桥接，仅随包 `adb.exe` 监听 ADB 服务/转发端口。Linux RK 预览会临时启用仅回环的带令牌 WebSocket；Linux 主工作台不监听端口。
 - RK 设备 VNC 可能无认证或未加密，应仅在可信的本机 USB 调试环境使用。工具不自动安装 USB 驱动，不自动修改板端 Weston。
+- SSH 会话使用连接中保存的凭据，无需也不应在终端里再次输入密码；不同主机的主机指纹分别保存在本机测试/应用数据目录，不随连接记录导出。文件传输与终端输出可能包含敏感内容，请保护本机屏幕与录屏。
 - 远端截图的原图保存在本机截图目录，不写入连接记录；请按屏幕内容的敏感程度保护本机数据目录。重启与截图只对所选设备生效，仍需目标设备已有的 SSH 或 ADB 授权。
 - 自动准备的业务密码不进入命令行或日志，但会经 SSH 认证与远端受控配置使用。健康检查、更新查询分别只访问固定地址；应用不加载远程前端资源。
 
@@ -93,11 +104,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Task Publ
 cd linux; python3 -m unittest discover -s tests -v; python3 tools/build_release.py
 ```
 
-本版本自动化：Windows 原生后台 **57** 项、正式前端 **33** 项、三套早期原型、Linux 后端 **78** 项；真实设备与界面人工验证单独记录在 [验证文档](docs/verification.md)。仅查看 EXE 成品并无需构建时不用安装上述开发依赖。
+本版本自动化：Windows 原生后台默认 **68** 项（设置显式真机开关后另含 1 项 SSH 实机验收）、正式前端 **40** 项、三套早期原型、Linux 后端 **110** 项；真实设备与界面人工验证单独记录在 [验证文档](docs/verification.md)。仅查看 EXE 成品并无需构建时不用安装上述开发依赖。
 
 推送到 `main` 会触发 [构建流程](.github/workflows/build.yml)：Linux 与 Windows 测试、Linux 便携归档、Windows 单文件 EXE；全部通过后按两端一致版本号创建或更新 Release。请以通过测试的正式 Release 产物为准。
 
-目录概览：`app/ui` 正式前端与 `app/vnc` 预览；`src/RemoteHelper` Windows 原生宿主、后端、更新检查与自动准备；`linux` 原生 Linux 客户端；`shared` 共用规则；`tests` 回归；`docs` 截图与验证记录；`ui` 是早期设计原型，不参与正式连接。
+目录概览：`app/ui` 正式前端、`app/vnc` 预览与 `app/ssh` SSH 工作台；`src/RemoteHelper` Windows 原生宿主、后端、更新检查与自动准备；`linux` 原生 Linux 客户端；`shared` 共用规则；`tests` 回归；`docs` 截图与验证记录；`ui` 是早期设计原型，不参与正式连接。
 
 ## License
 

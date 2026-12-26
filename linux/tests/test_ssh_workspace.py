@@ -1,0 +1,486 @@
+from __future__ import annotations
+
+import base64
+import os
+import socket
+import stat
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from remote_helper.ssh_workspace import PythonSshWorkspace, SshEventRelay, SshKeyStore, SshWorkspaceError, _PinPolicy
+
+
+class LocalSftp:
+    """Minimal SFTP surface backed by a private local directory."""
+
+    def __init__(self, root: Path, *, no_sftp: bool = False, slow_read: bool = False):
+        self.root = root
+        self.no_sftp = no_sftp
+        self.slow_read = slow_read
+        self.slow_write = False
+        self.fail_read_after = None
+        self.fail_write_after = None
+        self.chmods = []
+
+    def local(self, remote: str) -> str:
+        return str(self.root.joinpath(*remote.lstrip("/").split("/")))
+
+    def normalize(self, path: str) -> str:
+        return "/home/demo" if path == "." else path
+
+    def _attrs(self, remote: str, *, link: bool = False):
+        name = remote.rstrip("/").rsplit("/", 1)[-1] or "/"
+        st = os.lstat(self.local(remote)) if link else os.stat(self.local(remote))
+        return SimpleNamespace(filename=name, st_mode=st.st_mode, st_size=st.st_size, st_mtime=st.st_mtime)
+
+    def listdir_attr(self, remote: str):
+        if not os.path.isdir(self.local(remote)):
+            raise FileNotFoundError(remote)
+        return [self._attrs(remote.rstrip("/") + "/" + name, link=True) for name in os.listdir(self.local(remote))]
+
+    def stat(self, remote: str):
+        if not os.path.exists(self.local(remote)):
+            raise FileNotFoundError(remote)
+        return self._attrs(remote)
+
+    def lstat(self, remote: str):
+        if not os.path.lexists(self.local(remote)):
+            raise FileNotFoundError(remote)
+        return self._attrs(remote, link=True)
+
+    def mkdir(self, remote: str):
+        os.mkdir(self.local(remote))
+
+    def rename(self, old: str, new: str):
+        os.rename(self.local(old), self.local(new))
+
+    def remove(self, remote: str):
+        os.remove(self.local(remote))
+
+    def rmdir(self, remote: str):
+        os.rmdir(self.local(remote))
+
+    def chmod(self, remote: str, mode: int):
+        self.chmods.append((remote, mode))
+
+    def open(self, remote: str, mode: str):
+        local = self.local(remote)
+        if mode == "rb" and (self.slow_read or self.fail_read_after is not None):
+            return SlowReader(local, delay=0.06 if self.slow_read else 0.0, fail_after=self.fail_read_after)
+        if mode == "wb" and (self.slow_write or self.fail_write_after is not None):
+            return SlowWriter(open(local, mode), delay=0.06 if self.slow_write else 0.0, fail_after=self.fail_write_after)
+        return open(local, mode)
+
+
+class SlowReader:
+    def __init__(self, path: str, *, delay: float = 0.06, fail_after: int | None = None):
+        self.stream = open(path, "rb")
+        self.delay = delay
+        self.fail_after = fail_after
+        self.sent = 0
+
+    def read(self, _size: int = -1):
+        if self.delay:
+            time.sleep(self.delay)
+        chunk = self.stream.read(4096)
+        self.sent += len(chunk)
+        if self.fail_after is not None and self.sent > self.fail_after:
+            raise OSError("simulated read failure")
+        return chunk
+
+    def close(self):
+        self.stream.close()
+
+
+class SlowWriter:
+    def __init__(self, stream, *, delay: float = 0.06, fail_after: int | None = None):
+        self.stream = stream
+        self.delay = delay
+        self.fail_after = fail_after
+        self.received = 0
+
+    def write(self, chunk: bytes) -> int:
+        if self.delay:
+            time.sleep(self.delay)
+        if self.fail_after is not None and self.received + len(chunk) > self.fail_after:
+            allowed = max(0, self.fail_after - self.received)
+            if allowed:
+                self.stream.write(chunk[:allowed])
+                self.stream.flush()
+                self.received += allowed
+            raise OSError("simulated write failure")
+        self.received += len(chunk)
+        return self.stream.write(chunk)
+
+    def close(self):
+        self.stream.close()
+
+
+class FakeShell:
+    def __init__(self):
+        self.queue = []
+        self.sent = bytearray()
+        self.sizes = []
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def settimeout(self, _seconds):
+        pass
+
+    def recv(self, _size: int):
+        while True:
+            with self.lock:
+                if self.queue:
+                    return self.queue.pop(0)
+                if self.closed:
+                    return b""
+            time.sleep(0.01)
+
+    def sendall(self, raw: bytes):
+        with self.lock:
+            self.sent.extend(raw)
+
+    def resize_pty(self, *, width: int, height: int):
+        self.sizes.append((width, height))
+
+    def close(self):
+        self.closed = True
+
+
+class FakeClient:
+    def __init__(self, sftp):
+        self.sftp = sftp
+        self.shell = FakeShell()
+        self.connected = None
+        self.closed = False
+
+    def set_missing_host_key_policy(self, _policy):
+        pass
+
+    def connect(self, **kwargs):
+        self.connected = kwargs
+
+    def open_sftp(self):
+        if self.sftp.no_sftp:
+            raise OSError("subsystem disabled")
+        return self.sftp
+
+    def invoke_shell(self, **kwargs):
+        self.shell.term = kwargs
+        return self.shell
+
+    def close(self):
+        self.closed = True
+        self.shell.closed = True
+
+
+class SshWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "remote"
+        self.data = Path(self.tmp.name) / "data"
+        self.local = Path(self.tmp.name) / "local"
+        for directory in (self.root, self.data, self.local):
+            directory.mkdir()
+        for name in ("home", "home/demo", "home/demo/Docs", "home/demo/z-empty"):
+            (self.root / name).mkdir(exist_ok=True)
+        (self.root / "home/demo/welcome.txt").write_bytes(b"hello world")
+        (self.root / "home/demo/Docs/notes.txt").write_bytes(b"notes")
+        self.sftp = LocalSftp(self.root)
+        self.client = FakeClient(self.sftp)
+        self.events = []
+        self.changed = threading.Condition()
+
+    def emit(self, event):
+        with self.changed:
+            self.events.append(event)
+            self.changed.notify_all()
+
+    def wait(self, predicate, timeout=2.5):
+        deadline = time.monotonic() + timeout
+        with self.changed:
+            while not predicate(self.events):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self.fail("condition not met; events=" + repr(self.events[-8:]))
+                self.changed.wait(left)
+
+    def make(self, **kwargs):
+        return PythonSshWorkspace("10.9.150.47", "orbbec", "secret", self.data, self.emit,
+                                  client_factory=lambda: self.client, **kwargs)
+
+    def test_key_store_persists_pin_and_rejects_change(self):
+        keys = SshKeyStore(self.data)
+        keys.accept("10.9.150.47", "SHA256:first")
+        self.assertEqual(keys.host_keys["10.9.150.47"], "SHA256:first")
+        self.assertEqual(SshKeyStore(self.data).host_keys["10.9.150.47"], "SHA256:first")
+        with self.assertRaises(SshWorkspaceError) as caught:
+            keys.accept("10.9.150.47", "SHA256:other")
+        self.assertEqual(caught.exception.code, "SSH_HOST_KEY_CHANGED")
+        keys.accept("10.9.150.47", "SHA256:first")
+
+    def test_pin_policy_records_new_key_and_refuses_mismatch(self):
+        owner = types.SimpleNamespace(host_keys={}, host="10.9.150.47")
+        target = SimpleNamespace()
+        key = SimpleNamespace(asbytes=lambda: b"public-key")
+        policy = _PinPolicy(owner, target)
+        policy.missing_host_key(None, owner.host, key)
+        self.assertTrue(target._rh_new_fingerprint.startswith("SHA256:"))
+        owner.host_keys[owner.host] = "SHA256:unrelated"
+        with self.assertRaises(SshWorkspaceError) as caught:
+            policy.missing_host_key(None, owner.host, key)
+        self.assertEqual(caught.exception.code, "SSH_HOST_KEY_CHANGED")
+
+    def test_connect_lists_directories_first_and_supports_terminal(self):
+        session = self.make()
+        session._connect()
+        self.assertEqual(session.home, "/home/demo")
+        self.assertEqual(self.client.connected["password"], "secret")
+        self.assertFalse(self.client.connected["allow_agent"])
+        self.assertEqual(session._password, "")
+        self.assertEqual(session._list("~")["path"], "/home/demo")
+        names = [entry["name"] for entry in session._list("~")["entries"]]
+        self.assertEqual(names, ["Docs", "z-empty", "welcome.txt"])
+        self.assertTrue(session._list("~")["entries"][0]["isDir"])
+        session.handle({"t": "init", "cols": 100, "rows": 30})
+        self.wait(lambda es: any(e.get("state") == "open" for e in es))
+        self.assertEqual(self.client.shell.term["width"], 100)
+        session.handle({"t": "input", "d": base64.b64encode(b"echo ok\n").decode()})
+        self.wait(lambda _es: b"echo ok\n" in self.client.shell.sent)
+        session.handle({"t": "resize", "cols": 130, "rows": 42})
+        self.assertEqual(self.client.shell.sizes[-1], (130, 42))
+        self.client.shell.queue.append(b"ok\r\n")
+        self.wait(lambda es: any(e.get("t") == "output" for e in es))
+        output = next(e["d"] for e in self.events if e.get("t") == "output")
+        self.assertEqual(base64.b64decode(output), b"ok\r\n")
+        session.close()
+        self.assertTrue(self.client.closed)
+
+    def test_handle_replies_and_validates_request_ids(self):
+        session = self.make()
+        session._connect()
+        session.handle({"t": "list", "id": "bad", "path": "~"})
+        session.handle({"t": "list", "id": "req-1", "path": "~"})
+        self.wait(lambda es: any(e.get("t") == "reply" for e in es))
+        replies = [e for e in self.events if e.get("t") == "reply"]
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["id"], "req-1")
+        self.assertTrue(replies[0]["ok"])
+        self.assertEqual(replies[0]["result"]["home"], "/home/demo")
+        session.handle({"t": "list", "id": "req-2", "path": "relative"})
+        self.wait(lambda es: len([e for e in es if e.get("t") == "reply"]) == 2)
+        failed = [e for e in self.events if e.get("id") == "req-2"][0]
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["error"]["code"], "INVALID_PATH")
+        session.close()
+
+    def test_mkdir_rename_input_validation_and_protected_delete(self):
+        session = self.make()
+        session._connect()
+        for bad in ("", "~else", "../x", "a\nb", 123):
+            with self.assertRaises(SshWorkspaceError) as caught:
+                session._path(bad)
+            self.assertEqual(caught.exception.code, "INVALID_PATH")
+        for bad in ("", ".", "..", "a/b", "a\nb"):
+            with self.assertRaises(SshWorkspaceError) as caught:
+                session._name(bad)
+            self.assertEqual(caught.exception.code, "INVALID_NAME")
+        self.assertEqual(session._name("a" * 255), "a" * 255)
+        self.assertEqual(session._name("汉" * 85), "汉" * 85)
+        for bad in ("a" * 256, "汉" * 86, "bad\ud800name"):
+            with self.assertRaises(SshWorkspaceError) as caught:
+                session._name(bad)
+            self.assertEqual(caught.exception.code, "INVALID_NAME")
+        session._mkdir({"path": "~/Docs", "name": "相册"})
+        self.assertTrue((self.root / "home/demo/Docs/相册").is_dir())
+        session._rename({"path": "~/Docs/相册", "newName": "album"})
+        self.assertTrue((self.root / "home/demo/Docs/album").is_dir())
+        with self.assertRaises(SshWorkspaceError) as caught:
+            session._rename({"path": "~", "newName": "renamed-home"})
+        self.assertEqual(caught.exception.code, "PROTECTED_PATH")
+        for protected in ("/", "/home", "/home/demo", "/etc", "/usr", "/opt", "/root"):
+            with self.assertRaises(SshWorkspaceError) as caught:
+                session._delete({"path": protected, "recursive": True})
+            self.assertEqual(caught.exception.code, "PROTECTED_PATH")
+            with self.assertRaises(SshWorkspaceError) as caught:
+                session._rename({"path": protected, "newName": "moved"})
+            self.assertEqual(caught.exception.code, "PROTECTED_PATH")
+        self.assertFalse(session._protected("/home/demo/Docs"))
+        self.assertFalse(session._protected("/tmp"))
+        with self.assertRaises(SshWorkspaceError) as caught:
+            session._delete({"path": "~/Docs"})
+        self.assertEqual(caught.exception.code, "DIRECTORY_DELETE_CONFIRMATION")
+        session._delete({"path": "~/Docs", "recursive": True})
+        self.assertFalse((self.root / "home/demo/Docs").exists())
+        with self.assertRaises(SshWorkspaceError) as caught:
+            session._mkdir({"path": "~/Docs", "name": "again"})
+        self.assertEqual(caught.exception.code, "PATH_NOT_FOUND")
+        session.close()
+
+    def test_upload_download_progress_and_overwrite_guard(self):
+        source = self.local / "payload.bin"
+        payload = os.urandom(160_000)
+        source.write_bytes(payload)
+        destination = self.local / "saved.bin"
+        session = self.make(pick_upload=lambda: [str(source)], pick_download=lambda _name: str(destination))
+        session._connect()
+        session.handle({"t": "upload", "id": "req-up", "path": "~/Docs"})
+        self.wait(lambda es: any(e.get("t") == "transfer" and e.get("state") == "completed" for e in es))
+        reply = next(e for e in self.events if e.get("t") == "reply" and e.get("id") == "req-up")
+        self.assertTrue(reply["ok"])
+        self.assertEqual((self.root / "home/demo/Docs/payload.bin").read_bytes(), payload)
+        self.assertEqual(list((self.root / "home/demo/Docs").glob("*.part")), [])
+        self.wait(lambda _es: not session._transfer_busy)
+        # A second upload must not overwrite; cancellation from a picker stays a no-op.
+        self.sftp.slow_read = True
+        session.handle({"t": "upload", "id": "req-dup", "path": "~/Docs"})
+        self.wait(lambda es: any(e.get("t") == "transfer" and e.get("name") == "payload.bin" and e.get("state") == "failed" for e in es))
+        failed = next(e for e in self.events if e.get("t") == "transfer" and e.get("state") == "failed")
+        self.assertEqual(failed["message"], "远端已存在同名文件，请先重命名或删除它。")
+        self.wait(lambda _es: not session._transfer_busy)
+        session.handle({"t": "download", "id": "req-down", "path": "~/Docs/payload.bin"})
+        self.wait(lambda es: any(e.get("t") == "transfer" and e.get("direction") == "download" and e.get("state") == "completed" for e in es), 4)
+        self.assertEqual(destination.read_bytes(), payload)
+        self.assertEqual(list(self.local.glob("*.part")), [])
+        self.assertEqual(next(e for e in self.events if e.get("t") == "reply" and e.get("id") == "req-down")["ok"], True)
+        session.close()
+
+    def test_transfer_can_be_canceled_while_stream_is_blocked(self):
+        source = self.root / "home/demo/big.bin"
+        source.write_bytes(os.urandom(50_000))
+        self.sftp.slow_read = True
+        destination = self.local / "kept.bin"
+        destination.write_bytes(b"original")
+        session = self.make(pick_download=lambda _name: str(destination))
+        session._connect()
+        result = []
+        worker = threading.Thread(target=lambda: result.append(session._transfer(destination, "/home/demo/big.bin", "big.bin", 50_000, "download", "slow-1")))
+        session._begin_transfer()
+        worker.start()
+        self.wait(lambda es: any(e.get("id") == "slow-1" and e.get("state") == "started" for e in es))
+        self.wait(lambda es: any(e.get("id") == "slow-1" and e.get("state") == "running" and e.get("done", 0) > 0 for e in es))
+        started = time.monotonic()
+        session.handle({"t": "cancel-transfer"})
+        worker.join(2)
+        self.assertFalse(worker.is_alive(), "cancel must not block behind the transfer lock")
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(result, [True])
+        self.assertTrue(any(e.get("id") == "slow-1" and e.get("state") == "canceled" for e in self.events))
+        self.assertTrue(any(e.get("id") == "slow-1" and e.get("state") == "running" for e in self.events))
+        self.assertEqual(destination.read_bytes(), b"original")
+        self.assertEqual(list(self.local.glob("*.part")), [])
+        self.assertIsNone(session._cancel)
+        session.close()
+
+    def test_upload_cancel_and_failure_clean_temporary_files(self):
+        source = self.local / "upload.bin"
+        source.write_bytes(os.urandom(240_000))
+        remote_dir = self.root / "home/demo/Docs"
+        session = self.make(pick_upload=lambda: [str(source)])
+        session._connect()
+        self.sftp.slow_write = True
+        session.handle({"t": "upload", "id": "req-up-cancel", "path": "~/Docs"})
+        self.wait(lambda es: any(e.get("direction") == "upload" and e.get("state") == "running" and e.get("done", 0) > 0 for e in es))
+        session.handle({"t": "cancel-transfer"})
+        worker_target = lambda es: any(e.get("id") and e.get("direction") == "upload" and e.get("state") == "canceled" for e in es)
+        self.wait(worker_target)
+        self.wait(lambda _es: not session._transfer_busy)
+        self.assertFalse((remote_dir / "upload.bin").exists())
+        self.assertEqual(list(remote_dir.glob(".*.part")), [])
+        self.assertIsNone(session._cancel)
+        self.assertTrue(any(e.get("id") == "req-up-cancel" and e.get("ok") is True for e in self.events if e.get("t") == "reply"))
+
+        broken = self.local / "broken.bin"
+        broken.write_bytes(os.urandom(140_000))
+        self.sftp.slow_write = False
+        self.sftp.fail_write_after = 70_000
+        session.pick_upload = lambda: [str(broken)]
+        session.handle({"t": "upload", "id": "req-up-broken", "path": "~/Docs"})
+        self.wait(lambda es: any(e.get("direction") == "upload" and e.get("name") == "broken.bin" and e.get("state") == "failed" for e in es))
+        self.wait(lambda _es: not session._transfer_busy)
+        failed = next(e for e in self.events if e.get("name") == "broken.bin" and e.get("state") == "failed")
+        self.assertGreater(failed["done"], 0)
+        self.assertFalse((remote_dir / "broken.bin").exists())
+        self.assertEqual(list(remote_dir.glob(".*.part")), [])
+        session.close()
+
+    def test_download_failure_preserves_destination_and_success_replaces_atomically(self):
+        payload = os.urandom(50_000)
+        remote = self.root / "home/demo/big.bin"
+        remote.write_bytes(payload)
+        destination = self.local / "saved.bin"
+        destination.write_bytes(b"precious")
+        session = self.make(pick_download=lambda _name: str(destination))
+        session._connect()
+        self.sftp.fail_read_after = 4096
+        session.handle({"t": "download", "id": "req-down-fail", "path": "~/big.bin"})
+        self.wait(lambda es: any(e.get("direction") == "download" and e.get("state") == "failed" for e in es))
+        self.wait(lambda _es: not session._transfer_busy)
+        self.assertEqual(destination.read_bytes(), b"precious")
+        self.assertEqual(list(self.local.glob("*.part")), [])
+        self.assertFalse(any(e.get("state") == "completed" for e in self.events if e.get("direction") == "download"))
+
+        self.sftp.fail_read_after = None
+        session.handle({"t": "download", "id": "req-down-ok", "path": "~/big.bin"})
+        self.wait(lambda es: any(e.get("direction") == "download" and e.get("state") == "completed" for e in es))
+        self.wait(lambda _es: not session._transfer_busy)
+        self.assertEqual(destination.read_bytes(), payload)
+        self.assertEqual(list(self.local.glob("*.part")), [])
+        completed = next(e for e in self.events if e.get("direction") == "download" and e.get("state") == "completed")
+        self.assertEqual(completed["done"], len(payload))
+        self.assertEqual(completed["total"], len(payload))
+        session.close()
+
+    def test_event_relay_buffers_until_loaded_and_drops_after_close(self):
+        relay = SshEventRelay()
+        delivered = []
+        relay.deliver({"t": "ready"}, delivered.append)
+        relay.deliver({"t": "output", "d": "eA=="}, delivered.append)
+        self.assertEqual(delivered, [])
+        pending = relay.loaded()
+        self.assertEqual(pending, [{"t": "ready"}, {"t": "output", "d": "eA=="}])
+        relay.deliver({"t": "reply"}, delivered.append)
+        self.assertEqual(delivered, [{"t": "reply"}])
+        relay.close()
+        relay.deliver({"t": "late"}, delivered.append)
+        self.assertEqual(delivered, [{"t": "reply"}])
+
+    def test_missing_sftp_keeps_terminal_available(self):
+        self.sftp.no_sftp = True
+        session = self.make()
+        session._connect()
+        self.assertIsNone(session._sftp)
+        session._start_shell(80, 24)
+        self.assertIsNotNone(session._shell)
+        with self.assertRaises(SshWorkspaceError) as caught:
+            session._list("~")
+        self.assertEqual(caught.exception.code, "SFTP_CONNECT_FAILED")
+        session.handle({"t": "list", "id": "req-x", "path": "~"})
+        self.wait(lambda es: any(e.get("id") == "req-x" for e in es))
+        failed = next(e for e in self.events if e.get("id") == "req-x")
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["error"]["code"], "SFTP_CONNECT_FAILED")
+        session.close()
+
+    def test_download_directory_is_rejected_without_picker(self):
+        called = []
+        session = self.make(pick_download=lambda name: called.append(name))
+        session._connect()
+        with self.assertRaises(SshWorkspaceError) as caught:
+            session._download({"path": "~/Docs"})
+        self.assertEqual(caught.exception.code, "IS_DIRECTORY")
+        self.assertEqual(called, [])
+        self.assertFalse(session._transfer_busy)
+        session.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

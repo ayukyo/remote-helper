@@ -28,6 +28,7 @@ public sealed class HostForm : Form
     private readonly WebView2 _webView;
     private readonly System.Windows.Forms.Timer _bootTimer;
     private readonly Stopwatch _bootClock = Stopwatch.StartNew();
+    private readonly List<SshWorkspaceForm> _sshWindows = new();
     private CoreWebView2Environment? _environment;
     private bool _pageReady;
     private bool _closed;
@@ -43,6 +44,7 @@ public sealed class HostForm : Form
         using (var source = new Icon(iconBytes))
             Icon = (Icon)source.Clone();
         _backend.AdbVnc.ViewerOpener = OpenVncViewer;
+        _backend.SshWorkspaceOpener = OpenSshWorkspace;
         Text = "Remote Helper · 远程桌面工作台";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
@@ -80,6 +82,9 @@ public sealed class HostForm : Form
             _bootTimer.Dispose();
             try { _webView.Dispose(); } catch { }
             try { _backend.AdbVnc.CloseAll(); } catch (Exception ex) { _backend.Log("ADB-VNC close on exit failed: " + ex.Message); }
+            SshWorkspaceForm[] windows;
+            lock (_sshWindows) { windows = _sshWindows.ToArray(); _sshWindows.Clear(); }
+            foreach (SshWorkspaceForm window in windows) window.RequestClose();
         };
     }
 
@@ -92,6 +97,23 @@ public sealed class HostForm : Form
         session.CloseViewer = form.RequestClose;
         form.Show(this);
         _backend.Log("VNC WINDOW opened serial=" + session.Serial + " size=" + form.Width + "x" + form.Height);
+    }
+
+    private void OpenSshWorkspace(ISshWorkspaceSession session)
+    {
+        void ShowWindow()
+        {
+            if (_closed || IsDisposed || Disposing) { session.Dispose(); return; }
+            CoreWebView2Environment? environment = _environment;
+            if (environment is null) { session.Dispose(); throw new InvalidOperationException("界面运行时尚未就绪。"); }
+            var form = new SshWorkspaceForm(session, environment, _backend.Log);
+            lock (_sshWindows) _sshWindows.Add(form);
+            form.FormClosed += (_, _) => { lock (_sshWindows) _sshWindows.Remove(form); };
+            form.Show(this);
+            _backend.Log("SSH WINDOW opened host=" + session.Host + " size=" + form.Width + "x" + form.Height);
+        }
+        if (InvokeRequired) BeginInvoke(new Action(ShowWindow));
+        else ShowWindow();
     }
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)

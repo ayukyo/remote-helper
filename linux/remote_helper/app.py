@@ -48,6 +48,19 @@ def find_ui_dir() -> Path:
     raise RuntimeError("找不到 Remote Helper 的界面资源（app/ui）。")
 
 
+def find_ssh_dir(ui_dir: Path | None = None) -> Path:
+    """Locate the shared xterm/SFTP assets bundled beside the main UI."""
+    ui_dir = ui_dir or find_ui_dir()
+    candidate = ui_dir.parent / "ssh"
+    if (candidate / "index.html").is_file() and (candidate / "workspace.js").is_file():
+        return candidate.resolve()
+    if os.environ.get("REMOTE_HELPER_SSH_DIR"):
+        candidate = Path(os.environ["REMOTE_HELPER_SSH_DIR"])
+        if (candidate / "index.html").is_file():
+            return candidate.resolve()
+    raise RuntimeError("找不到 SSH 工作台资源（app/ssh）。")
+
+
 def bridge_source() -> str:
     """JavaScript fetch shim.  Replies only arrive through __rhNativeResolve."""
     return r"""
@@ -124,11 +137,13 @@ class DesktopApp:
         self.window: Gtk.Window | None = None
         self.webview: WebKit2.WebView | None = None
         self._vnc_windows: dict[Gtk.Window, dict[str, object]] = {}
+        self._ssh_windows: dict[Gtk.Window, dict[str, object]] = {}
         self._closed = False
         self._startup_error: str | None = None
         try:
             self.backend = backend or Backend(provisioner=SshProvisioner)
             self.backend.log("WINDOW_OPEN")
+            self.backend.ssh_opener = self._open_ssh_workspace
             connector = getattr(self.backend, "adb_vnc", None)
             if connector is not None:
                 connector.opener = self._open_vnc_viewer
@@ -391,6 +406,215 @@ class DesktopApp:
         if "error" in result:
             raise RuntimeError("打开内置 VNC 远程桌面窗口失败：" + str(result["error"])) from result["error"]
 
+    def _open_ssh_workspace(self, record: dict, password: str) -> None:
+        """Create an independent terminal/SFTP window on the GTK thread."""
+        from .ssh_workspace import PythonSshWorkspace, SshEventRelay, SshKeyStore
+
+        done = threading.Event()
+        result: dict[str, BaseException] = {}
+
+        def create() -> bool:
+            window = None
+            try:
+                if self._closed or self.window is None:
+                    raise RuntimeError("主窗口已关闭，无法打开 SSH 工作台。")
+                ssh_dir = find_ssh_dir(self.ui_dir)
+                manager = WebKit2.UserContentManager()
+                holder: dict[str, object] = {}
+                manager.register_script_message_handler("remoteHelperSsh")
+
+                def on_message(_manager, js_result) -> None:
+                    entry = holder.get("entry")
+                    if isinstance(entry, dict):
+                        self._on_ssh_message(js_result, entry)
+
+                manager.connect("script-message-received::remoteHelperSsh", on_message)
+                post_source = (
+                    "(function(){'use strict';window.__rhSshPost=function(raw){"
+                    "window.webkit.messageHandlers.remoteHelperSsh.postMessage(String(raw));};})();"
+                )
+                manager.add_script(WebKit2.UserScript.new(
+                    post_source, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                    WebKit2.UserScriptInjectionTime.START, None, None,
+                ))
+                view = WebKit2.WebView.new_with_user_content_manager(manager)
+                settings = view.get_settings()
+                settings.set_enable_javascript(True)
+                settings.set_enable_developer_extras(os.environ.get("REMOTE_HELPER_DEVTOOLS") == "1")
+                for name, value in (("set_enable_media", False), ("set_enable_webgl", False),
+                                    ("set_allow_file_access_from_file_urls", False),
+                                    ("set_enable_back_forward_navigation_gestures", False)):
+                    setter = getattr(settings, name, None)
+                    if setter:
+                        try:
+                            setter(value)
+                        except Exception:
+                            pass
+                window = Gtk.Window(title="Remote Helper · SSH 工作台 · " + str(record.get("alias") or record.get("host")))
+                window.set_role("remote-helper-ssh")
+                window.set_icon_name("remote-helper")
+                window.set_default_size(1240, 810)
+                window.set_size_request(720, 480)
+                window.set_transient_for(self.window)
+                window.set_destroy_with_parent(True)
+                window.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+                window.add(view)
+                relay = SshEventRelay()
+                entry: dict[str, object] = {"window": window, "view": view, "session": None, "closed": False, "relay": relay}
+                holder["entry"] = entry
+                self._ssh_windows[window] = entry
+                backend = self.backend
+
+                def on_load_changed(webview, load_event) -> None:
+                    if webview is not view or load_event != WebKit2.LoadEvent.FINISHED:
+                        return
+                    if entry.get("closed"):
+                        return
+                    # A fast localhost/LAN SSH handshake can emit "ready" and
+                    # terminal output before the WebKit document has installed
+                    # __rhSshReceive. Release only after the scripts have loaded.
+                    for queued in relay.loaded():
+                        self._ssh_deliver(entry, queued)
+
+                view.connect("load-changed", on_load_changed)
+
+                def log_line(message: str) -> None:
+                    if backend is not None:
+                        try:
+                            backend.log(message)
+                        except Exception:
+                            pass
+
+                session = PythonSshWorkspace(
+                    str(record["host"]), str(record.get("username") or ""), password,
+                    Path(self.backend.data_dir) if self.backend is not None else Path.home() / ".local" / "share" / "remote-helper",
+                    lambda event: self._ssh_dispatch(entry, event), log_line,
+                    pick_upload=self._choose_ssh_upload, pick_download=self._choose_ssh_download,
+                    key_store=SshKeyStore(self.backend.data_dir) if self.backend is not None else None,
+                )
+                entry["session"] = session
+
+                def on_destroy(win) -> None:
+                    entry["closed"] = True
+                    relay.close()
+                    self._ssh_windows.pop(win, None)
+                    try:
+                        session.close()
+                    except Exception:
+                        traceback.print_exc()
+
+                window.connect("destroy", on_destroy)
+                window.show_all()
+                view.load_uri((ssh_dir / "index.html").as_uri())
+                log_line("SSH WINDOW opened host=%s" % record.get("host"))
+                session.start()
+            except BaseException as exc:
+                result["error"] = exc
+                if window is not None:
+                    self._ssh_windows.pop(window, None)
+                    try:
+                        window.destroy()
+                    except Exception:
+                        pass
+            finally:
+                done.set()
+            return False
+
+        GLib.idle_add(create)
+        if not done.wait(15.0):
+            raise RuntimeError("打开 SSH 工作台窗口超时。")
+        if "error" in result:
+            raise RuntimeError("打开 SSH 工作台失败：" + str(result["error"])) from result["error"]
+
+    def _ssh_dispatch(self, entry: dict, event: dict) -> None:
+        relay = entry.get("relay")
+        if relay is not None:
+            relay.deliver(event, lambda item: GLib.idle_add(self._ssh_deliver, entry, item))
+        else:
+            GLib.idle_add(self._ssh_deliver, entry, event)
+
+    def _ssh_deliver(self, entry: dict, event: dict) -> bool:
+        if entry.get("closed") or self._closed:
+            return False
+        view = entry.get("view")
+        if view is None:
+            return False
+        try:
+            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+            script = "window.__rhSshReceive(" + json.dumps(payload, ensure_ascii=True) + ");"
+            view.run_javascript(script, None, None, None)
+        except Exception:
+            pass
+        return False
+
+    def _on_ssh_message(self, js_result, entry: dict) -> None:
+        try:
+            value = js_result.get_js_value() if hasattr(js_result, "get_js_value") else js_result
+            raw = value.to_string()
+            if len(raw) > 1200000:
+                return
+            message = json.loads(raw) if isinstance(raw, str) else json.loads(raw.to_string())
+            session = entry.get("session")
+            if isinstance(message, dict) and session is not None and not entry.get("closed"):
+                session.handle(message)
+        except Exception:
+            traceback.print_exc()
+
+    def _choose_ssh_upload(self) -> list[str]:
+        done = threading.Event()
+        chosen: list[str] = []
+
+        def pick() -> bool:
+            dialog = None
+            try:
+                dialog = Gtk.FileChooserDialog(title="选择要上传到远端的文件", parent=self.window,
+                                               action=Gtk.FileChooserAction.OPEN)
+                dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                                   Gtk.STOCK_OPEN, Gtk.ResponseType.ACCEPT)
+                dialog.set_select_multiple(True)
+                if dialog.run() == Gtk.ResponseType.ACCEPT:
+                    chosen.extend(dialog.get_filenames())
+            except Exception:
+                traceback.print_exc()
+            finally:
+                if dialog is not None:
+                    dialog.destroy()
+                done.set()
+            return False
+
+        GLib.idle_add(pick)
+        done.wait(300.0)
+        return chosen
+
+    def _choose_ssh_download(self, default_name: str) -> str | None:
+        done = threading.Event()
+        chosen: list[str] = []
+
+        def pick() -> bool:
+            dialog = None
+            try:
+                dialog = Gtk.FileChooserDialog(title="选择下载文件的保存位置", parent=self.window,
+                                               action=Gtk.FileChooserAction.SAVE)
+                dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                                   Gtk.STOCK_SAVE, Gtk.ResponseType.ACCEPT)
+                dialog.set_do_overwrite_confirmation(True)
+                dialog.set_current_name(default_name)
+                if dialog.run() == Gtk.ResponseType.ACCEPT:
+                    filename = dialog.get_filename()
+                    if filename:
+                        chosen.append(filename)
+            except Exception:
+                traceback.print_exc()
+            finally:
+                if dialog is not None:
+                    dialog.destroy()
+                done.set()
+            return False
+
+        GLib.idle_add(pick)
+        done.wait(300.0)
+        return chosen[0] if chosen else None
+
     def _on_delete(self, *_args) -> bool:
         return False
 
@@ -404,6 +628,12 @@ class DesktopApp:
             except Exception:
                 pass
         self._vnc_windows.clear()
+        for window in list(self._ssh_windows):
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        self._ssh_windows.clear()
         if self.backend is not None:
             connector = getattr(self.backend, "adb_vnc", None)
             close_all = getattr(connector, "close_all", None)

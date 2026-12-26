@@ -200,6 +200,56 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("密码", err["error"]["message"])
 
+    def test_ssh_workspace_route_validation_credentials_and_errors(self):
+        secret = "ssh-route-test-pw"
+        status, created = self.request("POST", "/api/records", {
+            "alias": "ssh-live", "host": "192.0.2.47", "username": "orbbec", "password": secret,
+        })
+        self.assertEqual(status, 201)
+        rid = created["record"]["id"]
+        opened = []
+        self.backend.ssh_opener = lambda record, password: opened.append((record, password))
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result), (200, {"ok": True}))
+        self.assertEqual(len(opened), 1)
+        session_record, session_password = opened.pop()
+        self.assertEqual((session_record["id"], session_password), (rid, secret))
+        self.assertNotIn(secret, self.backend.log_path.read_text(encoding="utf-8"))
+
+        self.backend.ssh_opener = None
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result["error"]["code"]), (409, "SSH_UI_UNAVAILABLE"))
+        self.assertEqual(opened, [])
+
+        self.backend.ssh_opener = lambda record, password: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result["error"]["code"]), (500, "SSH_WORKSPACE_FAILED"))
+        self.assertNotIn(secret, json.dumps(result))
+        self.assertNotIn("private opener failure", json.dumps(result))
+        logs = self.backend.log_path.read_text(encoding="utf-8")
+        self.assertNotIn(secret, logs)
+        self.assertNotIn("private opener failure", logs)
+        self.assertIn("SSH_WINDOW_FAILED type=RuntimeError", logs)
+
+        status, created = self.request("POST", "/api/records", {
+            "alias": "ssh-no-password", "host": "192.0.2.48", "username": "orbbec",
+        })
+        self.assertEqual(status, 201)
+        rid = created["record"]["id"]
+        self.backend.ssh_opener = lambda record, password: opened.append(record)
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
+        status, created = self.request("POST", "/api/records", {
+            "alias": "rk-only", "kind": "adb-vnc", "host": "0123456789ABCDEF",
+        })
+        self.assertEqual(status, 201)
+        rid = created["record"]["id"]
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result["error"]["code"]), (409, "SSH_RDP_ONLY"))
+        status, result = self.request("POST", "/api/records/missing/ssh-workspace")
+        self.assertEqual((status, result["error"]["code"]), (404, "NOT_FOUND"))
+        self.assertEqual(opened, [])
+
 
 class RdpTests(unittest.TestCase):
     def test_arguments_and_ipv6(self):

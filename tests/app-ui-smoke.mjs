@@ -21,7 +21,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
@@ -100,6 +100,18 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     if (method === 'GET' && url === '/api/statuses') {
       if (store.failStatuses) return fail(503, 'STATUS_UNAVAILABLE', '状态检查暂时不可用');
       return reply(200, { ok: true, intervalSeconds: 60, statuses: store.records.map(r => ({ id: r.id, status: store.statusMap[r.id] || 'online' })) });
+    }
+    m = /^\/api\/records\/([^/]+)\/ssh-workspace$/.exec(url);
+    if (method === 'POST' && m) {
+      const id = decodeURIComponent(m[1]);
+      const record = store.records.find(r => r.id === id);
+      store.actionCalls.push({ method, url, id, action: 'workspace', body: clone(body) });
+      if (!record) return fail(404, 'NOT_FOUND', 'No such record');
+      if (record.kind === 'adb-vnc') return fail(409, 'SSH_RDP_ONLY', 'SSH workspace is for RDP records');
+      if (!record.username || !record.hasPassword) return fail(409, 'SSH_CREDENTIALS_MISSING', 'Saved SSH credentials required');
+      if (store.sshDelay) await new Promise(resolve => setTimeout(resolve, store.sshDelay));
+      if (store.sshFail) return fail(store.sshFail.status || 502, store.sshFail.code || 'SSH_AUTH_FAILED', store.sshFail.message || 'SSH sign-in failed (mock)');
+      return reply(200, { ok: true });
     }
     m = /^\/api\/records\/([^/]+)\/(screenshot|reboot)$/.exec(url);
     if (method === 'POST' && m) {
@@ -1535,7 +1547,7 @@ async function main() {
     await click(c, '.card[data-id="seed-orin-nx"] [data-action="screenshot"]');
     await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('截图失败'))`, 'screenshot failure toast');
     assert.match(await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('截图失败')).innerText`), /远端截图失败（模拟）/);
-    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn')).every(b => !b.disabled)`, 'buttons restored after screenshot failure');
+    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => !b.disabled)`, 'buttons restored after screenshot failure');
     assert.equal(await ev(c, `document.querySelector('#screenshot-layer').classList.contains('open')`), false, '失败时不展示旧或伪造预览');
   });
 
@@ -1577,7 +1589,7 @@ async function main() {
     const sent = await ev(c, `window.__mock.actionCalls`);
     assert.deepEqual(sent, [{ method: 'POST', url: '/api/records/seed-perception/reboot', id: 'seed-perception', action: 'reboot', body: { confirmed: true } }], '只发送一次明确确认，未误操作其他设备');
     assert.match(await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('已发送重启请求')).innerText`), /192\.0\.2\.82/);
-    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn')).every(b => !b.disabled)`, 'buttons restored after reboot sent');
+    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => !b.disabled)`, 'buttons restored after reboot sent');
 
     await ev(c, `window.__mock.rebootDelay = 0; window.__mock.rebootFail = { status: 500, code: 'REBOOT_FAILED', message: '重启请求失败（模拟）' }`);
     await click(c, '.card[data-id="seed-win-build"] [data-action="reboot"]');
@@ -1586,8 +1598,36 @@ async function main() {
     await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('重启失败'))`, 'reboot failure toast');
     assert.match(await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('重启失败')).innerText`), /重启请求失败（模拟）/);
     await waitFor(c, `!document.querySelector('#reboot-layer').classList.contains('open')`, 'failed reboot dialog dismissed');
-    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn')).every(b => !b.disabled)`, 'buttons restored after reboot failure');
+    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => !b.disabled)`, 'buttons restored after reboot failure');
     assert.equal(await actions(), 2, '失败后未自动重试或向其他设备发送请求');
+  });
+
+  await scenario('SSH workspace: credentials guard, single request, operation lock and failure recovery', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'workspace cards');
+    const ssh = id => `.card[data-id="${id}"] [data-action="workspace"]`;
+    assert.equal(await ev(c, `document.querySelector('${ssh('seed-agx-eval')}').disabled`), true, 'workspace needs saved username and password');
+    assert.equal(await ev(c, `document.querySelector('${ssh('seed-orin-nx')}').disabled`), false, 'saved credentials enable workspace');
+    await ev(c, `window.__mock.sshDelay = 300`);
+    await click(c, ssh('seed-orin-nx'));
+    await waitFor(c, `window.__mock.actionCalls.length === 1`, 'workspace request sent');
+    await ev(c, `(() => { for (const id of ['seed-perception', 'seed-win-build']) document.querySelector('.card[data-id="' + id + '"] [data-action="workspace"]').click(); return true; })()`);
+    const pending = await ev(c, `({
+      opening: !!document.querySelector('${ssh('seed-orin-nx')} .spin'),
+      calls: window.__mock.actionCalls.length,
+      locked: Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"], .op-btn[data-action="workspace"]')).every(b => b.disabled || b.closest('.card').dataset.id === 'seed-agx-eval')
+    })`);
+    assert.deepEqual(pending, { opening: true, calls: 1, locked: true }, 'opening workspace locks remote actions and sends one request');
+    assert.deepEqual(await ev(c, `window.__mock.actionCalls`), [{ method: 'POST', url: '/api/records/seed-orin-nx/ssh-workspace', id: 'seed-orin-nx', action: 'workspace', body: {} }], 'only selected record receives workspace request');
+    await waitFor(c, `!document.querySelector('${ssh('seed-orin-nx')} .spin') && !document.querySelector('${ssh('seed-orin-nx')}').disabled`, 'workspace button restored after success');
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => !b.disabled)`), true, 'remote actions restored after workspace success');
+    await ev(c, `window.__mock.sshDelay = 0; window.__mock.sshFail = { status: 502, code: 'SSH_AUTH_FAILED', message: 'SSH sign-in failed (mock)' }`);
+    await click(c, ssh('seed-perception'));
+    await waitFor(c, `window.__mock.actionCalls.length === 2`, 'workspace failure request sent');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).length > 0`, 'workspace failure toast');
+    await waitFor(c, `!document.querySelector('${ssh('seed-perception')} .spin') && !document.querySelector('${ssh('seed-perception')}').disabled`, 'workspace restored after failure');
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => !b.disabled)`), true, 'remote actions restored after workspace failure');
+    assert.equal(await ev(c, `window.__mock.actionCalls.length`), 2, 'workspace failure is not retried or sent to another host');
   });
 
   // Screenshot of the actual production workspace (with mock data only, no passwords).

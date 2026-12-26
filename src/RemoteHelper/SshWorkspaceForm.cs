@@ -1,0 +1,425 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace RemoteHelper;
+
+/// <summary>独立 SSH 终端 + SFTP 文件窗口。静态页面由虚拟 HTTPS 源内嵌应答，不开放本地端口。</summary>
+internal sealed class SshWorkspaceForm : Form
+{
+    internal const string VirtualHost = "ssh.remote-helper.local";
+    private readonly ISshWorkspaceSession _session;
+    private readonly CoreWebView2Environment _environment;
+    private readonly Action<string> _log;
+    private readonly WebView2 _webView;
+    private bool _closed;
+    private bool _transferBusy;
+    private bool _terminalStarted;
+
+    public SshWorkspaceForm(ISshWorkspaceSession session, CoreWebView2Environment environment, Action<string> log)
+    {
+        _session = session;
+        _environment = environment;
+        _log = log;
+        using (var iconBytes = new MemoryStream(EmbeddedAssets.ReadApplicationIcon(), writable: false))
+        using (var source = new Icon(iconBytes))
+            Icon = (Icon)source.Clone();
+        Text = "Remote Helper · SSH 工作台 · " + session.Alias;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Color.FromArgb(17, 23, 31);
+        MinimumSize = new Size(900, 600);
+        Size = new Size(1320, 830);
+        WindowCorners.Apply(this, 24);
+        _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(17, 23, 31) };
+        Controls.Add(_webView);
+        _session.Output += OnOutput;
+        _session.ShellClosed += OnShellClosed;
+        Shown += async (_, _) => await InitializeAsync();
+        FormClosing += (_, _) => _closed = true;
+        FormClosed += (_, _) =>
+        {
+            _closed = true;
+            _session.Output -= OnOutput;
+            _session.ShellClosed -= OnShellClosed;
+            try { _session.Dispose(); } catch { }
+            try { _webView.Dispose(); } catch { }
+            _log("SSH WINDOW closed host=" + _session.Host);
+        };
+    }
+
+    public void RequestClose()
+    {
+        try
+        {
+            if (_closed || IsDisposed || Disposing) return;
+            if (InvokeRequired) { BeginInvoke(new Action(RequestClose)); return; }
+            Close();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    private static bool IsAllowed(string uri)
+    {
+        return Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed) &&
+               string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(parsed.Host, VirtualHost, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task InitializeAsync()
+    {
+        try
+        {
+            if (!EmbeddedAssets.HasSsh) throw new InvalidOperationException("程序内嵌的 SSH 工作台资源不完整，请重新下载完整的 RemoteHelper.exe。");
+            await _webView.EnsureCoreWebView2Async(_environment);
+            if (_closed || IsDisposed) return;
+            CoreWebView2 core = _webView.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = string.Equals(Environment.GetEnvironmentVariable("REMOTE_HELPER_DEVTOOLS"), "1", StringComparison.Ordinal);
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsPinchZoomEnabled = false;
+            core.Settings.IsSwipeNavigationEnabled = false;
+            core.NewWindowRequested += (_, e) => { e.Handled = true; };
+            core.PermissionRequested += (_, e) => { e.State = CoreWebView2PermissionState.Deny; };
+            core.ContextMenuRequested += (_, e) => { e.Handled = true; };
+            core.NavigationStarting += (_, e) => { if (!IsAllowed(e.Uri)) e.Cancel = true; };
+            core.FrameNavigationStarting += (_, e) => { if (!IsAllowed(e.Uri)) e.Cancel = true; };
+            core.AddWebResourceRequestedFilter("https://" + VirtualHost + "/*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+            core.WebResourceRequested += OnWebResourceRequested;
+            core.WebMessageReceived += OnWebMessageReceived;
+            core.NavigationCompleted += (_, e) =>
+            {
+                if (e.IsSuccess) { _log("SSH WINDOW ready host=" + _session.Host); return; }
+                _log("SSH WINDOW navigation failed status=" + e.WebErrorStatus);
+                if (_closed || IsDisposed) return;
+                MessageBox.Show(this, "内置 SSH 工作台页面加载失败（" + e.WebErrorStatus + "）。\r\n请关闭此窗口后重试。", "Remote Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                RequestClose();
+            };
+            core.Navigate("https://" + VirtualHost + "/index.html");
+        }
+        catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or COMException or InvalidOperationException or ObjectDisposedException)
+        {
+            _log("SSH WINDOW init failed: " + ex.GetType().Name);
+            if (_closed || IsDisposed) return;
+            MessageBox.Show(this, "无法启动内置 SSH 工作台窗口。\r\n\r\n" + ex.Message, "Remote Helper", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            RequestClose();
+        }
+    }
+
+    private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        try
+        {
+            var uri = new Uri(e.Request.Uri);
+            if (!IsAllowed(uri.AbsoluteUri)) return;
+            if (!string.Equals(e.Request.Method, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                Respond(e, Array.Empty<byte>(), 405, "Method Not Allowed", "Allow: GET\r\nContent-Type: text/plain; charset=utf-8\r\n");
+                return;
+            }
+            if (!EmbeddedAssets.TryGetSsh(uri.AbsolutePath, out byte[] payload, out string contentType))
+            {
+                Respond(e, Encoding.UTF8.GetBytes("Not Found"), 404, "Not Found", "Content-Type: text/plain; charset=utf-8\r\n");
+                return;
+            }
+            string security = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n";
+            if (contentType.StartsWith("text/html", StringComparison.Ordinal))
+                security += "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
+            Respond(e, payload, 200, "OK", "Content-Type: " + contentType + "\r\n" + security);
+        }
+        catch (Exception ex) when (ex is UriFormatException or COMException or ObjectDisposedException or InvalidOperationException or ArgumentException)
+        {
+            _log("SSH RESOURCE error: " + ex.GetType().Name);
+        }
+    }
+
+    private void Respond(CoreWebView2WebResourceRequestedEventArgs e, byte[] payload, int status, string reason, string headers)
+    {
+        var stream = new MemoryStream(payload, writable: false);
+        e.Response = _environment.CreateWebResourceResponse(stream, status, reason, headers);
+    }
+
+    private void OnOutput(byte[] chunk)
+    {
+        Dispatch(() => Post(new { t = "output", d = Convert.ToBase64String(chunk) }));
+    }
+
+    private void OnShellClosed(string state, string message)
+    {
+        Dispatch(() => Post(new { t = "shell", state, message }));
+    }
+
+    private static string ReadText(JsonElement root, string name)
+        => root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+    private static bool ReadFlag(JsonElement root, string name)
+        => root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.True;
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(e.WebMessageAsJson);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+            string type = ReadText(root, "t");
+            string id = ReadText(root, "id");
+            bool live = id.Length is > 0 and <= 64;
+            switch (type)
+            {
+                case "init":
+                    if (_terminalStarted) return;
+                    _terminalStarted = true;
+                    int cols = root.TryGetProperty("cols", out JsonElement c) && c.TryGetInt32(out int cv) ? cv : 100;
+                    int rows = root.TryGetProperty("rows", out JsonElement r) && r.TryGetInt32(out int rv) ? rv : 30;
+                    Post(new { t = "ready", host = _session.Host, alias = _session.Alias, username = _session.Username, home = _session.Home });
+                    _ = StartTerminalAsync(cols, rows);
+                    return;
+                case "input":
+                {
+                    if (ReadText(root, "d").Length is 0 or > 262144) return;
+                    byte[] input;
+                    try { input = Convert.FromBase64String(ReadText(root, "d")); }
+                    catch (FormatException) { LogRejected("input"); return; }
+                    _ = SendInputAsync(input);
+                    return;
+                }
+                case "resize":
+                    if (root.TryGetProperty("cols", out JsonElement rc) && rc.TryGetInt32(out int rcols) &&
+                        root.TryGetProperty("rows", out JsonElement rr) && rr.TryGetInt32(out int rrows))
+                        _session.ResizeTerminal(rcols, rrows);
+                    return;
+                case "list":
+                    if (!live) return;
+                    _ = QueryAsync(id, "list", () => _session.ListAsync(ReadText(root, "path"), CancellationToken.None));
+                    return;
+                case "mkdir":
+                    if (!live) return;
+                    _ = ActionAsync(id, () => _session.MakeDirectoryAsync(ReadText(root, "path"), ReadText(root, "name"), CancellationToken.None));
+                    return;
+                case "rename":
+                    if (!live) return;
+                    _ = ActionAsync(id, () => _session.RenameAsync(ReadText(root, "path"), ReadText(root, "newName"), CancellationToken.None));
+                    return;
+                case "delete":
+                    if (!live) return;
+                    _ = ActionAsync(id, () => _session.DeleteAsync(ReadText(root, "path"), ReadFlag(root, "recursive"), CancellationToken.None));
+                    return;
+                case "upload":
+                    if (live) PickUploads(id, ReadText(root, "path"), ReadText(root, "lang"));
+                    return;
+                case "download":
+                    if (live) PickDownload(id, ReadText(root, "path"), ReadText(root, "lang"));
+                    return;
+                case "cancel-transfer":
+                    _session.CancelTransfer();
+                    if (live) Reply(id, new { canceled = true });
+                    return;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ObjectDisposedException or COMException)
+        {
+            _log("SSH MESSAGE error: " + ex.GetType().Name);
+        }
+    }
+
+    private void LogRejected(string what) => _log("SSH rejected malformed " + what);
+
+    private async Task StartTerminalAsync(int cols, int rows)
+    {
+        try
+        {
+            await _session.StartTerminalAsync(cols, rows, CancellationToken.None);
+            Dispatch(() => Post(new { t = "shell", state = "open", message = "" }));
+        }
+        catch (Exception ex) when (ex is SshWorkspaceException or InvalidOperationException or ObjectDisposedException)
+        {
+            _terminalStarted = false;
+            string message = ex is SshWorkspaceException ? ex.Message : "SSH 终端启动失败。";
+            _log("SSH terminal start failed type=" + ex.GetType().Name);
+            Dispatch(() => Post(new { t = "shell", state = "error", message }));
+        }
+    }
+
+    private async Task SendInputAsync(byte[] input)
+    {
+        try { await _session.SendInputAsync(input, CancellationToken.None); }
+        catch (Exception ex) when (ex is SshWorkspaceException or InvalidOperationException or ObjectDisposedException)
+        {
+            string message = ex is SshWorkspaceException ? ex.Message : "SSH 终端写入失败。";
+            Dispatch(() => Post(new { t = "shell", state = "error", message }));
+        }
+    }
+
+    private async Task QueryAsync<T>(string id, string kind, Func<Task<T>> action)
+    {
+        try { Reply(id, (object?)await action() ?? new { }); }
+        catch (Exception ex) when (ex is SshWorkspaceException or InvalidOperationException or ObjectDisposedException or UnauthorizedAccessException or IOException)
+        {
+            ReplyError(id, ex);
+        }
+    }
+
+    private async Task ActionAsync(string id, Func<Task> action)
+    {
+        try { await action(); Reply(id, new { }); }
+        catch (Exception ex) when (ex is SshWorkspaceException or InvalidOperationException or ObjectDisposedException or UnauthorizedAccessException or IOException)
+        {
+            ReplyError(id, ex);
+        }
+    }
+
+    private void PickUploads(string id, string remoteDirectory, string lang)
+    {
+        if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在传输，请等待完成或先取消。"), true); return; }
+        bool english = lang.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+        using var dialog = new OpenFileDialog
+        {
+            Multiselect = true,
+            CheckFileExists = true,
+            Title = english ? "Choose files to upload" : "选择要上传到远端的文件",
+            Filter = english ? "All files (*.*)|*.*" : "所有文件 (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.FileNames.Length == 0)
+        {
+            Reply(id, new { canceled = true, files = 0 });
+            return;
+        }
+        Reply(id, new { canceled = false, files = dialog.FileNames.Length });
+        _ = RunUploadsAsync(dialog.FileNames, remoteDirectory);
+    }
+
+    private void PickDownload(string id, string remotePath, string lang)
+    {
+        if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在传输，请等待完成或先取消。"), true); return; }
+        string name = remotePath.TrimEnd('/');
+        int slash = name.LastIndexOf('/');
+        if (slash >= 0) name = name[(slash + 1)..];
+        foreach (char bad in Path.GetInvalidFileNameChars()) name = name.Replace(bad, '_');
+        if (name.Length == 0 || name == "." || name == "..") name = "download";
+        using var dialog = new SaveFileDialog
+        {
+            OverwritePrompt = true,
+            AddExtension = false,
+            FileName = name,
+            Title = lang.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "Save remote file as" : "选择远端文件的保存位置"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
+        {
+            Reply(id, new { canceled = true });
+            return;
+        }
+        string localPath = dialog.FileName;
+        Reply(id, new { canceled = false, name });
+        _ = RunDownloadAsync(remotePath, localPath);
+    }
+
+    private void EmitTransfer(SshTransferProgress p)
+    {
+        Dispatch(() => Post(new { t = "transfer", p.Id, p.Direction, p.State, p.Name, p.RemotePath, p.Total, p.Done, p.Message }));
+    }
+
+    private async Task RunUploadsAsync(string[] localPaths, string remoteDirectory)
+    {
+        _transferBusy = true;
+        try
+        {
+            foreach (string path in localPaths)
+            {
+                CancellationToken token = _session.BeginTransfer();
+                string tid = Guid.NewGuid().ToString("N");
+                try
+                {
+                    await Task.Run(() => _session.UploadAsync(path, remoteDirectory, tid, EmitTransfer, token));
+                }
+                catch (OperationCanceledException)
+                {
+                    EmitTransfer(new SshTransferProgress { Id = tid, Direction = "upload", State = "canceled", Name = Path.GetFileName(path), RemotePath = remoteDirectory });
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    string message = ErrorMessage(ex, "上传");
+                    _log("SSH upload failed type=" + ex.GetType().Name + " code=" + (ex as SshWorkspaceException)?.Code);
+                    EmitTransfer(new SshTransferProgress { Id = tid, Direction = "upload", State = "failed", Name = Path.GetFileName(path), RemotePath = remoteDirectory, Message = message });
+                }
+                finally { _session.EndTransfer(); }
+                if (_closed) break;
+            }
+        }
+        finally { _transferBusy = false; }
+    }
+
+    private async Task RunDownloadAsync(string remotePath, string localPath)
+    {
+        _transferBusy = true;
+        CancellationToken token = _session.BeginTransfer();
+        string tid = Guid.NewGuid().ToString("N");
+        try
+        {
+            await Task.Run(() => _session.DownloadAsync(remotePath, localPath, tid, EmitTransfer, token));
+        }
+        catch (OperationCanceledException)
+        {
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "download", State = "canceled", Name = Path.GetFileName(localPath), RemotePath = remotePath });
+        }
+        catch (Exception ex)
+        {
+            string message = ErrorMessage(ex, "下载");
+            _log("SSH download failed type=" + ex.GetType().Name + " code=" + (ex as SshWorkspaceException)?.Code);
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "download", State = "failed", Name = Path.GetFileName(localPath), RemotePath = remotePath, Message = message });
+        }
+        finally
+        {
+            _session.EndTransfer();
+            _transferBusy = false;
+        }
+    }
+
+    private static string ErrorMessage(Exception ex, string action)
+        => ex is SshWorkspaceException workspace ? workspace.Message : action + "失败，请检查远端连接与本地文件权限。";
+
+    private void Reply(string id, object result)
+    {
+        Post(new { t = "reply", id, ok = true, result });
+    }
+
+    private void ReplyError(string id, Exception ex, bool preDialog = false)
+    {
+        SshWorkspaceException error = ex as SshWorkspaceException ?? new SshWorkspaceException("SSH_OPERATION_FAILED", "远端操作失败，请重试。");
+        if (!preDialog) _log("SSH request failed code=" + error.Code);
+        Post(new { t = "reply", id, ok = false, error = new { code = error.Code, message = error.Message } });
+    }
+
+    private void Dispatch(Action action)
+    {
+        if (_closed || IsDisposed || Disposing) return;
+        try
+        {
+            if (InvokeRequired) BeginInvoke(action);
+            else action();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    private void Post(object payload)
+    {
+        if (_closed || IsDisposed || Disposing) return;
+        try
+        {
+            CoreWebView2? core = _webView.CoreWebView2;
+            if (core is null) return;
+            core.PostWebMessageAsJson(JsonSerializer.Serialize(payload, SshWorkspaceJson.Options));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or COMException)
+        {
+            _log("SSH message post failed: " + ex.GetType().Name);
+        }
+    }
+}

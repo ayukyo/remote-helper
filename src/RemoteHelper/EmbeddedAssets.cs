@@ -31,6 +31,17 @@ internal static class EmbeddedAssets
         }
         return map;
     });
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> SshNames = new(() =>
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        const string sshPrefix = Prefix + "ssh.";
+        foreach (string fullName in Assembly.GetManifestResourceNames())
+        {
+            if (!fullName.StartsWith(sshPrefix, StringComparison.Ordinal)) continue;
+            map[fullName[sshPrefix.Length..].Replace('\\', '/')] = fullName;
+        }
+        return map;
+    });
 
     private static byte[] ReadBytes(string name)
     {
@@ -75,6 +86,41 @@ internal static class EmbeddedAssets
                                  VncNames.Value.ContainsKey("viewer.js") &&
                                  VncNames.Value.ContainsKey("viewer.css") &&
                                  VncNames.Value.ContainsKey("core/rfb.js");
+
+    public static bool HasSsh => SshNames.Value.ContainsKey("index.html") &&
+                                 SshNames.Value.ContainsKey("workspace.js") &&
+                                 SshNames.Value.ContainsKey("workspace.css") &&
+                                 SshNames.Value.ContainsKey("vendor/xterm/xterm.js") &&
+                                 SshNames.Value.ContainsKey("vendor/xterm/xterm.css") &&
+                                 SshNames.Value.ContainsKey("vendor/xterm/addon-fit.js");
+
+    /// <summary>只应答随程序发布的固定 SSH 工作台资源；不读取磁盘页面，不允许路径穿越。</summary>
+    public static bool TryGetSsh(string relativePath, out byte[] payload, out string contentType)
+    {
+        string relative = (relativePath ?? string.Empty).Replace('\\', '/').TrimStart('/');
+        contentType = relative.ToLowerInvariant() switch
+        {
+            var path when path.EndsWith(".html", StringComparison.Ordinal) => "text/html; charset=utf-8",
+            var path when path.EndsWith(".js", StringComparison.Ordinal) => "text/javascript; charset=utf-8",
+            var path when path.EndsWith(".css", StringComparison.Ordinal) => "text/css; charset=utf-8",
+            var path when path.EndsWith(".txt", StringComparison.Ordinal) => "text/plain; charset=utf-8",
+            _ => string.Empty,
+        };
+        if (relative.Length == 0 || contentType.Length == 0 || relative.Contains("..", StringComparison.Ordinal) ||
+            relative.Contains("//", StringComparison.Ordinal) || relative.Contains(':') ||
+            !SshNames.Value.TryGetValue(relative, out string? resourceName))
+        {
+            payload = Array.Empty<byte>();
+            contentType = string.Empty;
+            return false;
+        }
+        using Stream? stream = Assembly.GetManifestResourceStream(resourceName);
+        if (stream is null) { payload = Array.Empty<byte>(); contentType = string.Empty; return false; }
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        payload = buffer.ToArray();
+        return true;
+    }
 
     /// <summary>
     /// 只提供随程序内嵌的固定 viewer/noVNC 资源；拒绝目录遍历、查询串或未知扩展名。

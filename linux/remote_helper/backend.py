@@ -43,7 +43,7 @@ def _open_external(url: str) -> None:
 
 _HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
 _ADB_SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
-_RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect|screenshot|reboot))?$")
+_RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect|screenshot|reboot|ssh-workspace))?$")
 _PREPARE_ROUTE = re.compile(r"^/api/prepares/([^/]+)$")
 
 
@@ -108,7 +108,8 @@ class Backend:
                  opener: Any = None, adb_vnc: Any = None, discovery: Any = None,
                  device_actions: Any = None,
                  update_feed: Callable[[], str] | None = None,
-                 status_probe: Callable[[str, int], bool] | None = None):
+                 status_probe: Callable[[str, int], bool] | None = None,
+                 ssh_opener: Any = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -128,6 +129,7 @@ class Backend:
         self.vault = vault or SecretVault(self.data_dir, vault_mode)
         self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
         self.opener = opener or _open_external
+        self.ssh_opener = ssh_opener
         self.update_feed = update_feed or updater.fetch_latest_release
         self._update_gate = threading.Lock()
         self._verified_release_url: str | None = None
@@ -636,6 +638,26 @@ class Backend:
         if match:
             record_id = urllib.parse.unquote(match.group(1))
             action = match.group(2) or ""
+            if method == "POST" and action == "ssh-workspace":
+                with self._gate:
+                    record = self._find(record_id)
+                    if record.get("kind", RDP_KIND) != RDP_KIND:
+                        raise BackendError(409, "SSH_RDP_ONLY", "SSH 终端与文件互传用于远程桌面连接；RK 远程桌面请使用 USB 预览。")
+                    if not str(record.get("username") or "").strip() or not record.get("secret"):
+                        raise BackendError(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要已保存用户名和密码的远程桌面连接。")
+                    password = self._password(record)
+                    session_record = dict(record)
+                if self.ssh_opener is None:
+                    raise BackendError(409, "SSH_UI_UNAVAILABLE", "当前客户端未启用 SSH 工作台。")
+                try:
+                    self.ssh_opener(session_record, password)
+                except BackendError:
+                    raise
+                except Exception as exc:
+                    self.log("SSH_WINDOW_FAILED type=%s" % type(exc).__name__)
+                    raise BackendError(500, "SSH_WORKSPACE_FAILED", "无法打开 SSH 工作台，请稍后重试。") from exc
+                self.log("SSH_WINDOW record=%s" % record_id)
+                return _json(200, {"ok": True})
             with self._gate:
                 if method == "PUT" and not action:
                     record = self._update(record_id, body)
