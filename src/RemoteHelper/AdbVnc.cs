@@ -77,6 +77,7 @@ internal sealed class AdbVncConnector : IDisposable
     private readonly string _dataDir;
     private readonly string? _adbPathOverride;
     private readonly Func<string, IReadOnlyList<string>, int, AdbCommandResult> _runner;
+    private readonly Func<string, IReadOnlyList<string>, int, byte[]>? _binaryRunner;
     private readonly object _gate = new();
     private readonly List<AdbVncSession> _sessions = new();
     private bool _disposed;
@@ -86,11 +87,50 @@ internal sealed class AdbVncConnector : IDisposable
         _ => throw new AdbVncException(503, "VNC_VIEWER_FAILED", "内置 VNC 远程桌面窗口当前不可用，请重启 Remote Helper 后重试。");
 
     public AdbVncConnector(string dataDir, string? adbPathOverride = null,
-        Func<string, IReadOnlyList<string>, int, AdbCommandResult>? runner = null)
+        Func<string, IReadOnlyList<string>, int, AdbCommandResult>? runner = null,
+        Func<string, IReadOnlyList<string>, int, byte[]>? binaryRunner = null)
     {
         _dataDir = dataDir;
         _adbPathOverride = adbPathOverride;
         _runner = runner ?? RunProcess;
+        _binaryRunner = binaryRunner;
+    }
+
+    /// <summary>读取已选中 USB 序列号的设备帧缓冲，不在本机落盘或开启端口。</summary>
+    public byte[] CaptureScreen(string serial)
+    {
+        lock (_gate)
+        {
+            if (_disposed) throw new AdbVncException(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法获取设备屏幕。");
+            string adb = ResolveAdb();
+            AdbCommandResult state = Execute(adb, new[] { "-s", serial, "get-state" }, 15000, "读取 ADB 设备状态");
+            if (state.ExitCode != 0 || FirstLine(state.StdOut) != "device")
+                throw ClassifyStateFailure(serial, FirstLine(state.StdErr + "\n" + state.StdOut));
+            string[] args = { "-s", serial, "exec-out", "screencap", "-p" };
+            byte[] bytes;
+            try { bytes = (_binaryRunner ?? RunBinaryProcess)(adb, args, 30000); }
+            catch (AdbVncException) { throw; }
+            catch { throw new AdbVncException(502, "ADB_SCREENSHOT_FAILED", "无法读取 RK 设备屏幕，请检查 USB 连接后重试。"); }
+            if (bytes.Length < 24 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47)
+                throw new AdbVncException(502, "ADB_SCREENSHOT_FAILED", "RK 设备返回的截图数据无效，请确认设备已解锁且屏幕可用后重试。");
+            return bytes;
+        }
+    }
+
+    /// <summary>请求已选中 USB 序列号的 RK 设备重启；调用方必须事先获得用户确认。</summary>
+    public void Reboot(string serial)
+    {
+        lock (_gate)
+        {
+            if (_disposed) throw new AdbVncException(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法重启设备。");
+            string adb = ResolveAdb();
+            AdbCommandResult state = Execute(adb, new[] { "-s", serial, "get-state" }, 15000, "读取 ADB 设备状态");
+            if (state.ExitCode != 0 || FirstLine(state.StdOut) != "device")
+                throw ClassifyStateFailure(serial, FirstLine(state.StdErr + "\n" + state.StdOut));
+            AdbCommandResult result = Execute(adb, new[] { "-s", serial, "reboot" }, 15000, "发送重启请求");
+            if (result.ExitCode != 0)
+                throw new AdbVncException(502, "ADB_REBOOT_FAILED", "RK 设备未接受重启请求，请确认 USB 连接后重试。");
+        }
     }
 
     internal AdbCommandResult DiscoveryExecute(IReadOnlyList<string> args, int timeoutMs, string action)
@@ -99,6 +139,26 @@ internal sealed class AdbVncConnector : IDisposable
         {
             if (_disposed) throw new AdbVncException(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法扫描 USB 设备。");
             return Execute(ResolveAdb(), args, timeoutMs, action);
+        }
+    }
+
+    /// <summary>低频在线检测：只读取 ADB 状态，不创建转发、不连接 VNC。</summary>
+    public string ProbeState(string serial)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return "unknown";
+            try
+            {
+                AdbCommandResult state = Execute(ResolveAdb(), new[] { "-s", serial, "get-state" }, 1500, "读取在线状态");
+                if (state.ExitCode == 0 && FirstLine(state.StdOut) == "device") return "online";
+                string detail = (state.StdErr + "\n" + state.StdOut).ToLowerInvariant();
+                if (detail.Contains("unauthorized", StringComparison.Ordinal)) return "unauthorized";
+                if (detail.Contains("offline", StringComparison.Ordinal) || detail.Contains("not found", StringComparison.Ordinal) ||
+                    detail.Contains("no devices", StringComparison.Ordinal)) return "offline";
+                return "unknown";
+            }
+            catch { return "unknown"; }
         }
     }
 
@@ -365,5 +425,27 @@ internal sealed class AdbVncConnector : IDisposable
         }
         Task.WaitAll(new Task[] { stdout, stderr }, 5000);
         return new AdbCommandResult(process.ExitCode, (stdout.Result ?? string.Empty).Trim(), (stderr.Result ?? string.Empty).Trim());
+    }
+
+    private static byte[] RunBinaryProcess(string adb, IReadOnlyList<string> args, int timeoutMs)
+    {
+        var start = new ProcessStartInfo
+        {
+            FileName = adb, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = false,
+        };
+        foreach (string arg in args) start.ArgumentList.Add(arg);
+        using Process process = Process.Start(start) ?? throw new InvalidOperationException("adb 进程未能启动。");
+        using var output = new MemoryStream();
+        Task copy = process.StandardOutput.BaseStream.CopyToAsync(output);
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(timeoutMs))
+        {
+            try { process.Kill(true); } catch { }
+            throw new AdbVncException(504, "ADB_TIMEOUT", "ADB 截图超时，请检查 USB 连接后重试。");
+        }
+        Task.WaitAll(new Task[] { copy, error }, 5000);
+        if (process.ExitCode != 0) throw new IOException("adb screenshot failed");
+        return output.ToArray();
     }
 }

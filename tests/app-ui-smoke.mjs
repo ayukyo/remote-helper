@@ -4,7 +4,7 @@
 // so this checks UI state transitions and rendered results without opening RDP.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,7 +21,8 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
     discovery: { devices: [], warnings: [] }, discoveryCalls: 0, failDiscovery: null, discoveryDelay: 0,
@@ -54,7 +55,8 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     } catch (e) { return fail(404, 'WRONG_API_ORIGIN', 'API 地址无效。'); }
     let body = null;
     try { body = options && options.body ? JSON.parse(options.body) : null; } catch (e) { body = null; }
-    store.calls.push({ method, url, requestUrl: rawUrl, body: clone(body), token: headers['X-Remote-Helper-Token'] || '', credentials: options && options.credentials, cache: options && options.cache });
+    const call = { method, url, requestUrl: rawUrl, body: clone(body), token: headers['X-Remote-Helper-Token'] || '', credentials: options && options.credentials, cache: options && options.cache };
+    if (url === '/api/statuses') store.statusCalls.push(call); else store.calls.push(call);
     if (headers['X-Remote-Helper-Token'] !== expectedToken) return fail(401, 'UNAUTHORIZED', '会话令牌无效，请重新运行 RemoteHelper.exe。');
     if (store.failNext && store.failNext.method === method && new RegExp(store.failNext.pattern).test(String(url))) {
       const f = store.failNext; store.failNext = null;
@@ -80,17 +82,46 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
-      version: '1.11.1',
+      version: '1.12.0',
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
     if (method === 'GET' && url === '/api/update-check') {
       if (store.updateDelay) await new Promise(resolve => setTimeout(resolve, store.updateDelay));
       if (store.updateCheckFail) return fail(503, 'UPDATE_CHECK_FAILED', '更新服务暂时不可用。');
-      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.11.1', latestVersion: '1.12.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0' });
-      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.11.1', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
-      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.11.1', latestVersion: null, releaseUrl: null });
-      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.11.1', latestVersion: '1.11.1', releaseUrl: null });
+      if (store.update === 'available') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.0', latestVersion: '1.13.0', releaseUrl: 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0' });
+      if (store.update === 'invalid-url') return reply(200, { ok: true, status: 'available', currentVersion: '1.12.0', latestVersion: '9.9.9', releaseUrl: 'https://example.com/not-a-release' });
+      if (store.update === 'unavailable') return reply(200, { ok: true, status: 'unavailable', currentVersion: '1.12.0', latestVersion: null, releaseUrl: null });
+      return reply(200, { ok: true, status: 'up_to_date', currentVersion: '1.12.0', latestVersion: '1.12.0', releaseUrl: null });
+    }
+    if (method === 'GET' && url === '/api/statuses') {
+      if (store.failStatuses) return fail(503, 'STATUS_UNAVAILABLE', '状态检查暂时不可用');
+      return reply(200, { ok: true, intervalSeconds: 60, statuses: store.records.map(r => ({ id: r.id, status: store.statusMap[r.id] || 'online' })) });
+    }
+    m = /^\/api\/records\/([^/]+)\/(screenshot|reboot)$/.exec(url);
+    if (method === 'POST' && m) {
+      const id = decodeURIComponent(m[1]);
+      const action = m[2];
+      const record = store.records.find(r => r.id === id);
+      store.actionCalls.push({ method, url, id, action, body: clone(body) });
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (action === 'screenshot') {
+        if (store.shotDelay) await new Promise(resolve => setTimeout(resolve, store.shotDelay));
+        if (store.shotFail) return fail(store.shotFail.status || 504, store.shotFail.code || 'SCREENSHOT_FAILED', store.shotFail.message || '远端截图失败（模拟）');
+        return reply(200, {
+          ok: true, path: 'C:\\Users\\demo\\AppData\\Local\\RemoteHelper\\screenshots\\remote-' + id + '.png', bytes: 24576, width: 1920, height: 1080,
+          preview: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        });
+      }
+      if (body?.confirmed !== true) return fail(409, 'REBOOT_CONFIRMATION_REQUIRED', '需要明确确认后才能重启远端设备');
+      if (store.rebootDelay) await new Promise(resolve => setTimeout(resolve, store.rebootDelay));
+      if (store.rebootFail) return fail(store.rebootFail.status || 504, store.rebootFail.code || 'REBOOT_FAILED', store.rebootFail.message || '重启请求失败（模拟）');
+      return reply(200, { ok: true, message: '已发送重启请求' });
+    }
+    if (method === 'POST' && url === '/api/screenshots/open') {
+      store.actionCalls.push({ method, url, body: clone(body) });
+      if (store.shotOpenFail) return fail(500, 'OPEN_SCREENSHOT_FAILED', '无法打开截图（模拟）');
+      return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/records') {
       const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
@@ -164,7 +195,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     if (method === 'POST' && url === '/api/open-release') {
       if (store.releaseDelay) await new Promise(resolve => setTimeout(resolve, store.releaseDelay));
       if (store.releaseFail) return fail(500, 'OPEN_RELEASE_FAILED', '无法打开浏览器，请手动访问 Release 页面。');
-      const releaseUrl = store.releaseUrl || 'https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0';
+      const releaseUrl = store.releaseUrl || 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0';
       store.opened.push(releaseUrl);
       return reply(200, { ok: true, url: releaseUrl });
     }
@@ -243,7 +274,8 @@ const near = (a, b, tolerance = 0.6) => Math.abs(a - b) <= tolerance;
 const sidebarControls = c => ev(c, `(() => {
   const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, cy: r.top + r.height / 2 }; };
   const box = document.querySelector('.platform-box');
-  return { box: rect(box), langSwitch: rect(box.querySelector('.lang-switch')), langButtons: Array.from(box.querySelectorAll('.lang-switch button')).map(rect) };
+  return { box: rect(box), langSwitch: rect(box.querySelector('.lang-switch')), langButtons: Array.from(box.querySelectorAll('.lang-switch button')).map(rect),
+    themeSwitch: rect(box.querySelector('.theme-switch')), themeButtons: Array.from(box.querySelectorAll('.theme-switch button')).map(rect) };
 })()`);
 async function waitMs(c, ms) {
   await ev(c, `new Promise(r => setTimeout(r, ${Number(ms)}))`);
@@ -306,12 +338,97 @@ async function main() {
     const call = (await calls(c))[0];
     assert.deepEqual(call, { method: 'GET', url: '/api/bootstrap', requestUrl: 'https://api.remote-helper.local/api/bootstrap', body: null, token: TOKEN, credentials: 'omit', cache: 'no-store' });
     assert.equal(await ev(c, "document.body.innerHTML.includes('demo-only-1')"), false, '公共数据中不应有原型明文密码');
-    assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language])'), 0, '侧栏不展示运行平台标识');
+    assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language]):not([data-theme-choice])'), 0, '侧栏不展示运行平台标识');
     assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, '平台选择器文字已移除，仅保留语言切换');
-    assert.equal(await text(c, '#reset-btn'), '退出应用');
+    assert.equal(await count(c, '#reset-btn, [data-action="shutdown"]'), 0, '不提供与窗口关闭按钮重复的退出入口');
+    assert.equal(await text(c, '.ghost-foot'), '关于');
     assert.equal(await ev(c, "typeof localStorage.getItem"), 'function');
     assert.equal(await ev(c, "Object.keys(localStorage).filter(k => k.startsWith('remote-helper')).length"), 0, '业务数据不写 localStorage');
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
+  });
+
+  await scenario('外观：iOS 风格圆润外壳与静默胶囊滚动条，滚动时短暂显现', async open => {
+    const source = readFileSync(path.join(root, 'app', 'ui', 'index.html'), 'utf8');
+    assert.match(source, /::-webkit-scrollbar-thumb\s*\{[^}]*border-radius:\s*999px;[^}]*background-clip:\s*content-box;/s, '滚动条滑块使用无轨道圆胶囊');
+    assert.match(source, /\*::-webkit-scrollbar-button,\s*\*::-webkit-scrollbar-corner\s*\{[^}]*display:\s*none;/, '隐藏系统箭头与方块角');
+    assert.match(source, /\.rh-scroll-active::-webkit-scrollbar-thumb\s*\{[^}]*rgba\(60,\s*60,\s*67,\s*\.46\)/, '滚动期间显示更清晰的指示条');
+    assert.doesNotMatch(source, /\.main\s*\{[^}]*scrollbar-width:\s*thin/, '标准属性不得覆盖 WebKit 胶囊样式');
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'appearance cards');
+    const look = await ev(c, `(() => {
+      const radius = selector => parseFloat(getComputedStyle(document.querySelector(selector)).borderRadius);
+      const main = document.querySelector('.main');
+      main.dispatchEvent(new Event('scroll'));
+      const active = main.classList.contains('rh-scroll-active');
+      const shell = getComputedStyle(document.querySelector('.shell'));
+      return { desktop: radius('.shell'), active, radiusValue: radius('.shell'), clip: shell.overflow, borderColor: shell.borderTopColor, borderWidth: shell.borderTopWidth, supports: CSS.supports('selector(::-webkit-scrollbar)') };
+    })()`);
+    assert.equal(look.supports, true, '内嵌 Chromium 支持胶囊滚动条伪元素');
+    assert.ok(look.desktop >= 34, '主工作台四角采用更圆润的 34px 曲率');
+    assert.equal(look.active, true, '滚动事件立即显现指示条');
+    assert.equal(look.clip, 'hidden', '圆角外壳裁切内部滚动内容');
+    assert.equal(look.borderWidth, '1px', '外壳以细线勾边');
+    assert.match(look.borderColor, /^rgba?\(99, 144, 255/, '浅色外壳采用更柔和的浅蓝边框，不压过主操作');
+    await sleep(1050);
+    assert.equal(await ev(c, "document.querySelector('.main').classList.contains('rh-scroll-active')"), false, '停止滚动后指示条静默淡出');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
+    await sleep(120);
+    const compact = await ev(c, "parseFloat(getComputedStyle(document.querySelector('.shell')).borderRadius)");
+    assert.ok(compact >= 26, '窄窗口仍保留圆润四边，不退回直角');
+    await c.send('Emulation.clearDeviceMetricsOverride');
+  });
+
+  await scenario('外观主题：浅色/深色即时切换、持久化、英文标注与无效偏好回退', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'theme cards');
+    const appearance = () => ev(c, `(() => {
+      const root = document.documentElement, style = getComputedStyle(root), shell = getComputedStyle(document.querySelector('.shell'));
+      const button = choice => { const b = document.querySelector('[data-theme-choice="' + choice + '"]'); return { label: b.innerText.trim(), pressed: b.getAttribute('aria-pressed'), aria: b.getAttribute('aria-label') }; };
+      return { theme: root.dataset.theme, stored: localStorage.getItem('remote-helper.theme'), bg: style.getPropertyValue('--bg').trim(), card: style.getPropertyValue('--card').trim(),
+        color: style.color, border: shell.borderTopColor, light: button('light'), dark: button('dark'), group: document.querySelector('.theme-switch').getAttribute('aria-label') };
+    })()`);
+    let a = await appearance();
+    assert.equal(a.theme, 'light', '首次启动默认浅色，不依赖系统主题');
+    assert.equal(a.stored, null, '未切换时不写入偏好');
+    assert.equal(a.light.pressed, 'true');
+    assert.equal(a.dark.pressed, 'false');
+    assert.equal(a.light.label, '浅色');
+    assert.equal(a.dark.label, '深色');
+    await click(c, '[data-theme-choice="dark"]');
+    a = await appearance();
+    assert.equal(a.theme, 'dark', '点击深色立即应用到根元素');
+    assert.equal(a.stored, 'dark', '用户选择只持久化外观偏好');
+    assert.equal(a.dark.pressed, 'true');
+    assert.equal(a.bg, '#0c1118');
+    assert.equal(a.card, '#1c2634');
+    assert.equal(a.border, 'rgb(107, 151, 255)', '深色主题同步使用高对比的蓝色外框');
+    await click(c, '[data-language="en"]');
+    a = await appearance();
+    assert.equal(a.light.label, 'Light');
+    assert.equal(a.dark.label, 'Dark');
+    assert.equal(a.dark.aria, 'Dark theme');
+    assert.equal(a.group, 'Appearance theme', '主题按钮随语言切换更新可访问名称');
+    const themeUrl = base + '/index.html#token=' + encodeURIComponent(TOKEN);
+    await c.send('Page.navigate', { url: themeUrl });
+    await sleep(150);
+    await waitFor(c, `document.documentElement.dataset.rhReady === '1' && document.querySelectorAll('#grid .card').length === 5`, 'theme reload');
+    a = await appearance();
+    assert.equal(a.theme, 'dark', '重新载入后保留深色');
+    assert.equal(a.dark.label, 'Dark', '重新载入后保留英文');
+    await click(c, '[data-theme-choice="light"]');
+    a = await appearance();
+    assert.equal(a.theme, 'light');
+    assert.equal(a.stored, 'light');
+    assert.equal(a.border, 'rgb(99, 144, 255)', '切回浅色后恢复柔和的浅蓝外框');
+    await click(c, '[data-language="zh"]');
+    await ev(c, `localStorage.setItem('remote-helper.theme', 'sepia')`);
+    await c.send('Page.navigate', { url: themeUrl });
+    await sleep(150);
+    await waitFor(c, `document.documentElement.dataset.rhReady === '1' && document.querySelectorAll('#grid .card').length === 5`, 'theme fallback');
+    a = await appearance();
+    assert.equal(a.theme, 'light', '未知偏好值安全回退到浅色');
+    assert.equal(a.light.label, '浅色');
+    await ev(c, `localStorage.removeItem('remote-helper.theme'); localStorage.removeItem('remote-helper.language')`);
   });
 
   await scenario('侧栏底部：语言切换对齐且无平台标识，紧凑顶栏居中', async open => {
@@ -323,15 +440,18 @@ async function main() {
     };
     let g = await sidebarControls(c);
     assert.ok(near(g.langSwitch.left, g.box.left + 13, 1) && near(g.langSwitch.right, g.box.right - 13, 1), '桌面侧栏语言切换填满卡片内容区');
-    centered(g.box, g.langSwitch);
+    assert.ok(g.themeSwitch.top > g.langSwitch.bottom, '外观主题位于语言切换下方');
+    assert.ok(near(g.themeSwitch.left, g.box.left + 13, 1) && near(g.themeSwitch.right, g.box.right - 13, 1), '主题切换与语言切换等宽对齐');
+    centered(g.box, { left: g.langSwitch.left, right: g.langSwitch.right, top: g.langSwitch.top, bottom: g.themeSwitch.bottom });
     assert.ok(near(g.langButtons[0].width, g.langButtons[1].width), '中英文按钮等宽');
+    assert.ok(near(g.themeButtons[0].width, g.themeButtons[1].width), '浅色深色按钮等宽');
     assert.ok(g.langButtons[0].right <= g.langSwitch.right && g.langButtons[1].right <= g.langSwitch.right, '语言按钮不溢出卡片');
     assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '桌面侧栏卡片无横向溢出');
 
     await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
     await waitMs(c, 120);
     g = await sidebarControls(c);
-    centered(g.box, g.langSwitch);
+    centered(g.box, { left: g.langSwitch.left, right: g.langSwitch.right, top: g.langSwitch.top, bottom: g.themeSwitch.bottom });
     assert.ok(g.langSwitch.left >= g.box.left && g.langSwitch.right <= g.box.right, '紧凑顶栏语言切换收在底框内');
     assert.ok(near(g.langSwitch.height, 36), '紧凑顶栏保留 36px 语言切换高度');
     assert.equal(await ev(c, 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, '紧凑顶栏无横向滚动');
@@ -340,7 +460,7 @@ async function main() {
     await waitMs(c, 120);
     g = await sidebarControls(c);
     assert.ok(near(g.langSwitch.left, g.box.left + 13, 1) && near(g.langSwitch.right, g.box.right - 13, 1), '窄桌面侧栏语言切换同样填满卡片内容区');
-    centered(g.box, g.langSwitch);
+    centered(g.box, { left: g.langSwitch.left, right: g.langSwitch.right, top: g.langSwitch.top, bottom: g.themeSwitch.bottom });
     assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '窄桌面侧栏卡片无横向溢出');
   });
 
@@ -733,7 +853,7 @@ async function main() {
     const c = await open({ platform: 'linux' });
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
     assert.equal(await ev(c, 'document.documentElement.dataset.platform'), 'linux');
-    assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language])'), 0, 'Linux 同样不展示运行平台标识');
+    assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language]):not([data-theme-choice])'), 0, 'Linux 同样不展示运行平台标识');
     assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, 'Linux 侧栏仅保留语言切换');
     assert.equal(await ev(c, "document.querySelector('#f-user').getAttribute('placeholder')"), '默认 nvidia');
     assert.equal(await count(c, '.hero, .platform-box .cap'), 0, 'Linux 界面同样不展示顶部提示块和“本机客户端”文案');
@@ -1019,17 +1139,42 @@ async function main() {
     await ev(c, "localStorage.removeItem('remote-helper.language')");
   });
 
-  await scenario('退出应用：二次确认触发 API，随后页面显示已退出状态', async open => {
+  await scenario('关闭入口：卡片底部仅保留关于，不提供重复的退出应用按钮', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
-    await click(c, '#reset-btn');
-    assert.equal(await text(c, '#reset-btn'), '再次点击退出应用');
-    assert.equal((await calls(c)).filter(x => x.url !== '/api/update-check').length, 1, '第一次点击不立即停止');
-    await click(c, '#reset-btn');
-    await waitFor(c, `window.__mock.stopped === true`, 'shutdown call');
-    await waitFor(c, `document.body.innerText.includes('Remote Helper 已退出')`, 'stopped screen');
-    assert.match(await ev(c, 'document.body.innerText'), /需要再次连接时，重新运行 RemoteHelper\.exe/);
-    assert.equal((await calls(c)).some(x => x.url === '/api/shutdown' && x.method === 'POST'), true);
+    assert.equal(await count(c, '.ghost-foot button'), 1);
+    assert.equal(await count(c, '#reset-btn'), 0);
+    assert.equal(await ev(c, "document.body.innerText.includes('退出应用')"), false);
+    assert.equal(await ev(c, "window.__mock.stopped === true"), false, '页面加载不触发后台关闭');
+    assert.equal((await calls(c)).some(x => x.url === '/api/shutdown'), false, '界面不调用后台关闭接口，退出由原生窗口管理');
+    await click(c, '#about-btn');
+    await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about still available');
+    await click(c, '#about-close');
+  });
+
+  await scenario('在线状态：首次只读探测后显示卡片徽标，失败不误报离线，低频轮询不叠发', async open => {
+    const source = readFileSync(path.join(root, 'app', 'ui', 'app.js'), 'utf8');
+    assert.match(source, /const STATUS_INTERVAL_MS = 60000;/, '轮询间隔为 60 秒');
+    assert.match(source, /document\.hidden \|\| presence\.busy/, '页面隐藏或上次探测未结束时跳过');
+    assert.doesNotMatch(source, /setInterval\(/, '不使用会重叠的 setInterval');
+    const c = await open({ mockOptions: { statusMap: { 'seed-orin-nx': 'online', 'seed-perception': 'offline', 'seed-win-build': 'unauthorized', 'seed-usb-direct': 'unknown' } } });
+    await waitFor(c, `document.querySelectorAll('.card .presence').length === 5`, 'presence badges');
+    await waitFor(c, `document.querySelector('.card[data-id="seed-orin-nx"] .presence').dataset.presence === 'online'`, 'online result');
+    assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .presence'), '在线');
+    await waitFor(c, `document.querySelector('.card[data-id="seed-perception"] .presence').textContent === '离线'`, 'offline label');
+    await waitFor(c, `document.querySelector('.card[data-id="seed-win-build"] .presence').textContent === '未授权'`, 'unauthorized label');
+    await waitFor(c, `document.querySelector('.card[data-id="seed-usb-direct"] .presence').textContent === '状态未知'`, 'unknown label');
+    assert.equal(await ev(c, "document.querySelector('.card[data-id=\"seed-orin-nx\"] .presence').title"), '在线 · 每 60 秒探测一次远程桌面端口可达性，不登录设备');
+    assert.equal(await ev(c, 'window.__mock.statusCalls.length'), 1, '首次只发一次状态查询');
+    assert.equal(await ev(c, "window.__mock.calls.some(x => x.url === '/api/statuses')"), false, '状态探测不计入业务操作调用');
+    await waitMs(c, 1500);
+    assert.equal(await ev(c, 'window.__mock.statusCalls.length'), 1, '短时间内不重复探测');
+    const req = await ev(c, 'window.__mock.statusCalls[0]');
+    assert.equal(req.method, 'GET');
+    assert.equal(req.token, TOKEN);
+    const failed = await open({ mockOptions: { failStatuses: true } });
+    await waitFor(failed, `document.querySelector('.card .presence').dataset.presence === 'unknown'`, 'failure fallback');
+    assert.equal(await text(failed, '.card .presence'), '状态未知');
   });
 
   await scenario('关于：版本与项目链接；点击由后台打开，Esc 关闭，英文完整', async open => {
@@ -1040,7 +1185,7 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), true, '无更新时不显示 Release 按钮');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about open');
-    assert.equal(await text(c, '#about-version'), '1.11.1');
+    assert.equal(await text(c, '#about-version'), '1.12.0');
     assert.equal(await text(c, '#about-title'), 'Remote Helper');
     assert.equal(await activeId(c), 'about-close', '打开后焦点在关闭按钮');
     // 真实 Tab 键：焦点只在对话框内循环，不落到背景的搜索框或语言按钮上。
@@ -1099,8 +1244,8 @@ async function main() {
     assert.equal(await text(c, '#about-check-update'), '正在检查更新…');
     await click(c, '#about-close');
     await waitFor(c, `document.querySelector('#update-reminder').hidden === false`, 'available reminder', 5000);
-    assert.equal(await text(c, '#update-reminder-version'), 'v1.12.0');
-    assert.match(await text(c, '#update-reminder'), /发现新版本\s*v1\.12\.0[\s\S]*点击前往 GitHub Release/);
+    assert.equal(await text(c, '#update-reminder-version'), 'v1.13.0');
+    assert.match(await text(c, '#update-reminder'), /发现新版本\s*v1\.13\.0[\s\S]*点击前往 GitHub Release/);
     assert.equal(await count(c, '#update-reminder .update-reminder-icon svg'), 1, '提醒带更新图标');
     assert.equal(await ev(c, "getComputedStyle(document.querySelector('#update-reminder')).display !== 'none'"), true);
     assert.deepEqual(await ev(c, 'window.__mock.opened'), [], '仅显示提醒，不自动打开页面');
@@ -1115,7 +1260,7 @@ async function main() {
     assert.equal(openedCall.token, TOKEN);
     assert.deepEqual(openedCall.body, {}, '只通知后端打开已核验的发布页，不传任意 URL');
     await waitFor(c, `window.__mock.opened.length === 1`, 'release opened');
-    assert.deepEqual(await ev(c, 'window.__mock.opened'), ['https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0']);
+    assert.deepEqual(await ev(c, 'window.__mock.opened'), ['https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0']);
     await waitFor(c, `document.querySelector('#update-reminder').disabled === false`, 'reminder re-enabled');
     assert.equal(await ev(c, "window.__mock.calls.filter(x => x.url === '/api/open-release').length"), 1, '双击只打开一次');
     log = await calls(c);
@@ -1125,7 +1270,7 @@ async function main() {
     await ev(c, 'window.__mock.updateDelay = 120');
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about available');
-    assert.equal(await text(c, '#about-update-status'), '发现新版本 v1.12.0');
+    assert.equal(await text(c, '#about-update-status'), '发现新版本 v1.13.0');
     assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden || document.querySelector('#about-open-release').disabled"), false);
     await pressKey(c, 'Tab', 'Tab', 9);
     assert.equal(await activeId(c), 'about-project');
@@ -1139,19 +1284,19 @@ async function main() {
     assert.equal(await activeId(c), 'about-open-release');
     await click(c, '#about-open-release');
     await waitFor(c, `window.__mock.opened.length === 2`, 'about release opened');
-    assert.equal((await ev(c, 'window.__mock.opened'))[1], 'https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0');
+    assert.equal((await ev(c, 'window.__mock.opened'))[1], 'https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0');
     await click(c, '#about-check-update');
     assert.equal(await ev(c, "document.querySelector('#about-check-update').disabled"), true);
     assert.equal(await text(c, '#about-update-status'), '正在检查更新…');
-    await waitFor(c, `document.querySelector('#about-check-update').disabled === false && document.querySelector('#about-update-status').textContent === '发现新版本 v1.12.0'`, 'manual recheck');
+    await waitFor(c, `document.querySelector('#about-check-update').disabled === false && document.querySelector('#about-update-status').textContent === '发现新版本 v1.13.0'`, 'manual recheck');
     assert.equal((await calls(c)).filter(x => x.url === '/api/update-check').length, 2, '手动再次检查只发元数据请求');
     assert.equal(await ev(c, 'window.__mock.opened.length'), 2, '检查有新版本本身不会打开浏览器');
     await click(c, '#about-close');
     await switchLanguage(c, 'en');
-    assert.match(await text(c, '#update-reminder'), /Update available\s*v1\.12\.0[\s\S]*View release on GitHub/);
+    assert.match(await text(c, '#update-reminder'), /Update available\s*v1\.13\.0[\s\S]*View release on GitHub/);
     assert.deepEqual(await untranslated(c), [], '新版本提醒与关于弹窗英文无遗漏');
     await click(c, '#about-btn');
-    assert.equal(await text(c, '#about-update-status'), 'Update available: v1.12.0');
+    assert.equal(await text(c, '#about-update-status'), 'Update available: v1.13.0');
     assert.equal(await text(c, '#about-open-release'), 'View on GitHub Release');
     assert.equal(await text(c, '#about-check-update'), 'Check for updates');
     await click(c, '#about-close');
@@ -1176,7 +1321,7 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden"), true);
     await ev(c, "window.__mock.updateCheckFail = false; true");
     await click(c, '#about-check-update');
-    await waitFor(c, `document.querySelector('#about-update-status').textContent === '发现新版本 v1.12.0'`, 'manual recovery');
+    await waitFor(c, `document.querySelector('#about-update-status').textContent === '发现新版本 v1.13.0'`, 'manual recovery');
     assert.equal(await ev(c, "document.querySelector('#update-reminder').hidden || document.querySelector('#update-reminder').disabled"), false);
     assert.equal(await ev(c, "document.querySelector('#about-open-release').hidden"), false);
     assert.deepEqual(await ev(c, 'window.__mock.opened'), [], '恢复检查后仍须用户点击才跳转');
@@ -1205,7 +1350,7 @@ async function main() {
     await ev(c, 'window.__mock.releaseFail = false; true');
     await click(c, '#update-reminder');
     await waitFor(c, `window.__mock.opened.length === 1`, 'retry opened release');
-    assert.deepEqual(await ev(c, 'window.__mock.opened'), ['https://github.com/ayukyo/remote-helper/releases/tag/v1.12.0']);
+    assert.deepEqual(await ev(c, 'window.__mock.opened'), ['https://github.com/ayukyo/remote-helper/releases/tag/v1.13.0']);
     assert.equal(await ev(c, "window.__mock.calls.filter(x => x.url === '/api/open-release').length"), 2, '失败一次后重试成功一次');
   });
 
@@ -1247,7 +1392,7 @@ async function main() {
       assert.equal(button.noX, true, button.id + ' 文案不横向截断');
       assert.equal(button.inside, true, button.id + ' 应位于弹窗内');
     }
-    assert.equal(await text(c, '#about-update-status'), '发现新版本 v1.12.0');
+    assert.equal(await text(c, '#about-update-status'), '发现新版本 v1.13.0');
     await click(c, '#about-open-release');
     await waitFor(c, `window.__mock.opened.length === 1`, 'compact release click');
     await click(c, '#about-close');
@@ -1270,7 +1415,7 @@ async function main() {
         copy: reminder.innerText,
         mainScrolls: main.scrollHeight > main.clientHeight + 1 };
     })()`);
-    assert.equal(layout.version, 'v1.12.0');
+    assert.equal(layout.version, 'v1.13.0');
     assert.ok(layout.overflow <= 1, `有更新提醒时页面不应出现纵向滚动，实际多出 ${layout.overflow}px`);
     assert.equal(layout.noteHit, true, '侧栏隐私提示仍在视口内可见');
     assert.ok(layout.reminderTop >= 0 && layout.reminderBottom <= 645 && layout.noteBottom <= 645, '提醒和隐私提示均完整位于视口内');
@@ -1359,6 +1504,107 @@ async function main() {
     assert.equal(fail.noX, true, '失败弹窗无横向溢出');
   });
 
+  await scenario('远端截图：请求期间防重复，预览在本机、可打开图片与目录，失败后恢复操作', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'action cards');
+    await ev(c, `window.__mock.shotDelay = 350`);
+    await ev(c, `(() => { const a = document.querySelector('.card[data-id="seed-orin-nx"] [data-action="screenshot"]'); const b = document.querySelector('.card[data-id="seed-perception"] [data-action="screenshot"]'); a.click(); b.click(); return true; })()`);
+    await waitFor(c, `window.__mock.actionCalls.filter(x => x.action === 'screenshot').length === 1`, 'one screenshot request');
+    const busy = await ev(c, `(() => ({
+      label: document.querySelector('.card[data-id="seed-orin-nx"] [data-action="screenshot"]').innerText,
+      disabled: Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => b.disabled),
+      total: document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]').length
+    }))()`);
+    assert.match(busy.label, /截取中/);
+    assert.equal(busy.disabled, true, '截图期间所有远端操作按钮均禁用');
+    assert.equal(busy.total, 10, '每张卡片都提供远端截图和重启按钮');
+    await waitFor(c, `document.querySelector('#screenshot-layer').classList.contains('open')`, 'screenshot preview opens', 5000);
+    assert.equal(await text(c, '#screenshot-title'), '远端屏幕截图');
+    assert.equal(await ev(c, `document.querySelector('#screenshot-preview img').alt`), '远端桌面截图预览');
+    assert.match(await ev(c, `document.querySelector('#screenshot-preview img').src`), /^data:image\/png;base64,/);
+    assert.match(await text(c, '#screenshot-meta'), /1920 × 1080[\s\S]*24 KB[\s\S]*保存于本机截图目录[\s\S]*remote-seed-orin-nx\.png/);
+    const shotCall = await ev(c, `window.__mock.actionCalls.find(x => x.action === 'screenshot')`);
+    assert.deepEqual(shotCall, { method: 'POST', url: '/api/records/seed-orin-nx/screenshot', id: 'seed-orin-nx', action: 'screenshot', body: {} });
+    assert.equal(await ev(c, `window.__mock.actionCalls.some(x => x.action === 'reboot')`), false, '截图不会触发重启');
+    assert.equal(await ev(c, `window.__mock.actionCalls.filter(x => x.action === 'screenshot').length`), 1, '重复点击未发送第二次截图');
+
+    await ev(c, `window.__mock.shotOpenFail = true`);
+    await click(c, '#screenshot-open');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('无法打开截图'))`, 'open screenshot failure toast');
+    await waitFor(c, `!document.querySelector('#screenshot-open').disabled`, 'open screenshot button restored');
+    await ev(c, `window.__mock.shotOpenFail = false`);
+    await click(c, '#screenshot-folder');
+    await waitFor(c, `window.__mock.actionCalls.filter(x => x.url === '/api/screenshots/open').length === 2`, 'folder open request');
+    const opens = await ev(c, `window.__mock.actionCalls.filter(x => x.url === '/api/screenshots/open')`);
+    assert.equal(opens[0].body.folder, false);
+    assert.equal(opens[1].body.folder, true);
+    assert.equal(opens[0].body.path, opens[1].body.path, '打开图片和目录指向同一份本机截图');
+    assert.match(opens[0].body.path, /remote-seed-orin-nx\.png$/);
+    assert.equal(await ev(c, `document.querySelector('#screenshot-layer').classList.contains('open')`), true);
+    await pressOn(c, 'body', 'Escape');
+    await waitFor(c, `!document.querySelector('#screenshot-layer').classList.contains('open')`, 'screenshot dialog closed');
+    assert.equal(await count(c, '#screenshot-preview img'), 0, '关闭后不保留截图预览图像');
+    assert.equal(await ev(c, `document.querySelector('.card[data-id="seed-orin-nx"] [data-action="screenshot"]').disabled`), false, '关闭预览后按钮恢复');
+
+    await ev(c, `window.__mock.shotDelay = 0; window.__mock.shotFail = { status: 504, code: 'SCREENSHOT_FAILED', message: '远端截图失败（模拟）' }`);
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="screenshot"]');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('截图失败'))`, 'screenshot failure toast');
+    assert.match(await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('截图失败')).innerText`), /远端截图失败（模拟）/);
+    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn')).every(b => !b.disabled)`, 'buttons restored after screenshot failure');
+    assert.equal(await ev(c, `document.querySelector('#screenshot-layer').classList.contains('open')`), false, '失败时不展示旧或伪造预览');
+  });
+
+  await scenario('远端重启：取消和 Esc 不发请求，明确确认只发一次并锁定操作，失败后恢复', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'reboot cards');
+    const actions = () => ev(c, `window.__mock.actionCalls.length`);
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="reboot"]');
+    await waitFor(c, `document.querySelector('#reboot-layer').classList.contains('open')`, 'reboot confirmation opens');
+    assert.equal(await text(c, '#reboot-title'), '重启远端设备？');
+    assert.match(await text(c, '#reboot-target'), /192\.0\.2\.47/);
+    assert.equal(await activeId(c), 'reboot-cancel', '默认焦点在安全的取消按钮');
+    assert.equal(await actions(), 0, '仅打开确认框不发送请求');
+    await click(c, '#reboot-cancel');
+    await waitFor(c, `!document.querySelector('#reboot-layer').classList.contains('open')`, 'reboot cancelled');
+    assert.equal(await actions(), 0, '取消不发送请求');
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="reboot"]');
+    await waitFor(c, `document.querySelector('#reboot-layer').classList.contains('open')`, 'reboot confirmation reopened');
+    await pressOn(c, 'body', 'Escape');
+    await waitFor(c, `!document.querySelector('#reboot-layer').classList.contains('open')`, 'reboot closed by Escape');
+    assert.equal(await actions(), 0, 'Esc 不发送请求');
+
+    await ev(c, `window.__mock.rebootDelay = 300`);
+    await click(c, '.card[data-id="seed-perception"] [data-action="reboot"]');
+    await waitFor(c, `document.querySelector('#reboot-layer').classList.contains('open')`, 'reboot confirmation for dispatch');
+    assert.match(await text(c, '#reboot-target'), /192\.0\.2\.82/);
+    await ev(c, `(() => { const b = document.querySelector('#reboot-confirm'); b.click(); b.click(); return true; })()`);
+    await waitFor(c, `window.__mock.actionCalls.length === 1`, 'one reboot request');
+    const pending = await ev(c, `(() => ({
+      cancel: document.querySelector('#reboot-cancel').disabled, confirm: document.querySelector('#reboot-confirm').disabled,
+      label: document.querySelector('.card[data-id="seed-perception"] [data-action="reboot"]').innerText,
+      ops: Array.from(document.querySelectorAll('.op-btn[data-action="screenshot"], .op-btn[data-action="reboot"]')).every(b => b.disabled)
+    }))()`);
+    assert.deepEqual(pending, { cancel: true, confirm: true, label: '重启中…', ops: true });
+    await pressOn(c, 'body', 'Escape');
+    assert.equal(await ev(c, `document.querySelector('#reboot-layer').classList.contains('open')`), true, '重启请求发送后不可用 Esc 关闭');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('已发送重启请求'))`, 'reboot sent toast');
+    assert.equal(await ev(c, `document.querySelector('#reboot-layer').classList.contains('open')`), false);
+    const sent = await ev(c, `window.__mock.actionCalls`);
+    assert.deepEqual(sent, [{ method: 'POST', url: '/api/records/seed-perception/reboot', id: 'seed-perception', action: 'reboot', body: { confirmed: true } }], '只发送一次明确确认，未误操作其他设备');
+    assert.match(await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('已发送重启请求')).innerText`), /192\.0\.2\.82/);
+    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn')).every(b => !b.disabled)`, 'buttons restored after reboot sent');
+
+    await ev(c, `window.__mock.rebootDelay = 0; window.__mock.rebootFail = { status: 500, code: 'REBOOT_FAILED', message: '重启请求失败（模拟）' }`);
+    await click(c, '.card[data-id="seed-win-build"] [data-action="reboot"]');
+    await waitFor(c, `document.querySelector('#reboot-layer').classList.contains('open')`, 'failing reboot confirmation');
+    await click(c, '#reboot-confirm');
+    await waitFor(c, `Array.from(document.querySelectorAll('.toast')).some(t => t.innerText.includes('重启失败'))`, 'reboot failure toast');
+    assert.match(await ev(c, `Array.from(document.querySelectorAll('.toast')).find(t => t.innerText.includes('重启失败')).innerText`), /重启请求失败（模拟）/);
+    await waitFor(c, `!document.querySelector('#reboot-layer').classList.contains('open')`, 'failed reboot dialog dismissed');
+    await waitFor(c, `Array.from(document.querySelectorAll('.op-btn')).every(b => !b.disabled)`, 'buttons restored after reboot failure');
+    assert.equal(await actions(), 2, '失败后未自动重试或向其他设备发送请求');
+  });
+
   // Screenshot of the actual production workspace (with mock data only, no passwords).
   let shot = null;
   try {
@@ -1370,6 +1616,11 @@ async function main() {
     if (!existsSync(docs)) mkdirSync(docs, { recursive: true });
     writeFileSync(path.join(docs, 'workspace-real.png'), Buffer.from(png.data, 'base64'));
     console.log('Saved docs/workspace-real.png');
+    await click(shot, '[data-theme-choice="dark"]');
+    await waitMs(shot, 450);
+    const darkPng = await shot.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    writeFileSync(path.join(docs, 'workspace-dark.png'), Buffer.from(darkPng.data, 'base64'));
+    console.log('Saved docs/workspace-dark.png');
   } catch (err) {
     console.log('WARN screenshot failed: ' + String(err).split('\n')[0]);
   } finally {
@@ -1424,7 +1675,7 @@ async function main() {
       for (const el of document.querySelectorAll('[placeholder], [title], [aria-label]')) {
         if (el.closest('[data-no-translate]') || el.matches('[data-language]')) continue;
         // Card buttons compose a translated action with the original user-defined alias.
-        if (el.matches('.card, .icon-btn')) continue;
+        if (el.matches('.card, .icon-btn, .op-btn')) continue;
         if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') continue;
         for (const name of ['placeholder', 'title', 'aria-label']) {
           const value = el.getAttribute(name);
@@ -1446,7 +1697,8 @@ async function main() {
     assert.equal(await text(c, '#list-title'), 'All devices');
     assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '英文界面同样不展示顶部提示块和“本机客户端”文案');
     assert.equal(await ev(c, "document.body.innerText.includes('Which device do you want') || document.body.innerText.includes('Local client')"), false);
-    assert.equal(await text(c, '#reset-btn'), 'Exit app');
+    assert.equal(await count(c, '#reset-btn'), 0, '英文界面也不提供重复的退出入口');
+    assert.equal(await text(c, '.ghost-foot'), 'About');
     assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文', '语言按钮本身的名称不翻译');
     assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
     assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 工位', '设备别名保持原样');

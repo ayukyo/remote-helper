@@ -12,12 +12,14 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
 import traceback
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -26,6 +28,7 @@ from . import __version__
 from . import updater
 from .adb_vnc import AdbVncConnector, AdbVncError
 from .discovery import UsbDiscovery
+from .device_actions import DeviceActions, DeviceOperationError
 from .rdp import FreeRdpLauncher, LaunchError, display_host
 from .vault import SecretVault, VaultUnavailable
 
@@ -40,7 +43,7 @@ def _open_external(url: str) -> None:
 
 _HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
 _ADB_SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
-_RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect))?$")
+_RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect|screenshot|reboot))?$")
 _PREPARE_ROUTE = re.compile(r"^/api/prepares/([^/]+)$")
 
 
@@ -103,7 +106,9 @@ class Backend:
     def __init__(self, data_dir: str | os.PathLike[str] | None = None, *, launcher: Any = None,
                  vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None,
                  opener: Any = None, adb_vnc: Any = None, discovery: Any = None,
-                 update_feed: Callable[[], str] | None = None):
+                 device_actions: Any = None,
+                 update_feed: Callable[[], str] | None = None,
+                 status_probe: Callable[[str, int], bool] | None = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -126,8 +131,10 @@ class Backend:
         self.update_feed = update_feed or updater.fetch_latest_release
         self._update_gate = threading.Lock()
         self._verified_release_url: str | None = None
+        self._status_probe = status_probe or self._probe_tcp
         self.adb_vnc = adb_vnc if adb_vnc is not None else AdbVncConnector(self.data_dir, log=self.log)
         self.discovery = discovery if discovery is not None else UsbDiscovery(self.adb_vnc, log=self.log)
+        self.device_actions = device_actions if device_actions is not None else DeviceActions(self.data_dir, self.adb_vnc)
         if provisioner is None:
             from .provisioner import SshProvisioner
             provisioner = SshProvisioner(self.data_dir)
@@ -141,6 +148,15 @@ class Backend:
             completion(self._complete_prepare_launch)
         self._load()
         self.log("START version=%s platform=linux vault=%s" % (__version__, self.vault.label))
+
+    @staticmethod
+    def _probe_tcp(host: str, port: int) -> bool:
+        """One short TCP handshake; sends no application data and never logs in."""
+        try:
+            with socket.create_connection((host.strip("[]"), int(port)), timeout=1.2):
+                return True
+        except OSError:
+            return False
 
     def log(self, message: str) -> None:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -455,6 +471,8 @@ class Backend:
                 return self._inspect_record(urllib.parse.unquote(inspect_match.group(1)))
             if method == "GET" and urllib.parse.urlsplit(target or "").path == "/api/update-check":
                 return self._check_for_updates()
+            if method == "GET" and urllib.parse.urlsplit(target or "").path == "/api/statuses":
+                return self._statuses()
             return self._route(method, target, self._parse_body(body))
         except BackendError as exc:
             return _json(exc.status, {"ok": False, "error": {"code": exc.code, "message": str(exc)}})
@@ -466,6 +484,27 @@ class Backend:
             return _json(500, {"ok": False, "error": {"code": "INTERNAL_ERROR", "message": "后台处理请求时发生内部错误，请查看本机日志。"}})
 
     _token_bytes = b""
+
+    def _statuses(self) -> ApiResponse:
+        """Low-frequency card presence: TCP only for RDP, adb get-state only for RK."""
+        with self._gate:
+            targets = [(r["id"], r.get("kind", RDP_KIND), r["host"], int(r["port"])) for r in self._state["records"]]
+        def probe(item: tuple[str, str, str, int]) -> dict[str, Any]:
+            rid, kind, host, port = item
+            try:
+                if kind == ADB_VNC_KIND:
+                    state_probe = getattr(self.adb_vnc, "probe_state", None)
+                    status = state_probe(host) if callable(state_probe) else "unknown"
+                else:
+                    status = "online" if self._status_probe(host, port) else "offline"
+            except Exception:
+                status = "unknown"
+            return {"id": rid, "status": status}
+        if not targets:
+            return _json(200, {"ok": True, "statuses": [], "intervalSeconds": 60})
+        with ThreadPoolExecutor(max_workers=min(6, len(targets)), thread_name_prefix="rh-status") as pool:
+            statuses = list(pool.map(probe, targets))
+        return _json(200, {"ok": True, "statuses": statuses, "intervalSeconds": 60})
 
     def _inspect_record(self, record_id: str) -> ApiResponse:
         diagnose = getattr(self.provisioner, "diagnose", None)
@@ -491,6 +530,23 @@ class Backend:
             raise BackendError(status, exc.code, str(exc)) from exc
         self.log("INSPECT ok record=%s supported=%s ready=%s" % (record_id, bool(report.get("supported")), bool(report.get("ready"))))
         return _json(200, {"ok": True, "report": report})
+
+    def _operate_record(self, record_id: str, action: str, body: dict[str, Any]) -> ApiResponse:
+        if action == "reboot" and body.get("confirmed") is not True:
+            raise BackendError(409, "REBOOT_CONFIRMATION_REQUIRED", "重启设备前必须先在确认弹窗中确认。")
+        with self._gate:
+            record = dict(self._find(record_id))
+            password = self._password(record, required=False)
+        try:
+            if action == "screenshot":
+                result = self.device_actions.screenshot(record, password)
+            else:
+                result = self.device_actions.reboot(record, password)
+        except (DeviceOperationError, AdbVncError) as exc:
+            self.log("DEVICE_%s_FAILED record=%s code=%s" % (action.upper(), record_id, exc.code))
+            raise BackendError(exc.status, exc.code, str(exc)) from exc
+        self.log("DEVICE_%s record=%s ok" % (action.upper(), record_id))
+        return _json(200, result)
 
     def set_token(self, token: str) -> None:
         self._token_bytes = token.encode("utf-8")
@@ -546,6 +602,12 @@ class Backend:
                 raise BackendError(500, "OPEN_RELEASE_FAILED", "无法打开浏览器，请手动访问 " + url + "。") from exc
             self.log("OPEN_RELEASE")
             return _json(200, {"ok": True, "url": url})
+        if method == "POST" and path == "/api/screenshots/open":
+            try:
+                return _json(200, self.device_actions.open(body.get("path"), body.get("folder") is True))
+            except DeviceOperationError as exc:
+                self.log("OPEN_SCREENSHOT_FAILED code=%s" % exc.code)
+                raise BackendError(exc.status, exc.code, str(exc)) from exc
         if method == "POST" and path == "/api/usb-discovery":
             # Probing ADB and USB network adapters can wait on a disconnected board.
             # Keep it outside the vault lock so saving, editing and searching records
@@ -600,6 +662,12 @@ class Backend:
                     response = self._connect(record_id, body)
                     self.log("CONNECT record=%s -> %s" % (record_id, response.status))
                     return response
+                if method == "POST" and action in ("screenshot", "reboot"):
+                    # Remote SSH/framebuffer work is bounded by transport timeouts
+                    # and must not hold the record store lock for other UI actions.
+                    pass
+            if method == "POST" and action in ("screenshot", "reboot"):
+                return self._operate_record(record_id, action, body)
         if method == "POST" and path == "/api/records":
             with self._gate:
                 record = self._add(body)

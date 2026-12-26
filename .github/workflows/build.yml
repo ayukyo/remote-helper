@@ -114,14 +114,17 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Remote Helper ${{ steps.version.outputs.tag }}
           body: |
-            **Remote Helper v1.11.1**
-            - **高 DPI 布局修正**：在较矮的桌面窗口中显示新版本提醒时，收紧侧栏间距并限制外壳高度；提醒、语言切换、隐私提示与底部控件保持完整可见，不再把整页撑出纵向滚动条。分组或卡片较多时，导航与主区域各自滚动。
-            - 新增对应的高 DPI 回归；Windows 原生、前端、早期原型与 Linux 后端回归通过。
+            **Remote Helper v1.12.0**
+            - **远端屏幕截图**：每张标准 RDP 与 RK 卡片均可截取所选设备的当前屏幕；PNG 保存到本机截图目录并内置预览，可打开原图或所在目录。截图请求期间锁定操作，失败不会把残缺图片当作成功结果。
+            - **确认后重启**：标准 RDP 与 RK 均支持；点击只打开确认框，取消、Esc 或遮罩不发送请求。明确确认后只发送一次，等待期间禁止重复操作，失败不自动重试。
+            - 新增 Windows 原生与 Linux 设备操作契约测试及浏览器截图/重启回归；本轮自动化以注入的 SSH/ADB 替身和模拟前端 API 为主，未在真实设备上执行重启或验证实际截图内容。请仅在已授权设备上使用，重启请求成功不代表设备已恢复在线。
+
+            **同时包含 v1.11.2 候选改进**
+            - 圆润外壳、静默胶囊滚动条、浅色与深色主题；界面细节更柔和，保留紧凑窗口与中英文支持。
+            - Windows 标题栏融入品牌，卡片显示只读在线状态；状态检查失败不误报离线，窗口隐藏时暂停轮询。
 
             **同时包含 v1.11.0 已上线能力**
-            - 检查更新：启动或「关于」中检查最新正式版，有新版本才提醒；点击后由系统浏览器打开经校验的固定 Release 页面，不自动下载或安装。
-            - 工作台快捷入口：「新建连接」「连接 USB 设备」集中在左侧操作区，紧凑窗口保持同排、不裁字；链接使用手形指针，更新检查与打开提供明确反馈。
-            - 保留只读远程桌面体检与按需准备、Jetson AGX Thor 常规路径、USB 设备探索及 RK USB ADB 预览。
+            - 检查更新、只读远程桌面体检与按需准备、Jetson AGX Thor 常规路径、USB 设备探索、RK USB ADB 预览。
             - 使用与限制见 [README](https://github.com/${{ github.repository }}/blob/main/README.md)，完整历史见 [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)，环境与验证边界见 [验证记录](https://github.com/${{ github.repository }}/blob/main/docs/verification.md)。
 
             **下载**：Windows 10/11 x64 单文件自包含 `RemoteHelper.exe`，下载后双击；Linux x86_64 下载 `RemoteHelper-linux-x64.tar.gz`，解压运行 `./remote-helper`，依赖与限制见 Linux 说明。

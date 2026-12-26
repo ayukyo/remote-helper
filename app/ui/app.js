@@ -16,8 +16,107 @@
     } catch (e) { token = ''; }
   })();
 
+  // 外观偏好属于本机界面状态，不随连接记录同步。原生或浏览器存储不可用时仍可临时切换。
+  const THEME_KEY = 'remote-helper.theme';
+  let memoryTheme = 'light';
+  let currentTheme = 'light';
+  let windowMaximized = false;
+  function normalizeTheme(value) { return value === 'dark' ? 'dark' : 'light'; }
+  function loadTheme() {
+    try { return normalizeTheme(window.localStorage && window.localStorage.getItem(THEME_KEY)); }
+    catch (e) { return memoryTheme; }
+  }
+  function updateAppearanceLabels() {
+    const english = I18n && I18n.language === 'en';
+    const themeGroup = document.querySelector('.theme-switch');
+    if (themeGroup) themeGroup.setAttribute('aria-label', english ? 'Appearance theme' : '外观主题');
+    document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+      const dark = btn.dataset.themeChoice === 'dark';
+      const label = dark ? (english ? 'Dark' : '深色') : (english ? 'Light' : '浅色');
+      const name = dark ? (english ? 'Dark theme' : '深色主题') : (english ? 'Light theme' : '浅色主题');
+      btn.querySelector('[data-theme-label]').textContent = label;
+      btn.setAttribute('aria-label', name);
+      btn.setAttribute('title', name);
+      btn.setAttribute('aria-pressed', btn.dataset.themeChoice === currentTheme ? 'true' : 'false');
+    });
+    const rail = document.querySelector('.window-rail');
+    if (rail) rail.setAttribute('aria-label', english ? 'Window controls' : '窗口控制');
+    const names = english
+      ? { minimize: 'Minimize', maximize: windowMaximized ? 'Restore' : 'Maximize', close: 'Close' }
+      : { minimize: '最小化', maximize: windowMaximized ? '还原' : '最大化', close: '关闭' };
+    document.querySelectorAll('[data-window-action]').forEach(btn => {
+      const action = btn.dataset.windowAction;
+      const name = action === 'toggle-maximize' ? names.maximize : names[action];
+      if (name) { btn.setAttribute('aria-label', name); btn.setAttribute('title', name); }
+    });
+  }
+  function setTheme(value, persist) {
+    currentTheme = normalizeTheme(value);
+    memoryTheme = currentTheme;
+    document.documentElement.dataset.theme = currentTheme;
+    if (persist !== false) {
+      try { if (window.localStorage) window.localStorage.setItem(THEME_KEY, currentTheme); } catch (e) { /* 仅在本次会话生效 */ }
+    }
+    updateAppearanceLabels();
+    return currentTheme;
+  }
+  const desktopHost = (() => {
+    try {
+      const host = window.chrome && window.chrome.webview;
+      return host && typeof host.postMessage === 'function' ? host : null;
+    } catch (e) { return null; }
+  })();
+  if (desktopHost) document.documentElement.dataset.frameless = '1';
+  document.querySelectorAll('[data-theme-choice]').forEach(btn => btn.addEventListener('click', () => {
+    setTheme(btn.dataset.themeChoice, true);
+  }));
+  document.querySelectorAll('[data-window-action]').forEach(btn => btn.addEventListener('click', () => {
+    if (!desktopHost) return;
+    try { desktopHost.postMessage({ type: 'remote-helper-window', action: btn.dataset.windowAction }); }
+    catch (e) { /* 窗口正在关闭或宿主已失效 */ }
+  }));
+  function sendWindowAction(action, extra) {
+    if (!desktopHost) return;
+    try { desktopHost.postMessage(Object.assign({ type: 'remote-helper-window', action }, extra || {})); }
+    catch (e) { /* 窗口正在关闭或宿主已失效 */ }
+  }
+  // WebView2 的子窗口会先收到鼠标事件，原生窗框无法直接接管。由页面顶部拖动区
+  // 和边缘六个 CSS 像素发起消息，宿主收到后再交给 Windows 的原生移动/缩放循环。
+  if (desktopHost) {
+    const rail = document.querySelector('.window-rail');
+    if (rail) {
+      rail.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || windowMaximized || event.target.closest('button')) return;
+        event.preventDefault();
+        sendWindowAction('begin-drag');
+      });
+      rail.addEventListener('dblclick', event => {
+        if (event.button !== 0 || event.target.closest('button')) return;
+        event.preventDefault();
+        sendWindowAction('toggle-maximize');
+      });
+    }
+    document.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || windowMaximized) return;
+      const edge = 6;
+      const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight;
+      const left = event.clientX <= edge, right = event.clientX >= width - edge;
+      const top = event.clientY <= edge, bottom = event.clientY >= height - edge;
+      if (!left && !right && !top && !bottom) return;
+      const name = (top ? 'top' : bottom ? 'bottom' : '') + (left ? '-left' : right ? '-right' : '');
+      event.preventDefault();
+      sendWindowAction('begin-resize', { edge: name || (left ? 'left' : right ? 'right' : top ? 'top' : 'bottom') });
+    }, true);
+  }
+  window.addEventListener('rh-window-state', event => {
+    windowMaximized = !!(event.detail && event.detail.maximized);
+    document.documentElement.dataset.windowMaximized = windowMaximized ? '1' : '0';
+    updateAppearanceLabels();
+  });
+
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
   const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, form: null, ready: false, busy: false, fatal: false,
+    ops: { screenshotId: null, rebootId: null, rebooting: false },
     update: { status: 'idle', latestVersion: '', releaseUrl: '', checking: false, opening: false, generation: 0 } };
   // Windows is the default; the native Linux shell supplies its default
   // username, credential vault and FreeRDP launch behaviour via platform=linux.
@@ -61,7 +160,10 @@
     aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
     aboutProject: $('about-project'), aboutVersion: $('about-version'),
     aboutUpdateStatus: $('about-update-status'), aboutCheckUpdate: $('about-check-update'), aboutOpenRelease: $('about-open-release'),
-    updateReminder: $('update-reminder'), updateReminderVersion: $('update-reminder-version')
+    updateReminder: $('update-reminder'), updateReminderVersion: $('update-reminder-version'),
+    rebootLayer: $('reboot-layer'), rebootTarget: $('reboot-target'), rebootCancel: $('reboot-cancel'), rebootConfirm: $('reboot-confirm'),
+    screenshotLayer: $('screenshot-layer'), screenshotPreview: $('screenshot-preview'), screenshotMeta: $('screenshot-meta'),
+    screenshotOpen: $('screenshot-open'), screenshotFolder: $('screenshot-folder'), screenshotClose: $('screenshot-close'), screenshotX: $('screenshot-x')
   };
   const discover = {
     button: $('usb-discover-btn'), layer: $('discover-layer'), body: $('discover-body'),
@@ -69,6 +171,19 @@
   };
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
   const report = { open: false, loading: false, record: null, generation: 0, layer: $('report-layer'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry') };
+  // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
+  const STATUS_INTERVAL_MS = 60000;
+  const presence = { byId: Object.create(null), timer: null, busy: false, attempted: false, lastAttemptAt: 0 };
+  const PRESENCE_LABELS = { checking: '检测中', online: '在线', offline: '离线', unauthorized: '未授权', unknown: '状态未知' };
+  function presenceHtml(record) {
+    const saved = presence.byId[record.id];
+    const status = saved || (presence.attempted ? 'unknown' : 'checking');
+    const label = PRESENCE_LABELS[status] || PRESENCE_LABELS.unknown;
+    const detail = isVncRecord(record)
+      ? '每 60 秒读取一次 ADB 状态，不启动画面传输'
+      : '每 60 秒探测一次远程桌面端口可达性，不登录设备';
+    return '<span class="presence ' + esc(status) + '" data-presence="' + esc(status) + '" title="' + esc(tr(label) + ' · ' + tr(detail)) + '"><i></i>' + esc(tr(label)) + '</span>';
+  }
 
   // 应用界面由只读虚拟目录提供；后台 API 位于独立的虚拟源，不监听 TCP 端口。
   const API_BASE = 'https://api.remote-helper.local';
@@ -143,6 +258,8 @@
     monitor: '<rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17v4"/>',
     usb: '<path d="M12 3v4M8 3v4M16 3v4"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v4M8 21h8"/>',
     activity: '<path d="M3 12h4l2.4-6 4.2 12 2.4-6h5"/>',
+    camera: '<path d="M4 7h3l1.5-2h7L17 7h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7Z"/><circle cx="12" cy="13" r="3.5"/>',
+    power: '<path d="M12 3v9"/><path d="M6.3 6.4a8 8 0 1 0 11.4 0"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
   const icon = (name, size = 16, stroke = 2) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + stroke + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[name] + '</svg>';
@@ -194,6 +311,8 @@
     const hasCred = !!r.hasPassword;
     const active = r.id === state.selectedId;
     const launching = r.id === state.launchingId;
+    const capturing = r.id === state.ops.screenshotId;
+    const opsLocked = !!state.ops.screenshotId || state.ops.rebooting;
     const port = r.port === RH.DEFAULT_PORT ? '' : ':' + r.port;
     const tags = [];
     if (isVnc) tags.push('<span class="tag vnc">RK 设备</span>');
@@ -212,8 +331,12 @@
           '<button type="button" class="icon-btn danger" data-action="delete" data-id="' + esc(r.id) + '" title="删除" aria-label="删除 ' + esc(r.alias) + '">' + icon('trash', 14) + '</button>' +
         '</div>' +
       '</div>' +
-      '<div class="card-addr">' + icon('globe', 14) + '<span>' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span></div>' +
+      '<div class="card-addr">' + icon('globe', 14) + '<span class="card-host">' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span>' + presenceHtml(r) + '</div>' +
       '<div class="card-meta">' + (isVnc ? '<span class="u">USB ADB</span><span class="dot"></span><span>内置 VNC · 跟随设备分辨率</span>' : '<span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span>') + '</div>' +
+      '<div class="card-ops">' +
+        '<button type="button" class="op-btn" data-action="screenshot" data-id="' + esc(r.id) + '" title="截取远端设备屏幕" aria-label="截取远端屏幕 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (capturing ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Capturing…' : '截取中…') : icon('camera', 13) + tr('截图')) + '</button>' +
+        '<button type="button" class="op-btn reboot" data-action="reboot" data-id="' + esc(r.id) + '" title="重启远端设备（需要确认）" aria-label="重启远端设备 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (r.id === state.ops.rebootId ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Restarting…' : '重启中…') : icon('power', 13) + tr('重启')) + '</button>' +
+      '</div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
           (isVnc ? '<span class="cred adb">' + icon('monitor', 11) + 'VNC 桌面</span>' : '<span class="cred' + (hasCred ? '' : ' missing') + '">' + icon(hasCred ? 'lock' : 'key', 11) + (hasCred ? '已存密码' : '未存密码') + '</span>') +
@@ -259,8 +382,49 @@
         '<button type="button" class="add-tile" data-action="new" aria-label="添加设备"><span class="plus"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><b>添加设备</b></button>';
     }
     renderNav();
-    renderUpdateState();
+      renderUpdateState();
   }
+
+  function schedulePresence(delay = STATUS_INTERVAL_MS) {
+    clearTimeout(presence.timer);
+    presence.timer = null;
+    if (!state.ready) return;
+    presence.timer = setTimeout(pollPresence, delay);
+  }
+
+  async function pollPresence() {
+    presence.timer = null;
+    if (!state.ready) return;
+    if (document.hidden || presence.busy) { schedulePresence(); return; }
+    presence.busy = true;
+    presence.lastAttemptAt = Date.now();
+    try {
+      const data = await api('GET', '/api/statuses', undefined, 8000);
+      if (state.ready && data && Array.isArray(data.statuses)) {
+        const valid = new Set(state.records.map(r => r.id));
+        const next = Object.create(null);
+        for (const item of data.statuses) {
+          if (!item || !valid.has(item.id) || item.id in next) continue;
+          next[item.id] = ['online', 'offline', 'unauthorized', 'unknown'].includes(item.status) ? item.status : 'unknown';
+        }
+        for (const id of valid) if (!(id in next)) next[id] = 'unknown';
+        presence.byId = next;
+        render();
+      }
+    } catch (err) {
+      // 后台暂时不可达时保留最近一次成功结果；从未成功过才显示“状态未知”。
+      if (!Object.keys(presence.byId).length && state.ready) { presence.attempted = true; render(); }
+    } finally {
+      presence.attempted = true;
+      presence.busy = false;
+      if (state.ready) schedulePresence();
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { clearTimeout(presence.timer); presence.timer = null; return; }
+    if (state.ready && !presence.busy && Date.now() - presence.lastAttemptAt >= STATUS_INTERVAL_MS) schedulePresence(250);
+  });
 
   function renderUnavailable(title, detail) {
     els.listTitle.textContent = '未连接';
@@ -838,11 +1002,118 @@
     }
   }
 
+  // ── 远端操作：截图与确认重启 ─────────────────────────
+  let pendingRebootId = null;
+  function restoreOperationFocus(id, action) {
+    if (!state.ready) return;
+    const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(id || '') + '"] [data-action="' + action + '"]');
+    if (btn && !btn.disabled) btn.focus();
+  }
+  function closeScreenshot(restoreFocus = true) {
+    if (!state.ops.shot) return;
+    const id = state.ops.shot.id;
+    state.ops.shot = null;
+    els.screenshotPreview.replaceChildren();
+    els.screenshotLayer.classList.remove('open');
+    els.screenshotLayer.setAttribute('aria-hidden', 'true');
+    render();
+    if (restoreFocus) restoreOperationFocus(id, 'screenshot');
+  }
+  function closeReboot(restoreFocus = true) {
+    if (state.ops.rebooting) return;
+    const id = pendingRebootId;
+    pendingRebootId = null;
+    els.rebootLayer.classList.remove('open');
+    els.rebootLayer.setAttribute('aria-hidden', 'true');
+    if (restoreFocus) restoreOperationFocus(id, 'reboot');
+  }
+  function openRebootDialog(record) {
+    if (!record || state.ops.screenshotId || state.ops.rebooting) return;
+    pendingRebootId = record.id;
+    els.rebootTarget.textContent = record.alias + ' · ' + record.host;
+    els.rebootLayer.classList.add('open');
+    els.rebootLayer.setAttribute('aria-hidden', 'false');
+    els.rebootCancel.disabled = false;
+    els.rebootConfirm.disabled = false;
+    els.rebootCancel.focus();
+  }
+  async function captureRecord(record) {
+    if (!record || state.ops.screenshotId || state.ops.rebooting) return;
+    state.ops.screenshotId = record.id;
+    render();
+    try {
+      const shot = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/screenshot', {}, 75000);
+      if (!shot || !shot.path) throw new Error(tr('后台没有返回截图文件。'));
+      state.ops.screenshotId = null;
+      state.ops.shot = Object.assign({ id: record.id }, shot);
+      const preview = typeof shot.preview === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(shot.preview) ? shot.preview : '';
+      els.screenshotPreview.innerHTML = preview
+        ? '<img src="' + esc(preview) + '" alt="远端桌面截图预览" draggable="false">'
+        : '<p>' + esc(tr('预览不可用，请打开图片查看。')) + '</p>';
+      const bytes = Number(shot.bytes) || 0;
+      const size = bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+      const filename = String(shot.path).split(/[\\/]/).pop();
+      els.screenshotMeta.innerHTML = '<span>' + esc(Number(shot.width) + ' × ' + Number(shot.height) + ' · ' + size + ' · ' + tr('保存于本机截图目录')) + '</span><code data-no-translate>' + esc(filename) + '</code>';
+      els.screenshotLayer.classList.add('open');
+      els.screenshotLayer.setAttribute('aria-hidden', 'false');
+      els.screenshotClose.focus();
+      render();
+    } catch (err) {
+      state.ops.screenshotId = null;
+      render();
+      showError(err, '截图失败');
+    }
+  }
+  async function confirmReboot() {
+    if (!pendingRebootId || state.ops.rebooting) return;
+    const record = getRecord(pendingRebootId);
+    if (!record) { closeReboot(false); return; }
+    const id = record.id;
+    state.ops.rebooting = true;
+    state.ops.rebootId = id;
+    els.rebootCancel.disabled = true;
+    els.rebootConfirm.disabled = true;
+    render();
+    try {
+      await api('POST', '/api/records/' + encodeURIComponent(id) + '/reboot', { confirmed: true }, 45000);
+      state.ops.rebooting = false;
+      state.ops.rebootId = null;
+      pendingRebootId = null;
+      els.rebootLayer.classList.remove('open');
+      els.rebootLayer.setAttribute('aria-hidden', 'true');
+      render();
+      simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">已发送重启请求</div><div class="toast-sub" data-no-translate>' + esc(record.alias) + ' · ' + esc(record.host) + '</div></div></div>', 3200);
+    } catch (err) {
+      state.ops.rebooting = false;
+      state.ops.rebootId = null;
+      pendingRebootId = null;
+      els.rebootLayer.classList.remove('open');
+      els.rebootLayer.setAttribute('aria-hidden', 'true');
+      render();
+      showError(err, '重启失败');
+    }
+  }
+  async function openScreenshotAsset(folder) {
+    const shot = state.ops.shot;
+    if (!shot) return;
+    const button = folder ? els.screenshotFolder : els.screenshotOpen;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await api('POST', '/api/screenshots/open', { path: shot.path, folder: !!folder }, 15000);
+    } catch (err) {
+      showError(err, folder ? '无法打开截图目录' : '无法打开截图');
+    } finally {
+      button.disabled = false;
+    }
+  }
   function onCardAction(action, id) {
     const record = getRecord(id);
     if (!record) return;
     if (action === 'connect') { connectRecord(record); return; }
     if (action === 'inspect') { inspectRecord(record); return; }
+    if (action === 'screenshot') { captureRecord(record); return; }
+    if (action === 'reboot') { openRebootDialog(record); return; }
     if (action === 'pin') { togglePin(id); return; }
     if (action === 'copy') {
       const text = hostForDisplay(record.host) + ':' + record.port;
@@ -1301,28 +1572,6 @@
     if (undo) restoreRecord(undo.dataset.undo, undo.closest('.toast'));
   });
 
-  let shutdownArmTimer = null;
-  $('reset-btn').addEventListener('click', async function () {
-    if (!state.ready || state.busy || state.launchingId) return;
-    if (this.dataset.arm !== '1') {
-      this.dataset.arm = '1';
-      this.textContent = '再次点击退出应用';
-      clearTimeout(shutdownArmTimer);
-      shutdownArmTimer = setTimeout(() => { if (this.isConnected && this.dataset.arm === '1') { this.dataset.arm = ''; this.textContent = '退出应用'; } }, 3200);
-      return;
-    }
-    this.dataset.arm = '';
-    clearTimeout(shutdownArmTimer);
-    this.textContent = '正在退出…';
-    try {
-      await api('POST', '/api/shutdown', {});
-    document.body.innerHTML = '<div class="canvas"><div class="dialog" style="margin:auto;width:min(520px,100%)"><h3>Remote Helper 已退出</h3><p class="fatal-note">保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。<br>需要再次连接时，重新运行 ' + esc(executableName()) + '。</p></div></div>';
-    } catch (err) {
-      this.textContent = '退出应用';
-      showError(err, '退出应用失败');
-    }
-  });
-
   function openAbout() {
     if (!state.ready) return;
     els.aboutVersion.textContent = nativePlatform.version || '未知';
@@ -1428,8 +1677,40 @@
       prefillDiscoveryCandidate(devices[Number(action.dataset.candidateIndex)]);
     }
   });
+  els.rebootCancel.addEventListener('click', () => closeReboot(true));
+  els.rebootConfirm.addEventListener('click', confirmReboot);
+  els.rebootLayer.addEventListener('mousedown', e => { if (e.target === els.rebootLayer) closeReboot(true); });
+  els.screenshotClose.addEventListener('click', () => closeScreenshot(true));
+  els.screenshotX.addEventListener('click', () => closeScreenshot(true));
+  els.screenshotOpen.addEventListener('click', () => openScreenshotAsset(false));
+  els.screenshotFolder.addEventListener('click', () => openScreenshotAsset(true));
+  els.screenshotLayer.addEventListener('mousedown', e => { if (e.target === els.screenshotLayer) closeScreenshot(true); });
 
   document.addEventListener('keydown', async e => {
+    if (els.rebootLayer.classList.contains('open')) {
+      if (e.key === 'Escape' && !state.ops.rebooting) { e.preventDefault(); closeReboot(true); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(els.rebootLayer.querySelectorAll('button:not([disabled])'));
+        if (!items.length) return;
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
+      }
+      return;
+    }
+    if (els.screenshotLayer.classList.contains('open')) {
+      if (e.key === 'Escape') { e.preventDefault(); closeScreenshot(true); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(els.screenshotLayer.querySelectorAll('button:not([disabled])'));
+        if (!items.length) return;
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
+      }
+      return;
+    }
     if (els.aboutLayer.classList.contains('open')) {
       if (e.key === 'Escape') { e.preventDefault(); closeAbout(); return; }
       if (e.key === 'Tab') {
@@ -1506,14 +1787,17 @@
     const next = I18n.normalize(btn.dataset.language);
     if (next === I18n.language) return;
     I18n.setLanguage(next, true);
+    updateAppearanceLabels();
     if (state.ready) render();
     renderDiscovery();
   }));
 
   (async function init() {
     function markReady() { document.documentElement.dataset.rhReady = '1'; }
+    setTheme(loadTheme(), false);
     I18n.init();
     I18n.setLanguage(I18n.language, false);
+    updateAppearanceLabels();
     render();
     if (!token) {
       const message = '请关闭此窗口，重新运行 ' + executableName() + ' 打开桌面应用。';
@@ -1530,6 +1814,7 @@
       render();
       markReady();
       checkForUpdates().catch(() => {});
+      schedulePresence(1200);
     } catch (err) {
       showFatal('无法读取本机连接', err.message);
       markReady();

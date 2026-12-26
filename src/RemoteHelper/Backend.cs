@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.11.1";
+        public const string AppVersion = "1.12.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -89,7 +89,7 @@ public sealed class Backend
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("RemoteHelper.Credential.v1");
     private static readonly Regex HostPattern = new(@"^[A-Za-z0-9._:\-]+$", RegexOptions.CultureInvariant);
     private static readonly Regex AdbSerialPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$", RegexOptions.CultureInvariant);
-    private static readonly Regex RecordRoute = new(@"^/api/records/([^/]+)(?:/(restore|connect))?$", RegexOptions.CultureInvariant);
+    private static readonly Regex RecordRoute = new(@"^/api/records/([^/]+)(?:/(restore|connect|screenshot|reboot))?$", RegexOptions.CultureInvariant);
     private static readonly Regex PrepareRoute = new(@"^/api/prepares/([^/]+)$", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions FileJson = new()
     {
@@ -119,6 +119,7 @@ public sealed class Backend
     private readonly IRemotePreparer _preparer;
     private readonly Action<string> _externalOpener;
     private readonly UsbDiscovery _usbDiscovery;
+    private readonly DeviceActions _deviceActions;
     private readonly Func<CancellationToken, string> _releaseFeed;
     private string? _verifiedReleaseUrl;
     internal AdbVncConnector AdbVnc { get; }
@@ -141,7 +142,8 @@ public sealed class Backend
         Action<string>? externalOpener = null,
         AdbVncConnector? adbVnc = null,
         UsbDiscovery? usbDiscovery = null,
-        Func<CancellationToken, string>? releaseFeed = null)
+        Func<CancellationToken, string>? releaseFeed = null,
+        DeviceActions? deviceActions = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -156,6 +158,7 @@ public sealed class Backend
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
         AdbVnc = adbVnc ?? new AdbVncConnector(DataDir);
         AdbVnc.Log = Log;
+        _deviceActions = deviceActions ?? new DeviceActions(DataDir, AdbVnc);
         _usbDiscovery = usbDiscovery ?? new UsbDiscovery(AdbVnc, log: Log);
         _state = LoadState(seedPath);
     }
@@ -856,6 +859,17 @@ public sealed class Backend
             }
             return CheckForUpdates();
         }
+        // 在线检测复用只读 TCP/ADB 状态查询；不进入 SSH、不启动远程桌面，
+        // 也不持有记录锁，因此离线路由的超时不会阻塞界面编辑。
+        if (verb == "GET" && path == "/api/statuses")
+        {
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+            }
+            return CheckRecordStatuses();
+        }
         // Capability inspection performs bounded SSH/TCP probes only. Keep it outside
         // the vault lock so an offline board never blocks card editing or shutdown.
         if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/inspect", StringComparison.Ordinal))
@@ -977,6 +991,40 @@ public sealed class Backend
             latestVersion = info.LatestVersion,
             releaseUrl = info.ReleaseUrl,
         });
+    }
+
+    /// <summary>
+    /// 批量查看已保存卡片的在线状态。RDP 仅探测对应 TCP 端口；RK 仅执行一次
+    /// adb get-state，不读取画面、不唤醒桌面。并发探测且每项均有超时。
+    /// </summary>
+    private ApiResponse CheckRecordStatuses()
+    {
+        List<(string Id, string Kind, string Host, int Port)> targets;
+        lock (_gate)
+        {
+            targets = _state.Records.Select(r => (r.Id, r.Kind, r.Host, r.Port)).ToList();
+        }
+        Task<(string id, string status)>[] probes = targets.Select(async target =>
+        {
+            string status;
+            if (target.Kind == AdbVncKind)
+            {
+                status = AdbVnc.ProbeState(target.Host);
+            }
+            else
+            {
+                try
+                {
+                    status = await _tcpProbe(target.Host, target.Port, CancellationToken.None).ConfigureAwait(false) ? "online" : "offline";
+                }
+                catch { status = "unknown"; }
+            }
+            return (target.Id, status);
+        }).ToArray();
+        try { Task.WhenAll(probes).GetAwaiter().GetResult(); }
+        catch { /* 每项已独立归类，单项失败不影响其它卡片 */ }
+        var statuses = probes.Select(p => new { id = p.Result.id, status = p.Result.status }).ToArray();
+        return Json(200, new { ok = true, statuses, intervalSeconds = 60 });
     }
 
     private ApiResponse FailureResponse(Exception ex)
@@ -1144,6 +1192,53 @@ public sealed class Backend
                 Log("POST /api/records/" + id + "/connect -> 200 target=" + remote);
                 return Json(200, new { ok = true, record = PublicRecord(connected), command = "mstsc /v:" + remote, target = remote });
             }
+            if (method == "POST" && (action == "screenshot" || action == "reboot"))
+            {
+                Record record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
+                if (action == "reboot")
+                {
+                    using JsonDocument confirm = ParseBody(body);
+                    if (!confirm.RootElement.TryGetProperty("confirmed", out JsonElement flag) || flag.ValueKind != JsonValueKind.True)
+                        return Error(409, "REBOOT_CONFIRMATION_REQUIRED", "重启设备前必须先在确认弹窗中确认。");
+                }
+                string? password = string.IsNullOrEmpty(record.PasswordProtected) ? null : UnprotectSecret(record.PasswordProtected);
+                try
+                {
+                    if (action == "screenshot")
+                    {
+                        DeviceScreenshot shot = _deviceActions.Screenshot(record, password ?? string.Empty);
+                        Log("POST /api/records/" + id + "/screenshot -> 200 bytes=" + shot.Bytes);
+                        // 小截图直接内嵌预览，大图仍可在本机图片查看器中打开，避免 WebView 消息过大。
+                        string? preview = shot.Bytes <= 6 * 1024 * 1024
+                            ? "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(shot.Path))
+                            : null;
+                        return Json(200, new { ok = true, path = shot.Path, width = shot.Width, height = shot.Height, bytes = shot.Bytes, preview });
+                    }
+                    _deviceActions.Reboot(record, password ?? string.Empty);
+                    Log("POST /api/records/" + id + "/reboot -> 200 kind=" + record.Kind);
+                    return Json(200, new { ok = true, accepted = true, message = "重启请求已发送，设备可能暂时断开。" });
+                }
+                catch (DeviceOperationException ex)
+                {
+                    Log("POST /api/records/" + id + "/" + action + " failed code=" + ex.Code);
+                    return Error(ex.Status, ex.Code, ex.Message);
+                }
+                catch (AdbVncException ex)
+                {
+                    Log("POST /api/records/" + id + "/" + action + " failed code=" + ex.Code);
+                    return Error(ex.Status, ex.Code, ex.Message);
+                }
+            }
+        }
+        if (method == "POST" && path == "/api/screenshots/open")
+        {
+            using JsonDocument openDoc = ParseBody(body);
+            string file = GetString(openDoc.RootElement, "path", "");
+            bool folder = openDoc.RootElement.TryGetProperty("folder", out JsonElement asFolder) && asFolder.ValueKind == JsonValueKind.True;
+            try { _deviceActions.Open(file, folder); }
+            catch (DeviceOperationException ex) { return Error(ex.Status, ex.Code, ex.Message); }
+            catch (Exception ex) { Log("POST /api/screenshots/open failed " + ex.GetType().Name); return Error(500, "OPEN_SCREENSHOT_FAILED", "无法打开截图，请检查文件是否仍存在以及系统默认图片查看器是否可用。"); }
+            return Json(200, new { ok = true });
         }
         if (path.StartsWith("/api/records", StringComparison.Ordinal))
             return Error(404, "NOT_FOUND", "没有这个接口或连接记录。");

@@ -73,6 +73,18 @@ def _run_process(adb: str, args: list[str], timeout: float) -> AdbResult:
                      proc.stderr.decode("utf-8", "replace").strip())
 
 
+def _run_binary_process(adb: str, args: list[str], timeout: float) -> AdbResult:
+    """Capture raw stdout for binary device output such as a PNG screenshot."""
+    try:
+        proc = subprocess.run([adb, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise AdbVncError(504, "SCREENSHOT_TIMEOUT", "等待设备返回截图超时，请检查 USB 连接与屏幕状态后重试。") from exc
+    except OSError as exc:
+        raise AdbVncError(500, "ADB_UNAVAILABLE", "内置 ADB 工具无法运行，请确认 ADB 存在且可执行。") from exc
+    return AdbResult(proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace").strip())
+
+
 class AdbVncSession:
     def __init__(self, owner: "AdbVncConnector", adb_path: str, serial: str, device_port: int, local_port: int,
                  alias: str, language: str, viewer_url: str, command: str, server: "VncLoopbackServer"):
@@ -115,10 +127,12 @@ class AdbVncConnector:
 
     def __init__(self, data_dir: Any = None, *, adb_path: str | None = None,
                  runner: Callable[[str, list[str], float], AdbResult] | None = None,
+                 binary_runner: Callable[[str, list[str], float], AdbResult] | None = None,
                  log: Callable[[str], None] | None = None):
         self.data_dir = Path(data_dir) if data_dir is not None else None
         self.adb_path = adb_path
         self._runner = runner or _run_process
+        self._binary_runner = binary_runner or _run_binary_process
         self.log = log or (lambda message: None)
         self.opener: Callable[[AdbVncSession], Any] = self._default_opener
         self._gate = threading.RLock()
@@ -162,6 +176,63 @@ class AdbVncConnector:
             if self._disposed:
                 raise AdbVncError(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法扫描 USB 设备。")
             return self._execute(self._resolve_adb(), args, timeout, action)
+
+    def probe_state(self, serial: str) -> str:
+        """Read-only presence check for cards; never creates a forward or touches VNC."""
+        try:
+            with self._gate:
+                if self._disposed:
+                    return "unknown"
+                result = self._execute(self._resolve_adb(), ["-s", serial, "get-state"], 1.5, "读取在线状态")
+            if result.exitcode == 0 and _first_line(result.stdout) == "device":
+                return "online"
+            detail = ((result.stderr or "") + " " + (result.stdout or "")).lower()
+            if "unauthorized" in detail:
+                return "unauthorized"
+            if "offline" in detail or "not found" in detail or "no devices" in detail:
+                return "offline"
+            return "unknown"
+        except Exception:
+            return "unknown"
+
+    def _ready_device(self, serial: str, adb: str, action: str) -> None:
+        state = self._execute(adb, ["-s", serial, "get-state"], 15.0, action)
+        if state.exitcode != 0 or _first_line(state.stdout) != "device":
+            detail = _first_line((state.stderr or "") + "\n" + (state.stdout or ""))
+            raise self._state_error(serial, detail)
+
+    def capture_screen(self, serial: str) -> bytes:
+        """Return raw PNG from the device framebuffer; never captures the host desktop."""
+        with self._gate:
+            if self._disposed:
+                raise AdbVncError(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法截取远端屏幕。")
+            adb = self._resolve_adb()
+            self._ready_device(serial, adb, "截取屏幕前读取设备状态")
+            try:
+                result = self._binary_runner(adb, ["-s", serial, "exec-out", "screencap", "-p"], 30.0)
+            except subprocess.TimeoutExpired as exc:
+                raise AdbVncError(504, "SCREENSHOT_TIMEOUT", "等待设备返回截图超时，请检查 USB 连接与屏幕状态后重试。") from exc
+            except AdbVncError:
+                raise
+            except Exception as exc:
+                raise AdbVncError(502, "ADB_UNAVAILABLE", f"无法运行 ADB 截图命令（{type(exc).__name__}）。") from exc
+            if result.exitcode != 0:
+                detail = _first_line(str(result.stderr or "") + " " + str(result.stdout or ""))
+                raise AdbVncError(502, "SCREENSHOT_FAILED", f"设备未能返回屏幕截图（{detail or 'adb 返回失败'}）。请确认屏幕已点亮并解锁。")
+            if not isinstance(result.stdout, (bytes, bytearray)):
+                raise AdbVncError(502, "SCREENSHOT_INVALID", "截图工具未返回二进制 PNG 数据。")
+            return bytes(result.stdout)
+
+    def reboot(self, serial: str) -> None:
+        with self._gate:
+            if self._disposed:
+                raise AdbVncError(503, "ADB_UNAVAILABLE", "Remote Helper 正在退出，无法重启设备。")
+            adb = self._resolve_adb()
+            self._ready_device(serial, adb, "重启前读取设备状态")
+            result = self._execute(adb, ["-s", serial, "reboot"], 15.0, "发送重启命令")
+            if result.exitcode != 0:
+                detail = _first_line((result.stderr or "") + " " + (result.stdout or ""))
+                raise AdbVncError(502, "REBOOT_FAILED", f"设备未接受重启命令（{detail or 'adb 返回失败'}）。")
 
     @staticmethod
     def _state_error(serial: str, detail: str) -> AdbVncError:

@@ -22,7 +22,6 @@
     '连接所选': 'Connect selected',
     '搜索': 'Search',
     '新建': 'New',
-    '退出应用': 'Exit app',
 
     // 卡片、分组与空状态
     '全部': 'All',
@@ -34,6 +33,13 @@
     '构建机': 'Build machines',
     '直连': 'Direct',
     '未连接': 'Unavailable',
+    '检测中': 'Checking',
+    '在线': 'Online',
+    '离线': 'Offline',
+    '未授权': 'Not authorized',
+    '状态未知': 'Status unknown',
+    '每 60 秒读取一次 ADB 状态，不启动画面传输': 'Reads the ADB state once every 60 seconds without starting a screen stream',
+    '每 60 秒探测一次远程桌面端口可达性，不登录设备': 'Checks remote desktop port reachability once every 60 seconds without signing in',
     '取消置顶': 'Unpin',
     '置顶': 'Pin',
     '复制地址': 'Copy address',
@@ -202,12 +208,7 @@
     '自动准备需要保存设备密码，请填写密码后重试': 'Automatic setup requires a saved device password. Enter the password and try again.',
     '自动准备仅支持默认 RDP 端口 3389。请改用 3389，或关闭自动准备后连接': 'Automatic setup only supports the default RDP port 3389. Use 3389 or turn off automatic setup.',
 
-    // 退出与关闭
-    '再次点击退出应用': 'Click again to exit',
-    '正在退出…': 'Exiting…',
-    '退出应用失败': 'Couldn’t exit the app',
-    'Remote Helper 已退出': 'Remote Helper has exited',
-    '保存的连接仍保留在这台电脑；已打开的远程桌面窗口由系统桌面管理，不受影响。': 'Saved connections remain on this computer. Any open Remote Desktop windows are managed by the desktop and stay open.',
+    // 关于与更新
     '关于': 'About',
     '远程桌面连接管理工具。': 'Remote desktop connection manager.',
     '版本': 'Version',
@@ -420,10 +421,34 @@
     '存在未知项，自动准备不会越过这些条件；请先确认设备基线与桌面、密钥环状态。': 'Some items are unknown. Automatic setup will not bypass them; confirm the device baseline, desktop, and keyring state first.',
     '网络可达性是本机到设备 TCP 3389 的探测，不等同于 RDP 协议握手。': 'Reachability is a TCP 3389 probe from this PC, not an RDP protocol handshake.',
     '确认计划后，可为该连接开启“自动准备远程桌面”，再点击连接执行。': 'To execute this plan, enable “Set up Remote Desktop automatically” on the connection, then select Connect.',
-    '重新体检': 'Check again'
+    '重新体检': 'Check again',
+    '截取远端设备屏幕': 'Capture the remote screen',
+    '截图': 'Screenshot',
+    '重启远端设备（需要确认）': 'Restart the remote device (confirmation required)',
+    '重启': 'Restart',
+    '后台没有返回截图文件。': 'The backend did not return a screenshot file.',
+    '预览不可用，请打开图片查看。': 'Preview unavailable. Open the image to view it.',
+    '保存于本机截图目录': 'Saved in the local screenshot folder',
+    '截图失败': 'Screenshot failed',
+    '已发送重启请求': 'Restart request sent',
+    '重启失败': 'Restart failed',
+    '无法打开截图目录': 'Couldn’t open the screenshot folder',
+    '无法打开截图': 'Couldn’t open the screenshot',
+    '远端桌面截图预览': 'Remote desktop screenshot preview',
+    '重启远端设备？': 'Restart the remote device?',
+    '请确认要重启的设备。': 'Confirm which device you want to restart.',
+    '将向这台远端设备发送重启指令。远程桌面连接和正在运行的任务会中断，其他连接也可能暂时掉线。': 'This sends a restart command to the remote device. Remote sessions and running tasks will be interrupted, and other connections may drop temporarily.',
+    '适用于 RDP 与 RK 连接。重启后请等待设备重新上线；只有点击“确认重启”后才会执行。': 'Applies to RDP and RK connections. Wait for the device to come back online. Nothing happens unless you select “Confirm restart”.',
+    '确认重启': 'Confirm restart',
+    '远端屏幕截图': 'Remote screen capture',
+    '已取得远端设备当前屏幕，并保存到本机。': 'Captured the current remote screen and saved it on this PC.',
+    '打开截图目录': 'Open screenshot folder',
+    '打开图片': 'Open image'
   };
 
   const patterns = [
+    [/^截取远端屏幕 (.+)$/, (m) => 'Capture screen for ' + m[1]],
+    [/^重启远端设备 (.+)$/, (m) => 'Restart remote device ' + m[1]],
     [/^发现新版本 v(.+)$/, (m) => 'Update available: v' + m[1]],
     [/^已启动 (.+)$/, (m) => 'Started ' + (EN[m[1]] || m[1])],
     [/^已删除「(.+)」$/, (m) => 'Deleted “' + m[1] + '”'],

@@ -97,6 +97,17 @@ internal static class Program
             }
         });
 
+        Run("圆角按 DPI 缩放并拒绝无效参数", () =>
+        {
+            Check(WindowCorners.CornerDiameter(26, 96) == 52, "96 DPI 主窗口圆角 26 → 直径 52");
+            Check(WindowCorners.CornerDiameter(26, 144) == 78, "144 DPI 主窗口圆角按比例放大");
+            Check(WindowCorners.CornerDiameter(24, 120) == 60, "120 DPI 查看器圆角 24 → 直径 60");
+            bool rejectedRadius = false, rejectedDpi = false;
+            try { WindowCorners.CornerDiameter(0, 96); } catch (ArgumentOutOfRangeException) { rejectedRadius = true; }
+            try { WindowCorners.CornerDiameter(24, 0); } catch (ArgumentOutOfRangeException) { rejectedDpi = true; }
+            Check(rejectedRadius && rejectedDpi, "无效圆角或 DPI 应拒绝");
+        });
+
         Run("首次启动载入示例且磁盘不含明文密码", () =>
         {
             string dir = NewDir();
@@ -594,6 +605,7 @@ internal static class Program
         });
 
         AdbVncTests.RunAll(Run);
+        DeviceActionTests.RunAll(Run);
         UsbDiscoveryTests.RunAll(Run);
         ProvisioningTests.RunAll(Run);
         UpdaterTests.RunAll(Run);

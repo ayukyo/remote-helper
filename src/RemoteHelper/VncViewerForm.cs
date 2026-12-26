@@ -38,6 +38,7 @@ internal sealed class VncViewerForm : Form
         BackColor = Color.FromArgb(10, 14, 19);
         MinimumSize = new Size(720, 520);
         Size = new Size(1200, 790);
+        WindowCorners.Apply(this, 24);
         _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(10, 14, 19) };
         Controls.Add(_webView);
         Shown += async (_, _) => await InitializeAsync();

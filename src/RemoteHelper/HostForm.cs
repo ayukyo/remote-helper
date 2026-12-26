@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -32,6 +33,7 @@ public sealed class HostForm : Form
     private bool _closed;
     private bool _firstPaintLogged;
     private float _spinnerAngle;
+    private bool? _lastMaximizedSent;
 
     public HostForm(Backend backend, string token)
     {
@@ -44,6 +46,9 @@ public sealed class HostForm : Form
         Text = "Remote Helper · 远程桌面工作台";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
+        // The page draws the integrated controls and fills the rounded native region.
+        // Windows' caption is removed completely, so no second title bar or outer frame remains.
+        FormBorderStyle = FormBorderStyle.None;
         // PerMonitorV2 下 WinForms 的 Size 和 Screen.Bounds 都以物理像素计。
         // 用外框 Size（而非 ClientSize）保证窗口整体恰好是主显示屏的 2/3。
         Size initialWindowSize = WindowSizing.ComputeInitialSize(Screen.PrimaryScreen?.Bounds.Size ?? new Size(1920, 1080));
@@ -51,6 +56,7 @@ public sealed class HostForm : Form
         Size = initialWindowSize;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         UpdateStyles();
+        WindowCorners.Apply(this, 34);
         BackColor = Color.FromArgb(245, 241, 232);
         _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(245, 241, 232), Visible = false };
         Controls.Add(_webView);
@@ -86,6 +92,138 @@ public sealed class HostForm : Form
         session.CloseViewer = form.RequestClose;
         form.Show(this);
         _backend.Log("VNC WINDOW opened serial=" + session.Serial + " size=" + form.Width + "x" + form.Height);
+    }
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (_closed || IsDisposed) return;
+        // Only the embedded workbench may operate its own window. API origins,
+        // adb/VNC documents and any other sender are rejected without a reply.
+        if (!Uri.TryCreate(e.Source, UriKind.Absolute, out Uri? source) ||
+            !string.Equals(source.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(source.Host, Backend.VirtualHost, StringComparison.OrdinalIgnoreCase)) return;
+        string type, action, edge = "";
+        try
+        {
+            using JsonDocument message = JsonDocument.Parse(e.WebMessageAsJson);
+            JsonElement root = message.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("type", out JsonElement kind) || kind.GetString() != "remote-helper-window" ||
+                !root.TryGetProperty("action", out JsonElement verb)) return;
+            type = kind.GetString() ?? "";
+            action = verb.GetString() ?? "";
+            if (root.TryGetProperty("edge", out JsonElement side) && side.ValueKind == JsonValueKind.String)
+                edge = side.GetString() ?? "";
+        }
+        catch (JsonException) { return; }
+        if (type != "remote-helper-window") return;
+        switch (action)
+        {
+            case "minimize":
+                WindowState = FormWindowState.Minimized;
+                break;
+            case "toggle-maximize":
+                ToggleMaximize();
+                break;
+            case "close":
+                Close();
+                return;
+            case "begin-drag":
+                BeginNativeMoveOrResize(WindowChrome.HitCaption);
+                return;
+            case "begin-resize":
+                int hit = edge switch
+                {
+                    "left" => WindowChrome.HitLeft,
+                    "right" => WindowChrome.HitRight,
+                    "top" => WindowChrome.HitTop,
+                    "bottom" => WindowChrome.HitBottom,
+                    "top-left" => WindowChrome.HitTopLeft,
+                    "top-right" => WindowChrome.HitTopRight,
+                    "bottom-left" => WindowChrome.HitBottomLeft,
+                    "bottom-right" => WindowChrome.HitBottomRight,
+                    _ => 0
+                };
+                if (hit == 0 || WindowState != FormWindowState.Normal) return;
+                BeginNativeMoveOrResize(hit);
+                return;
+            default:
+                return;
+        }
+        _backend.Log("WINDOW chrome action=" + action + " state=" + WindowState);
+    }
+
+    private void ToggleMaximize()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+            return;
+        }
+        MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
+        WindowState = FormWindowState.Maximized;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    private void BeginNativeMoveOrResize(int hit)
+    {
+        if (_closed || IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal) return;
+        const int WM_NCLBUTTONDOWN = 0x00A1;
+        BeginInvoke((Action)(() =>
+        {
+            if (_closed || IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal) return;
+            Point cursor = Cursor.Position;
+            int screen = unchecked((cursor.Y << 16) | (cursor.X & 0xFFFF));
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)hit, new IntPtr(screen));
+        }));
+    }
+
+    private async Task NotifyWindowStateAsync(bool force = false)
+    {
+        if (_closed || IsDisposed || !_pageReady || _environment is null) return;
+        bool maximized = WindowState == FormWindowState.Maximized;
+        if (!force && _lastMaximizedSent == maximized) return;
+        _lastMaximizedSent = maximized;
+        try
+        {
+            CoreWebView2? core = _webView.CoreWebView2;
+            if (core is null) return;
+            await core.ExecuteScriptAsync(
+                "window.dispatchEvent(new CustomEvent('rh-window-state', { detail: { maximized: " +
+                (maximized ? "true" : "false") + " } }));");
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (_pageReady) _ = NotifyWindowStateAsync();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_NCHITTEST = 0x0084;
+        if (m.Msg == WM_NCHITTEST && !_closed && WindowState != FormWindowState.Minimized && IsHandleCreated)
+        {
+            long packed = m.LParam.ToInt64();
+            var screenPoint = new Point(unchecked((short)(packed & 0xFFFF)), unchecked((short)((packed >> 16) & 0xFFFF)));
+            Point clientPoint = PointToClient(screenPoint);
+            int hit = WindowChrome.HitTest(clientPoint, ClientSize, WindowState == FormWindowState.Maximized, DeviceDpi);
+            if (hit != 0)
+            {
+                m.Result = (IntPtr)hit;
+                return;
+            }
+        }
+        base.WndProc(ref m);
     }
 
     /// <summary>
@@ -189,7 +327,7 @@ public sealed class HostForm : Form
             core.Settings.AreDevToolsEnabled = string.Equals(Environment.GetEnvironmentVariable("REMOTE_HELPER_DEVTOOLS"), "1", StringComparison.Ordinal);
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
-            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
@@ -198,6 +336,7 @@ public sealed class HostForm : Form
 
             core.NewWindowRequested += (_, e) => { e.Handled = true; };
             core.PermissionRequested += (_, e) => { e.State = CoreWebView2PermissionState.Deny; };
+            core.WebMessageReceived += OnWebMessageReceived;
             core.NavigationStarting += (_, e) =>
             {
                 if (!e.Uri.StartsWith("https://" + Backend.VirtualHost + "/", StringComparison.OrdinalIgnoreCase)) e.Cancel = true;
@@ -261,6 +400,7 @@ public sealed class HostForm : Form
         _webView.Visible = true;
         _webView.BringToFront();
         Invalidate();
+        await NotifyWindowStateAsync(true);
         _backend.Log($"UI SHOWN ms={_bootClock.ElapsedMilliseconds}");
     }
 
@@ -311,7 +451,7 @@ public sealed class HostForm : Form
                 }
                 if (Encoding.UTF8.GetByteCount(body) > 65536) throw new ArgumentException("请求内容过大。");
                 if ((method == "POST" && uri.AbsolutePath == "/api/usb-discovery") ||
-                    (method == "GET" && uri.AbsolutePath == "/api/update-check"))
+                    (method == "GET" && (uri.AbsolutePath == "/api/update-check" || uri.AbsolutePath == "/api/statuses")))
                 {
                     // Keep the native window responsive while ADB enumeration and
                     // the read-only GitHub update check run in the background.
