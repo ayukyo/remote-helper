@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-        public const string AppVersion = "1.13.0";
+        public const string AppVersion = "1.14.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -114,6 +114,7 @@ public sealed class Backend
     private readonly string _token;
     private readonly Action<string, string, string> _credentialWriter;
     private readonly Func<string, int> _launcher;
+    private readonly RdpDesktopWake? _desktopWake;
     private readonly Action<string> _credentialCleaner;
     private readonly Func<string, int, CancellationToken, Task<bool>> _tcpProbe;
     private readonly IRemotePreparer _preparer;
@@ -121,6 +122,7 @@ public sealed class Backend
     private readonly UsbDiscovery _usbDiscovery;
     private readonly DeviceActions _deviceActions;
     private readonly SshWorkspaceManager _sshWorkspace;
+    private readonly DeviceInfoCollector _deviceInfo;
     private readonly Func<CancellationToken, string> _releaseFeed;
     private string? _verifiedReleaseUrl;
     internal AdbVncConnector AdbVnc { get; }
@@ -150,12 +152,16 @@ public sealed class Backend
         UsbDiscovery? usbDiscovery = null,
         Func<CancellationToken, string>? releaseFeed = null,
         DeviceActions? deviceActions = null,
-        SshWorkspaceManager? sshWorkspace = null)
+        SshWorkspaceManager? sshWorkspace = null,
+        DeviceInfoCollector? deviceInfo = null,
+        RdpDesktopWake? desktopWake = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
         _credentialWriter = credentialWriter ?? NativeCred.WriteGeneric;
         _launcher = launcher ?? StartMstsc;
+        // 注入假启动器的单测默认不访问网络；需要验证解锁契约时显式传入 desktopWake。
+        _desktopWake = desktopWake ?? (launcher is null ? new RdpDesktopWake() : null);
         _credentialCleaner = credentialCleaner ?? NativeCred.DeleteGeneric;
         _tcpProbe = tcpProbe ?? RemotePortProbe.IsOpenAsync;
         _preparer = preparer ?? new RemoteProvisioner();
@@ -167,6 +173,7 @@ public sealed class Backend
         AdbVnc.Log = Log;
         _deviceActions = deviceActions ?? new DeviceActions(DataDir, AdbVnc);
         _sshWorkspace = sshWorkspace ?? new SshWorkspaceManager(Log);
+        _deviceInfo = deviceInfo ?? new DeviceInfoCollector(AdbVnc, Log);
         _usbDiscovery = usbDiscovery ?? new UsbDiscovery(AdbVnc, log: Log);
         _state = LoadState(seedPath);
     }
@@ -562,6 +569,11 @@ public sealed class Backend
         {
             if (!string.IsNullOrEmpty(password))
             {
+                if (_desktopWake is not null && !string.IsNullOrWhiteSpace(record.Username))
+                {
+                    RdpWakeResult wake = _desktopWake.TryWake(record.Host, record.Username, password);
+                    Log("RDP_WAKE host=" + record.Host + " outcome=" + wake.Outcome);
+                }
                 _credentialWriter(target, record.Username, password);
                 wroteCredential = true;
             }
@@ -906,6 +918,30 @@ public sealed class Backend
                 return FailureResponse(ex is KeyNotFoundException ? ex : new ProvisionException("INSPECT_FAILED", "体检时发生内部错误，请稍后重试。"));
             }
         }
+        // Hardware information is a bounded read-only query over the saved connection.
+        // Like inspection it runs outside the vault lock so a slow device cannot block editing.
+        if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/device-info", StringComparison.Ordinal))
+        {
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+            }
+            try
+            {
+                return DeviceInfoRecord(path, token);
+            }
+            catch (DeviceInfoException ex)
+            {
+                Log("DEVICE_INFO failed code=" + ex.Code);
+                return Error(ex.Status, ex.Code, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Log("DEVICE_INFO failed type=" + ex.GetType().Name);
+                return Error(500, "DEVICE_INFO_FAILED", "读取设备信息时发生内部错误，请稍后重试。");
+            }
+        }
         // SSH authenticates and negotiates host keys outside the vault lock. The
         // terminal/SFTP window owns its session and closes it when dismissed.
         if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/ssh-workspace", StringComparison.Ordinal))
@@ -1004,6 +1040,39 @@ public sealed class Backend
         request = null!;
         Log("INSPECT ok record=" + id + " supported=" + report.Supported.ToString() + " ready=" + report.Ready.ToString());
         return new ApiResponse { Status = 200, Body = JsonSerializer.Serialize(new { ok = true, report }, ReportJson) };
+    }
+
+    private ApiResponse DeviceInfoRecord(string path, string? token)
+    {
+        const string prefix = "/api/records/";
+        const string suffix = "/device-info";
+        string id = Uri.UnescapeDataString(path[prefix.Length..^suffix.Length]);
+        if (id.Length == 0 || id.Contains('/')) throw new DeviceInfoException(404, "NOT_FOUND", "没有这个连接记录。");
+        Record snapshot;
+        string? password = null;
+        lock (_gate)
+        {
+            if (!FixedEquals(token, _token)) throw new DeviceInfoException(401, "UNAUTHORIZED", "会话已失效，请重新运行 RemoteHelper。");
+            Record? record = Find(id) ?? throw new DeviceInfoException(404, "NOT_FOUND", "没有这个连接记录。");
+            snapshot = record.Clone();
+            if (snapshot.Kind == RdpKind && !string.IsNullOrEmpty(snapshot.PasswordProtected))
+            {
+                try { password = UnprotectSecret(snapshot.PasswordProtected); }
+                catch (CredentialUnavailableException ex)
+                {
+                    // The same-address ADB fallback can still provide read-only hardware data.
+                    Log("DEVICE_INFO credential unavailable record=" + id + " type=" + ex.GetType().Name);
+                }
+            }
+        }
+        try
+        {
+            DeviceInfoReport info = _deviceInfo.Collect(snapshot, password,
+                fingerprint => AcceptHostKey(id, snapshot.Host, fingerprint), CancellationToken.None);
+            Log("DEVICE_INFO ok record=" + id + " transport=" + info.Transport + " warnings=" + info.Warnings.Count);
+            return Json(200, new { ok = true, info });
+        }
+        finally { password = null; }
     }
 
     private ApiResponse CompleteUsbDiscovery(UsbDiscoveryResult result)

@@ -14,14 +14,31 @@ const edge = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\
 if (!existsSync(edge)) { console.error('SKIP: browser not found at ' + edge + ' (set EDGE_PATH)'); process.exit(0); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const base = pathToFileURL(path.join(root, 'app', 'ui')).href;
+const sshBase = pathToFileURL(path.join(root, 'app', 'ssh')).href;
 const TOKEN = 'test-token-4f9a';
+
+// The SSH workspace normally runs in WebView2. Capture its native messages so
+// the production page can be tested without opening a real remote session.
+function mockWorkspaceHost() {
+  const posted = [];
+  const listeners = [];
+  const host = {
+    postMessage(message) { posted.push(typeof message === 'string' ? JSON.parse(message) : message); },
+    addEventListener(type, listener) { if (type === 'message') listeners.push(listener); }
+  };
+  window.__rhWindowMessages = posted;
+  window.__rhSendHost = message => {
+    for (const listener of listeners) listener({ data: typeof message === 'string' ? message : JSON.stringify(message) });
+  };
+  Object.defineProperty(window, 'chrome', { value: { webview: host }, configurable: true });
+}
 
 // Injected before app.js runs. Keeps only the public record fields the real API returns.
 function mockServer(expectedToken, platform = 'windows', options = {}) {
   const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
@@ -100,6 +117,23 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     if (method === 'GET' && url === '/api/statuses') {
       if (store.failStatuses) return fail(503, 'STATUS_UNAVAILABLE', '状态检查暂时不可用');
       return reply(200, { ok: true, intervalSeconds: 60, statuses: store.records.map(r => ({ id: r.id, status: store.statusMap[r.id] || 'online' })) });
+    }
+    m = /^\/api\/records\/([^/]+)\/device-info$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (store.infoDelay) await new Promise(resolve => setTimeout(resolve, store.infoDelay));
+      if (store.infoFail) return fail(store.infoFail.status || 502, store.infoFail.code || 'DEVICE_INFO_UNAVAILABLE', store.infoFail.message || '无法读取设备信息（模拟）');
+      return reply(200, { ok: true, info: clone(store.infoReport || {
+        collectedAt: '2026-12-28T05:30:45.0000000+00:00', transport: 'SSH', kind: record.kind || 'rdp', warnings: [],
+        sections: [
+          { id: 'identity', items: [{ id: 'model', value: 'Jetson Orin NX Engineering Reference Developer Kit' }, { id: 'board', value: 'Orin NX · p3767-0000' }] },
+          { id: 'system', items: [{ id: 'os', value: 'Ubuntu 22.04.4 LTS' }, { id: 'kernel', value: '5.15.148-tegra' }, { id: 'arch', value: 'aarch64' }, { id: 'l4t', value: 'R35 (release), REVISION: 6.0' }, { id: 'hostname', value: 'orin-nx-47' }, { id: 'uptime', value: '1d 01:01:01' }] },
+          { id: 'hardware', items: [{ id: 'cpu', value: '8 × ARMv8 Processor rev 1 (v8l)' }, { id: 'memory', value: '15.6 GiB' }, { id: 'storage', value: '45.4 / 113.5 GiB (40%)' }] },
+          { id: 'network', items: [{ id: 'ip', value: '192.0.2.47/24' }] },
+          { id: 'connection', items: [{ id: 'transport', value: 'SSH' }, { id: 'endpoint', value: 'orbbec@192.0.2.47:22' }] }
+        ]
+      }) });
     }
     m = /^\/api\/records\/([^/]+)\/ssh-workspace$/.exec(url);
     if (method === 'POST' && m) {
@@ -304,16 +338,29 @@ async function waitFor(c, expr, label, timeout = 5000) {
   throw new Error('timeout waiting for ' + (label || expr) + ' (last=' + last + ')\nproblems: ' + pipe.problems.join('\n'));
 }
 async function openPage(options = {}) {
-  const { token = TOKEN, hash = true, mock = true, platform = 'windows', mockOptions = {} } = options;
+  const { token = TOKEN, hash = true, mock = true, platform = 'windows', mockOptions = {}, nativeHost = false } = options;
   const { targetId } = await sendPipe('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await sendPipe('Target.attachToTarget', { targetId, flatten: true });
   const c = new Page(targetId, sessionId);
   await c.send('Runtime.enable'); await c.send('Page.enable');
   if (mock) await c.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockServer.toString() + ')(' + [TOKEN, platform, mockOptions].map(JSON.stringify).join(',') + ');' });
+  if (nativeHost) await c.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWorkspaceHost.toString() + ')();' });
   await c.send('Page.navigate', { url: base + '/index.html' + (hash && token ? '#token=' + encodeURIComponent(token) : '') });
   let ready = false;
   for (let i = 0; i < 80; i++) { await sleep(100); try { if (await ev(c, 'document.readyState') === 'complete') { ready = true; break; } } catch {} }
   if (!ready) throw new Error('page did not load: ' + base + '/index.html log: ' + browserLog.slice(-500));
+  await waitMs(c, 120);
+  return c;
+}
+
+async function openWorkspacePage() {
+  const { targetId } = await sendPipe('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await sendPipe('Target.attachToTarget', { targetId, flatten: true });
+  const c = new Page(targetId, sessionId);
+  await c.send('Runtime.enable'); await c.send('Page.enable');
+  await c.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWorkspaceHost.toString() + ')();' });
+  await c.send('Page.navigate', { url: sshBase + '/index.html' });
+  await waitFor(c, `document.readyState === 'complete' && document.documentElement.dataset.frameless === '1' && Array.isArray(window.__rhWindowMessages)`, 'SSH workspace ready');
   await waitMs(c, 120);
   return c;
 }
@@ -399,7 +446,7 @@ async function main() {
     const appearance = () => ev(c, `(() => {
       const root = document.documentElement, style = getComputedStyle(root), shell = getComputedStyle(document.querySelector('.shell'));
       const button = choice => { const b = document.querySelector('[data-theme-choice="' + choice + '"]'); return { label: b.innerText.trim(), pressed: b.getAttribute('aria-pressed'), aria: b.getAttribute('aria-label') }; };
-      return { theme: root.dataset.theme, stored: localStorage.getItem('remote-helper.theme'), bg: style.getPropertyValue('--bg').trim(), card: style.getPropertyValue('--card').trim(),
+      return { theme: root.dataset.theme, stored: localStorage.getItem('remote-helper.theme'), bg: style.getPropertyValue('--bg').trim(), card: style.getPropertyValue('--card').trim(), rebootColor: getComputedStyle(document.querySelector('.card [data-action="reboot"]')).color,
         color: style.color, border: shell.borderTopColor, light: button('light'), dark: button('dark'), group: document.querySelector('.theme-switch').getAttribute('aria-label') };
     })()`);
     let a = await appearance();
@@ -409,13 +456,16 @@ async function main() {
     assert.equal(a.dark.pressed, 'false');
     assert.equal(a.light.label, '浅色');
     assert.equal(a.dark.label, '深色');
+    assert.equal(a.rebootColor, 'rgb(200, 57, 46)', '浅色主题的重启按钮文字为红色');
     await click(c, '[data-theme-choice="dark"]');
+    await sleep(180);
     a = await appearance();
     assert.equal(a.theme, 'dark', '点击深色立即应用到根元素');
     assert.equal(a.stored, 'dark', '用户选择只持久化外观偏好');
     assert.equal(a.dark.pressed, 'true');
     assert.equal(a.bg, '#0c1118');
     assert.equal(a.card, '#1c2634');
+    assert.equal(a.rebootColor, 'rgb(255, 143, 130)', '深色主题的重启按钮文字也保持红色');
     assert.equal(a.border, 'rgb(107, 151, 255)', '深色主题同步使用高对比的蓝色外框');
     await click(c, '[data-language="en"]');
     a = await appearance();
@@ -1504,6 +1554,7 @@ async function main() {
   await scenario('远端截图：请求期间防重复，预览在本机、可打开图片与目录，失败后恢复操作', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'action cards');
+    assert.deepEqual(await ev(c, `Array.from(document.querySelector('.card[data-id="seed-orin-nx"] .card-ops').children).map(b => b.dataset.action)`), ['reboot', 'screenshot', 'workspace'], '重启按钮位于截图按钮之前，SSH 仍排在后面');
     await ev(c, `window.__mock.shotDelay = 350`);
     await ev(c, `(() => { const a = document.querySelector('.card[data-id="seed-orin-nx"] [data-action="screenshot"]'); const b = document.querySelector('.card[data-id="seed-perception"] [data-action="screenshot"]'); a.click(); b.click(); return true; })()`);
     await waitFor(c, `window.__mock.actionCalls.filter(x => x.action === 'screenshot').length === 1`, 'one screenshot request');
@@ -2016,6 +2067,160 @@ async function main() {
     await click(c, '#report-close');
   });
 
+  await scenario('设备信息：只读加载、分组展示、重试、关闭后聚焦恢复且报告与卡片状态互不污染', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'device info cards');
+    await switchLanguage(c, 'zh');
+    const infoCalls = () => ev(c, "window.__mock.calls.filter(call => call.url.endsWith('/device-info')).map(call => ({ method: call.method, url: call.url, body: call.body, token: call.token, credentials: call.credentials }))");
+    const target = '.card[data-id="seed-orin-nx"] [data-action="info"]';
+    await ev(c, `window.__mock.infoDelay = 120; window.__mock.infoReport = {
+      collectedAt: '2026-12-28T05:30:45.0000000+00:00', transport: 'SSH', kind: 'rdp', warnings: ['SSH_TIMEOUT'],
+      sections: [
+        { id: 'identity', items: [{ id: 'model', value: 'Jetson Orin NX 16GB' }, { id: 'ignored', value: 'HIDDEN_ITEM' }] },
+        { id: 'system', items: [{ id: 'os', value: '<img src=x onerror="window.__infoXss=1">Ubuntu 22.04.4 LTS' }, { id: 'kernel', value: '5.15.148-tegra' }, { id: 'arch', value: 'aarch64' }] },
+        { id: 'hardware', items: [{ id: 'memory', value: '15.6 GiB' }, { id: 'storage', value: '45.4 / 113.5 GiB (40%)' }] },
+        { id: 'network', items: [{ id: 'ip', value: '192.0.2.47/24' }] },
+        { id: 'connection', items: [{ id: 'transport', value: 'ADB' }, { id: 'endpoint', value: '192.0.2.47:5555' }] },
+        { id: 'unknown-section', items: [{ id: 'model', value: 'HIDDEN_SECTION' }] }
+      ] }`);
+    await click(c, target);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state b') && document.querySelector('#report-title').textContent === '设备信息'`, 'device info loading dialog');
+    assert.equal(await text(c, '#report-retry-label'), '刷新信息');
+    assert.equal(await ev(c, `document.querySelector('${target}').disabled && !!document.querySelector('${target} .spin')`), true, 'single info request locks only its card');
+    assert.equal(await ev(c, `document.querySelector('.card[data-id="seed-perception"] [data-action="info"]').disabled`), false);
+    assert.equal(await ev(c, `document.querySelector('.card[data-id="seed-orin-nx"] [data-action="workspace"]').disabled`), false, 'workspace remains available while info loads');
+    await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null`, 'device info rows');
+    assert.equal(await text(c, '#report-title'), '设备信息');
+    assert.match(await text(c, '#report-sub'), /Orin NX · 工位.*192\.0\.2\.47:3389/);
+    assert.equal(await count(c, '.info-section'), 5);
+    assert.equal(await count(c, '.info-row'), 9);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.info-section h4')).map(n => n.textContent)`), ['设备标识', '系统', '硬件资源', '网络', '读取连接']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.info-row dt')).map(n => n.textContent)`), ['设备型号', '操作系统', '内核版本', '系统架构', '内存', '根分区', '设备 IP', '读取通道', '连接目标']);
+    assert.equal(await ev(c, `document.querySelector('.info-row dd').textContent`), 'Jetson Orin NX 16GB');
+    assert.equal(await ev(c, `document.querySelectorAll('.info-sections img').length`), 0, 'remote value is escaped, never interpreted as markup');
+    assert.equal(await ev(c, `window.__infoXss === undefined && document.querySelector('#report-layer').innerText.includes('onerror')`), true, 'remote HTML is displayed as inert text only');
+    assert.equal(await ev(c, `document.querySelector('#report-layer').innerText.includes('HIDDEN_ITEM') || document.querySelector('#report-layer').innerText.includes('HIDDEN_SECTION')`), false, 'unknown sections and fields are ignored by the renderer');
+    assert.match(await text(c, '.report-notes.warnings'), /读取说明[\s\S]*SSH 只读查询超时.*ADB 只读获取/);
+    assert.match(await text(c, '.info-meta'), /只读查询，不修改设备设置/);
+    assert.equal(await ev(c, `document.querySelector('.info-meta time').getAttribute('datetime')`), '2026-12-28T05:30:45.0000000+00:00');
+    const first = await infoCalls();
+    assert.deepEqual(first, [{ method: 'POST', url: '/api/records/seed-orin-nx/device-info', body: null, token: TOKEN, credentials: 'omit' }]);
+    assert.deepEqual(await ev(c, 'window.__mock.actionCalls'), [], 'reading info never connects, prepares, captures or reboots');
+    assert.equal(await ev(c, `Object.prototype.hasOwnProperty.call(window.__mock.records[0], 'transport')`), false, 'info does not alter connection records');
+    await ev(c, 'window.__mock.infoDelay = 0');
+    await click(c, '#report-retry');
+    await waitFor(c, `window.__mock.calls.filter(call => call.url.endsWith('/device-info')).length === 2 && !document.querySelector('#report-retry').disabled && document.querySelector('#report-layer.open .info-row') !== null`, 'device info refreshed');
+    assert.equal(await text(c, '#report-title'), '设备信息', 'retry stays in device-info mode');
+    assert.equal(await ev(c, `document.querySelectorAll('.cap-row, .plan-row').length`), 0, 'retry never switches to desktop health check');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'device info closed with escape');
+    assert.equal(await ev(c, "document.activeElement && document.activeElement.dataset.action"), 'info', 'focus returns to info button');
+    assert.equal(await ev(c, `document.querySelector('${target}').disabled`), false, 'info button restored after close');
+    assert.equal((await infoCalls()).length, 2);
+    await click(c, '.card[data-id="seed-perception"] [data-action="info"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null`, 'second device info');
+    assert.match(await text(c, '#report-sub'), /感知算法机.*192\.0\.2\.82:3389/);
+    await click(c, '#report-close-x');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'second info closed');
+    assert.equal((await infoCalls()).length, 3);
+  });
+
+  await scenario('设备信息：缺密码回退警告、错误重试成功、英文界面与关闭期间忽略过期响应', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'device info fallback cards');
+    await switchLanguage(c, 'zh');
+    const infoCalls = () => ev(c, "window.__mock.calls.filter(call => call.url.endsWith('/device-info')).length");
+    const target = '.card[data-id="seed-agx-eval"] [data-action="info"]';
+    assert.equal(await ev(c, `document.querySelector('${target}').disabled`), false, 'info is offered even when no password is saved');
+    await ev(c, `window.__mock.infoReport = {
+      collectedAt: '2026-12-28T05:31:00.0000000+00:00', transport: 'ADB', kind: 'rdp', warnings: ['SSH_CREDENTIALS_MISSING'],
+      sections: [{ id: 'system', items: [{ id: 'kernel', value: '6.1.0-rk3576' }, { id: 'arch', value: 'arm64' }] }, { id: 'connection', items: [{ id: 'transport', value: 'ADB' }] }]
+    }`);
+    await click(c, target);
+    await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null`, 'ADB fallback info');
+    assert.equal(await count(c, '.info-section'), 2, 'only nonempty known sections are shown');
+    assert.match(await text(c, '.report-notes.warnings'), /没有可用的已保存密码.*同一地址的 ADB 只读获取/);
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'fallback closed');
+    await ev(c, `window.__mock.infoFail = { status: 502, code: 'DEVICE_INFO_UNAVAILABLE', message: '无法读取设备信息。此连接没有可用的已保存密码，且未能通过同一地址的 ADB 读取；请检查连接信息后重试。' }`);
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="info"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state.error') !== null && !document.querySelector('#report-retry').disabled`, 'device info error');
+    assert.equal(await text(c, '#report-title'), '设备信息');
+    assert.match(await text(c, '.report-state.error'), /信息读取未完成[\s\S]*没有可用的已保存密码.*同一地址的 ADB/);
+    assert.equal(await count(c, '.info-row'), 0, 'failed read shows no stale or fabricated fields');
+    await ev(c, `window.__mock.infoFail = null; window.__mock.infoReport.warnings = ['SSH_READ_FAILED', 'SSH_TIMEOUT', 'DEVICE_INFO_SSH_FAILED', 'NEW_BACKEND_REASON'];`);
+    const before = await infoCalls();
+    await click(c, '#report-retry');
+    await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null && window.__mock.calls.filter(call => call.url.endsWith('/device-info')).length === ${before + 1}`, 'device info retry success');
+    assert.equal(await text(c, '#report-title'), '设备信息');
+    assert.match(await text(c, '.report-notes.warnings'), /SSH 只读查询未完成[\s\S]*SSH 只读查询超时[\s\S]*部分信息未能通过首选通道读取/);
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'error recovery closed');
+
+    await switchLanguage(c, 'en');
+    await ev(c, `window.__mock.infoReport = {
+      collectedAt: '2026-12-28T05:31:00.0000000+00:00', transport: 'ADB', kind: 'rdp', warnings: ['SSH_CREDENTIALS_MISSING'],
+      sections: [
+        { id: 'identity', items: [{ id: 'model', value: 'Jetson Orin NX 16GB' }, { id: 'board', value: 'Orin NX' }] },
+        { id: 'system', items: [{ id: 'os', value: 'Ubuntu 22.04.4 LTS' }, { id: 'kernel', value: '5.15.148-tegra' }, { id: 'arch', value: 'aarch64' }, { id: 'l4t', value: 'R35' }, { id: 'hostname', value: 'orin-nx-47' }, { id: 'uptime', value: '1d 01:01:01' }] },
+        { id: 'hardware', items: [{ id: 'cpu', value: '8 × ARMv8' }, { id: 'memory', value: '15.6 GiB' }, { id: 'storage', value: '45.4 / 113.5 GiB (40%)' }] },
+        { id: 'network', items: [{ id: 'ip', value: '192.0.2.31/24' }] },
+        { id: 'connection', items: [{ id: 'transport', value: 'ADB' }, { id: 'endpoint', value: '192.0.2.31:5555' }] }
+      ] }`);
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="info"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null`, 'English device info');
+    assert.equal(await text(c, '#report-title'), 'Device information');
+    assert.equal(await text(c, '#report-retry-label'), 'Refresh information');
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.info-section h4')).map(n => n.textContent)`), ['Device', 'System', 'Hardware resources', 'Network', 'Query transport']);
+    assert.equal(await count(c, '.info-row'), 14);
+    assert.match(await text(c, '.report-notes.warnings'), /No usable saved password is available.*ADB at the same address/);
+    assert.match(await text(c, '.info-meta'), /Read-only query · no device settings changed/);
+    assert.deepEqual(await untranslated(c), [], '设备信息英文界面没有残留中文');
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'English info closed');
+
+    // 关闭对话框后才返回的响应不得重新渲染或保留加载锁。
+    await ev(c, `window.__mock.infoDelay = 220`);
+    const staleBefore = await infoCalls();
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="info"]');
+    await waitFor(c, `document.querySelector('#report-layer.open') !== null`, 'delayed info opened');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'delayed info closed');
+    await waitMs(c, 340);
+    assert.equal(await ev(c, `document.querySelector('#report-layer').classList.contains('open') || document.querySelector('.card[data-id="seed-orin-nx"] [data-action="info"]').disabled`), false, 'closed dialog stays closed and card unlocks');
+    assert.equal(await infoCalls(), staleBefore + 1);
+    await ev(c, 'window.__mock.infoDelay = 0');
+
+    // 关闭只读报告后立刻打开另一种报告：旧请求完成不能解锁仍在读取的新报告。
+    await switchLanguage(c, 'zh');
+    const targetCard = '.card[data-id="seed-orin-nx"]';
+    await ev(c, 'window.__mock.infoDelay = 280; window.__mock.inspectDelay = 1100');
+    await click(c, `${targetCard} [data-action="info"]`);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state') !== null`, 'delayed info for cross-mode check');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await click(c, `${targetCard} [data-action="inspect"]`);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state') !== null && document.querySelector('#report-title').textContent === '远程桌面体检'`, 'new inspect loading');
+    await waitMs(c, 430);
+    assert.equal(await ev(c, `window.__mock.calls.filter(call => call.url.endsWith('/device-info')).length`), staleBefore + 2, 'old info finished in background');
+    assert.equal(await ev(c, `document.querySelector('#report-retry').disabled && document.querySelector('#report-title').textContent === '远程桌面体检' && document.querySelector('#report-layer.open .report-state') !== null`), true, 'expired info cannot unlock or repaint the active inspect');
+    assert.equal(await ev(c, `document.querySelector('${targetCard} [data-action="info"]').disabled`), false, 'expired info releases only its own card lock');
+    await waitFor(c, `document.querySelector('#report-layer.open .cap-row') !== null && !document.querySelector('#report-retry').disabled`, 'inspect completes on its own');
+    await click(c, '#report-close');
+
+    await ev(c, 'window.__mock.infoDelay = 720; window.__mock.inspectDelay = 180');
+    await click(c, `${targetCard} [data-action="inspect"]`);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state') !== null`, 'delayed inspect for cross-mode check');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await click(c, `${targetCard} [data-action="info"]`);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state') !== null && document.querySelector('#report-title').textContent === '设备信息'`, 'new info loading');
+    await waitMs(c, 280);
+    assert.equal(await ev(c, `document.querySelector('#report-retry').disabled && document.querySelector('#report-title').textContent === '设备信息' && document.querySelector('#report-layer.open .report-state') !== null`), true, 'expired inspect cannot unlock or repaint the active info');
+    assert.equal(await ev(c, `document.querySelector('${targetCard} [data-action="inspect"]').disabled`), false, 'expired inspect releases only its own card lock');
+    await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null && !document.querySelector('#report-retry').disabled`, 'info completes on its own');
+    await click(c, '#report-close');
+    await ev(c, 'window.__mock.infoDelay = 0; window.__mock.inspectDelay = 0');
+  });
+
   await scenario('Linux 英文冷启动：默认用户名取 Linux 本机用户，不退回 Windows Administrator', async open => {
     const seed = await open({ platform: 'linux' });
     await waitFor(seed, `document.querySelectorAll('#grid .card').length === 5`, 'seed linux cards');
@@ -2036,6 +2241,83 @@ async function main() {
     await switchLanguage(c, 'zh');
     assert.equal(await ev(c, "document.querySelector('#f-user').placeholder"), '默认 nvidia');
     await click(c, '#dlg-close');
+  });
+
+  await scenario('主窗口无边框：八个缩放方向均可交给宿主，标题栏和最大化状态保持正确', async open => {
+    const c = await open({ nativeHost: true });
+    await waitFor(c, `document.documentElement.dataset.frameless === '1' && Array.isArray(window.__rhWindowMessages)`, 'main window native host ready');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'main window cards ready');
+    const { width, height } = await ev(c, '({ width: document.documentElement.clientWidth, height: document.documentElement.clientHeight })');
+    assert.ok(width > 100 && height > 100, 'viewport is large enough for border gestures');
+    const sendPointer = (target, x, y) => ev(c, `(() => {
+      window.__rhWindowMessages.length = 0;
+      const e = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: ${x}, clientY: ${y} });
+      document.querySelector(${q(target)}).dispatchEvent(e);
+      return { messages: window.__rhWindowMessages.slice(), defaultPrevented: e.defaultPrevented };
+    })()`);
+    const edges = [
+      ['.window-rail', 1, Math.round(height / 2), 'left'],
+      ['.window-rail', width - 1, Math.round(height / 2), 'right'],
+      ['.window-rail', Math.round(width / 2), 1, 'top'],
+      ['.main', Math.round(width / 2), height - 1, 'bottom'],
+      ['.window-rail', 1, 1, 'top-left'],
+      ['.window-rail', width - 1, 1, 'top-right'],
+      ['.main', 1, height - 1, 'bottom-left'],
+      ['.main', width - 1, height - 1, 'bottom-right']
+    ];
+    for (const [target, x, y, edge] of edges) {
+      const result = await sendPointer(target, x, y);
+      assert.equal(result.defaultPrevented, true, edge + ' consumes the gesture');
+      assert.deepEqual(result.messages, [{ type: 'remote-helper-window', action: 'begin-resize', edge }], edge + ' sends one native resize direction: ' + JSON.stringify(result.messages));
+    }
+    const drag = await sendPointer('.window-rail', Math.round(width / 2), 30);
+    assert.deepEqual(drag.messages, [{ type: 'remote-helper-window', action: 'begin-drag' }], 'window rail still drags the main window');
+    assert.deepEqual((await sendPointer('.main', 30, 30)).messages, [], 'main content is not a native action');
+    await ev(c, `window.dispatchEvent(new CustomEvent('rh-window-state', { detail: { maximized: true } }))`);
+    assert.deepEqual((await sendPointer('.main', width - 1, height - 1)).messages, [], 'maximized main window does not start a resize');
+    assert.deepEqual((await sendPointer('.window-rail', Math.round(width / 2), 30)).messages, [], 'maximized main window does not start a caption drag');
+    await ev(c, `window.dispatchEvent(new CustomEvent('rh-window-state', { detail: { maximized: false } }))`);
+    const restore = await sendPointer('.main', width - 1, height - 1);
+    assert.deepEqual(restore.messages, [{ type: 'remote-helper-window', action: 'begin-resize', edge: 'bottom-right' }], 'restored main window resizes again');
+    c.close();
+  });
+
+  await scenario('SSH 无边框窗口：边缘和四角由页面交给原生缩放，标题栏拖动不受影响', async () => {
+    const c = await openWorkspacePage();
+    const { width, height } = await ev(c, '({ width: document.documentElement.clientWidth, height: document.documentElement.clientHeight })');
+    assert.ok(width > 100 && height > 100, 'viewport is large enough for border gestures');
+    const sendPointer = (target, x, y) => ev(c, `(() => {
+      window.__rhWindowMessages.length = 0;
+      const e = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: ${x}, clientY: ${y} });
+      document.querySelector(${q(target)}).dispatchEvent(e);
+      return { messages: window.__rhWindowMessages.slice(), defaultPrevented: e.defaultPrevented };
+    })()`);
+    const edges = [
+      ['.titlebar', 1, Math.round(height / 2), 'left'],
+      ['.titlebar', width - 1, Math.round(height / 2), 'right'],
+      ['.titlebar', Math.round(width / 2), 1, 'top'],
+      ['.files-pane', Math.round(width / 2), height - 1, 'bottom'],
+      ['.titlebar', 1, 1, 'top-left'],
+      ['.titlebar', width - 1, 1, 'top-right'],
+      ['.files-pane', 1, height - 1, 'bottom-left'],
+      ['.files-pane', width - 1, height - 1, 'bottom-right']
+    ];
+    for (const [target, x, y, edge] of edges) {
+      const result = await sendPointer(target, x, y);
+      assert.equal(result.defaultPrevented, true, edge + ' consumes the gesture');
+      assert.deepEqual(result.messages, [{ t: 'window', action: 'begin-resize', edge }], edge + ' sends one native resize direction: ' + JSON.stringify(result.messages));
+    }
+    const drag = await sendPointer('.titlebar', Math.round(width / 2), 30);
+    assert.deepEqual(drag.messages, [{ t: 'window', action: 'begin-drag' }], 'title bar still drags the window');
+    assert.deepEqual((await sendPointer('.titlebar', 7, 30)).messages, [{ t: 'window', action: 'begin-drag' }], 'inside the resize border the title bar drags instead');
+    assert.deepEqual((await sendPointer('.files-pane', 30, 30)).messages, [], 'file pane content is not a native action');
+    await ev(c, `window.__rhSendHost({ t: 'window', maximized: true })`);
+    assert.deepEqual((await sendPointer('.files-pane', width - 1, height - 1)).messages, [], 'maximized page does not start a resize');
+    assert.deepEqual((await sendPointer('.titlebar', Math.round(width / 2), 30)).messages, [], 'maximized page does not start a caption drag');
+    await ev(c, `window.__rhSendHost({ t: 'window', maximized: false })`);
+    const restore = await sendPointer('.files-pane', width - 1, height - 1);
+    assert.deepEqual(restore.messages, [{ t: 'window', action: 'begin-resize', edge: 'bottom-right' }], 'restored page resizes again');
+    c.close();
   });
 }
 

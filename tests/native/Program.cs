@@ -95,6 +95,10 @@ internal static class Program
                 Check(initial.Width * 3 / 2 <= display.Width && initial.Height * 3 / 2 <= display.Height, "初始外框不超过显示屏的 2/3", $"{display.Width}×{display.Height} → {initial.Width}×{initial.Height}");
                 Check(minimum.Width <= initial.Width && minimum.Height <= initial.Height, "下限不撑大初始外框", $"{minimum.Width}×{minimum.Height} <= {initial.Width}×{initial.Height}");
             }
+            Size expected = WindowSizing.ComputeInitialSize(Screen.PrimaryScreen?.Bounds.Size ?? new Size(1920, 1080));
+            using var window = new Form();
+            WindowSizing.ApplyDefaultWindowSize(window);
+            Check(window.Size == expected && window.MinimumSize == WindowSizing.ComputeMinimumSize(expected), "主窗口与 SSH 工作台共用的默认外框和最小尺寸来自同一计算", window.Size.ToString());
         });
 
         Run("圆角按 DPI 缩放并拒绝无效参数", () =>
@@ -106,6 +110,32 @@ internal static class Program
             try { WindowCorners.CornerDiameter(0, 96); } catch (ArgumentOutOfRangeException) { rejectedRadius = true; }
             try { WindowCorners.CornerDiameter(24, 0); } catch (ArgumentOutOfRangeException) { rejectedDpi = true; }
             Check(rejectedRadius && rejectedDpi, "无效圆角或 DPI 应拒绝");
+        });
+
+        Run("无边框标题栏命中区域避开内嵌控件并按 DPI 缩放", () =>
+        {
+            var mainSize = new Size(1280, 720);
+            Check(WindowChrome.HitTest(new Point(600, 10), mainSize, false, 96) == WindowChrome.HitCaption, "主窗口顶部空白区用于拖动");
+            Check(WindowChrome.HitTest(new Point(1200, 10), mainSize, false, 96) == WindowChrome.HitClient, "主窗口右侧窗控保持可点击");
+            foreach (int dpi in new[] { 96, 120, 144, 192 })
+                Check(WindowChrome.HitTest(new Point(30, WindowChrome.SshCaptionHeightDip * dpi / 96 - 1), new Size(1920, 1080), false, dpi, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitCaption,
+                    "SSH 标题栏左侧可按 DPI 拖动", dpi.ToString());
+            Check(WindowChrome.HitTest(new Point(500, 61), mainSize, false, 96, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitCaption, "SSH 标题栏 62 DIP 以内仍为标题区域");
+            Check(WindowChrome.HitTest(new Point(500, 62), mainSize, false, 96, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitClient, "SSH 标题栏以下交还页面");
+            Check(WindowChrome.HitTest(new Point(999, 20), mainSize, false, 96, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitCaption, "SSH 状态徽标以左仍可拖动");
+            Check(WindowChrome.HitTest(new Point(1000, 20), mainSize, false, 96, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitClient, "SSH 状态徽标、语言与窗控均可点击");
+            Check(WindowChrome.HitTest(new Point(600, 717), mainSize, false, 96, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitBottom, "SSH 无边框窗口底部保留缩放边");
+            foreach (var (edge, hit) in new[] { ("left", WindowChrome.HitLeft), ("right", WindowChrome.HitRight), ("top", WindowChrome.HitTop), ("bottom", WindowChrome.HitBottom),
+                ("top-left", WindowChrome.HitTopLeft), ("top-right", WindowChrome.HitTopRight), ("bottom-left", WindowChrome.HitBottomLeft), ("bottom-right", WindowChrome.HitBottomRight) })
+                Check(WindowChrome.HitForEdge(edge) == hit, "边框缩放方向 " + edge);
+            foreach (string invalidEdge in new[] { "", "diagonal", "bottom-bottom-right", "bottom-right " })
+                Check(WindowChrome.HitForEdge(invalidEdge) == 0, "忽略未知边框方向 " + invalidEdge);
+            Check(WindowChrome.HitTest(new Point(131, 92), new Size(1920, 1080), false, 144, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitCaption, "SSH 144 DPI 标题栏按比例增高");
+            Check(WindowChrome.HitTest(new Point(1500, 20), new Size(1920, 1080), false, 144, WindowChrome.SshCaptionHeightDip, WindowChrome.SshHeaderControlsWidthDip) == WindowChrome.HitClient, "SSH 144 DPI 右侧控件区按比例保留");
+            bool rejectedCaption = false, rejectedControls = false;
+            try { WindowChrome.HitTest(new Point(10, 10), mainSize, false, 96, 0, 280); } catch (ArgumentOutOfRangeException) { rejectedCaption = true; }
+            try { WindowChrome.HitTest(new Point(10, 10), mainSize, false, 96, 62, -1); } catch (ArgumentOutOfRangeException) { rejectedControls = true; }
+            Check(rejectedCaption && rejectedControls, "无效标题栏及控件区尺寸应拒绝");
         });
 
         Run("首次启动载入示例且磁盘不含明文密码", () =>
@@ -611,6 +641,8 @@ internal static class Program
         ProvisioningTests.RunAll(Run);
         UpdaterTests.RunAll(Run);
         SshWorkspaceTests.RunAll(Run);
+        DeviceInfoTests.RunAll(Run);
+        RdpWakeTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");

@@ -17,6 +17,7 @@ internal sealed class SshWorkspaceForm : Form
     private bool _closed;
     private bool _transferBusy;
     private bool _terminalStarted;
+    private bool? _lastMaximizedSent;
 
     public SshWorkspaceForm(ISshWorkspaceSession session, CoreWebView2Environment environment, Action<string> log)
     {
@@ -29,9 +30,12 @@ internal sealed class SshWorkspaceForm : Form
         Text = "Remote Helper · SSH 工作台 · " + session.Alias;
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
+        // The embedded workbench draws its own dark title bar and window
+        // controls. Removing the native frame also removes Win11's pale outer
+        // border; Windows still supplies moving, resizing and maximizing.
+        FormBorderStyle = FormBorderStyle.None;
         BackColor = Color.FromArgb(17, 23, 31);
-        MinimumSize = new Size(900, 600);
-        Size = new Size(1320, 830);
+        WindowSizing.ApplyDefaultWindowSize(this);
         WindowCorners.Apply(this, 24);
         _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(17, 23, 31) };
         Controls.Add(_webView);
@@ -178,7 +182,8 @@ internal sealed class SshWorkspaceForm : Form
                     _terminalStarted = true;
                     int cols = root.TryGetProperty("cols", out JsonElement c) && c.TryGetInt32(out int cv) ? cv : 100;
                     int rows = root.TryGetProperty("rows", out JsonElement r) && r.TryGetInt32(out int rv) ? rv : 30;
-                    Post(new { t = "ready", host = _session.Host, alias = _session.Alias, username = _session.Username, home = _session.Home });
+                    _lastMaximizedSent = WindowState == FormWindowState.Maximized;
+                    Post(new { t = "ready", host = _session.Host, alias = _session.Alias, username = _session.Username, home = _session.Home, maximized = _lastMaximizedSent == true });
                     _ = StartTerminalAsync(cols, rows);
                     return;
                 case "input":
@@ -221,6 +226,9 @@ internal sealed class SshWorkspaceForm : Form
                     _session.CancelTransfer();
                     if (live) Reply(id, new { canceled = true });
                     return;
+                case "window":
+                    HandleWindowAction(ReadText(root, "action"), ReadText(root, "edge"));
+                    return;
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ObjectDisposedException or COMException)
@@ -230,6 +238,104 @@ internal sealed class SshWorkspaceForm : Form
     }
 
     private void LogRejected(string what) => _log("SSH rejected malformed " + what);
+
+    private void HandleWindowAction(string action, string edge)
+    {
+        switch (action)
+        {
+            case "minimize":
+                WindowState = FormWindowState.Minimized;
+                break;
+            case "toggle-maximize":
+                ToggleMaximize();
+                break;
+            case "close":
+                Close();
+                return;
+            case "begin-drag":
+                BeginNativeMoveOrResize(WindowChrome.HitCaption);
+                return;
+            case "begin-resize":
+                int hit = WindowChrome.HitForEdge(edge);
+                if (hit == 0 || WindowState != FormWindowState.Normal) return;
+                _log("SSH WINDOW resize edge=" + edge + " hit=" + hit);
+                BeginNativeMoveOrResize(hit);
+                return;
+            default:
+                return;
+        }
+        _log("SSH WINDOW chrome action=" + action + " state=" + WindowState);
+    }
+
+    private void ToggleMaximize()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+            return;
+        }
+        MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
+        WindowState = FormWindowState.Maximized;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    private void BeginNativeMoveOrResize(int hit)
+    {
+        if (_closed || IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal) return;
+        const int WM_NCLBUTTONDOWN = 0x00A1;
+        BeginInvoke((Action)(() =>
+        {
+            if (_closed || IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal) return;
+            Point cursor = Cursor.Position;
+            int screen = unchecked((cursor.Y << 16) | (cursor.X & 0xFFFF));
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)hit, new IntPtr(screen));
+        }));
+    }
+
+    private void NotifyWindowState(bool force = false)
+    {
+        bool maximized = WindowState == FormWindowState.Maximized;
+        if (!force && _lastMaximizedSent == maximized) return;
+        _lastMaximizedSent = maximized;
+        if (_terminalStarted) Post(new { t = "window", maximized });
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        NotifyWindowState();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_NCHITTEST = 0x0084;
+        if (m.Msg == WM_NCHITTEST && !_closed && WindowState != FormWindowState.Minimized && IsHandleCreated)
+        {
+            long packed = m.LParam.ToInt64();
+            var screenPoint = new Point(unchecked((short)(packed & 0xFFFF)), unchecked((short)((packed >> 16) & 0xFFFF)));
+            Point clientPoint = PointToClient(screenPoint);
+            int hit = WindowChrome.HitTest(
+                clientPoint,
+                ClientSize,
+                WindowState == FormWindowState.Maximized,
+                DeviceDpi,
+                WindowChrome.SshCaptionHeightDip,
+                WindowChrome.SshHeaderControlsWidthDip);
+            if (hit != 0)
+            {
+                m.Result = (IntPtr)hit;
+                return;
+            }
+        }
+        base.WndProc(ref m);
+    }
 
     private async Task StartTerminalAsync(int cols, int rows)
     {

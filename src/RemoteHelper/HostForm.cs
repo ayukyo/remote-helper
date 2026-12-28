@@ -53,9 +53,7 @@ public sealed class HostForm : Form
         FormBorderStyle = FormBorderStyle.None;
         // PerMonitorV2 下 WinForms 的 Size 和 Screen.Bounds 都以物理像素计。
         // 用外框 Size（而非 ClientSize）保证窗口整体恰好是主显示屏的 2/3。
-        Size initialWindowSize = WindowSizing.ComputeInitialSize(Screen.PrimaryScreen?.Bounds.Size ?? new Size(1920, 1080));
-        MinimumSize = WindowSizing.ComputeMinimumSize(initialWindowSize);
-        Size = initialWindowSize;
+        WindowSizing.ApplyDefaultWindowSize(this);
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         UpdateStyles();
         WindowCorners.Apply(this, 34);
@@ -154,19 +152,9 @@ public sealed class HostForm : Form
                 BeginNativeMoveOrResize(WindowChrome.HitCaption);
                 return;
             case "begin-resize":
-                int hit = edge switch
-                {
-                    "left" => WindowChrome.HitLeft,
-                    "right" => WindowChrome.HitRight,
-                    "top" => WindowChrome.HitTop,
-                    "bottom" => WindowChrome.HitBottom,
-                    "top-left" => WindowChrome.HitTopLeft,
-                    "top-right" => WindowChrome.HitTopRight,
-                    "bottom-left" => WindowChrome.HitBottomLeft,
-                    "bottom-right" => WindowChrome.HitBottomRight,
-                    _ => 0
-                };
+                int hit = WindowChrome.HitForEdge(edge);
                 if (hit == 0 || WindowState != FormWindowState.Normal) return;
+                _backend.Log("WINDOW resize edge=" + edge + " hit=" + hit);
                 BeginNativeMoveOrResize(hit);
                 return;
             default:
@@ -472,13 +460,18 @@ public sealed class HostForm : Form
                     body = reader.ReadToEnd();
                 }
                 if (Encoding.UTF8.GetByteCount(body) > 65536) throw new ArgumentException("请求内容过大。");
-                if ((method == "POST" && uri.AbsolutePath == "/api/usb-discovery") ||
+                if ((method == "POST" && (uri.AbsolutePath == "/api/usb-discovery" ||
+                                          uri.AbsolutePath.StartsWith("/api/records/", StringComparison.Ordinal) &&
+                                          (uri.AbsolutePath.EndsWith("/ssh-workspace", StringComparison.Ordinal) ||
+                                           uri.AbsolutePath.EndsWith("/device-info", StringComparison.Ordinal)))) ||
                     (method == "GET" && (uri.AbsolutePath == "/api/update-check" || uri.AbsolutePath == "/api/statuses")))
                 {
-                    // Keep the native window responsive while ADB enumeration and
-                    // the read-only GitHub update check run in the background.
+                    // Keep the native window responsive while ADB enumeration,
+                    // SSH authentication/SFTP setup and the read-only GitHub
+                    // update check run in the background. WebView2 completion
+                    // is marshalled back after the blocking work has finished.
                     CoreWebView2Deferral deferral = e.GetDeferral();
-                    _ = RunDiscoveryRequestAsync(environment, e, deferral, method, pathAndQuery, uri.Host,
+                    _ = RunBackgroundRequestAsync(environment, e, deferral, method, pathAndQuery, uri.Host,
                         requestOrigin, Header(e.Request.Headers, "X-Remote-Helper-Token"), body);
                     return;
                 }
@@ -500,7 +493,7 @@ public sealed class HostForm : Form
         WriteApiResponse(environment, e, method, requestOrigin, pathAndQuery, result);
     }
 
-    private async Task RunDiscoveryRequestAsync(CoreWebView2Environment environment,
+    private async Task RunBackgroundRequestAsync(CoreWebView2Environment environment,
         CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral,
         string method, string pathAndQuery, string host, string? requestOrigin, string? token, string body)
     {
@@ -511,7 +504,7 @@ public sealed class HostForm : Form
         }
         catch (Exception ex)
         {
-            _backend.Log("BRIDGE discovery error " + ex.GetType().Name + ": " + ex.Message);
+            _backend.Log("BRIDGE background error " + ex.GetType().Name + ": " + ex.Message);
             result = MakeError(500, "INTERNAL_ERROR", "服务内部错误，请查看日志。");
         }
         try
@@ -527,14 +520,14 @@ public sealed class HostForm : Form
                     }
                     catch (Exception ex)
                     {
-                        _backend.Log("BRIDGE discovery response failed " + ex.GetType().Name + ": " + ex.Message);
+                        _backend.Log("BRIDGE background response failed " + ex.GetType().Name + ": " + ex.Message);
                     }
                 }));
             }
         }
         catch (Exception ex)
         {
-            _backend.Log("BRIDGE discovery marshal failed " + ex.GetType().Name + ": " + ex.Message);
+            _backend.Log("BRIDGE background marshal failed " + ex.GetType().Name + ": " + ex.Message);
         }
         finally
         {

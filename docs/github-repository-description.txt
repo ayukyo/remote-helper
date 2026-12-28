@@ -1,0 +1,1 @@
+Remote Helper v1.14.0 — Windows/Linux remote desktop workbench: standard RDP with optional Ubuntu GNOME X11 wake, SSH/SFTP workspace, read-only device info, screenshots, and RK3576 USB ADB/VNC preview without admin.

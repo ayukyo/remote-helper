@@ -20,16 +20,41 @@ internal static class WindowChrome
     internal const int CaptionHeightDip = 44;
     internal const int WindowButtonsWidthDip = 144;
     internal const int ResizeBorderDip = 6;
+    internal const int SshCaptionHeightDip = 62;
+    // The SSH title bar also holds the session badge and language switch; keep
+    // that whole painted cluster interactive while the remaining strip drags.
+    internal const int SshHeaderControlsWidthDip = 280;
 
-    internal static int HitTest(Point client, Size size, bool maximized, int dpi)
+    internal static int HitForEdge(string? edge) => edge switch
+    {
+        "left" => HitLeft,
+        "right" => HitRight,
+        "top" => HitTop,
+        "bottom" => HitBottom,
+        "top-left" => HitTopLeft,
+        "top-right" => HitTopRight,
+        "bottom-left" => HitBottomLeft,
+        "bottom-right" => HitBottomRight,
+        _ => 0
+    };
+
+    internal static int HitTest(
+        Point client,
+        Size size,
+        bool maximized,
+        int dpi,
+        int captionHeightDip = CaptionHeightDip,
+        int interactiveWidthDip = WindowButtonsWidthDip)
     {
         if (size.Width <= 0 || size.Height <= 0) throw new ArgumentOutOfRangeException(nameof(size));
         if (dpi <= 0) throw new ArgumentOutOfRangeException(nameof(dpi));
+        if (captionHeightDip <= 0) throw new ArgumentOutOfRangeException(nameof(captionHeightDip));
+        if (interactiveWidthDip < 0) throw new ArgumentOutOfRangeException(nameof(interactiveWidthDip));
         if (client.X < 0 || client.Y < 0 || client.X >= size.Width || client.Y >= size.Height) return 0;
 
         double scale = dpi / 96d;
-        int caption = (int)Math.Ceiling(CaptionHeightDip * scale);
-        int buttons = (int)Math.Ceiling(WindowButtonsWidthDip * scale);
+        int caption = (int)Math.Ceiling(captionHeightDip * scale);
+        int buttons = (int)Math.Ceiling(interactiveWidthDip * scale);
         // Leave the painted controls interactive. Everywhere else along the top
         // strip is a native caption: drag to move, double-click to maximize.
         if (client.Y < caption && client.X < size.Width - buttons) return HitCaption;

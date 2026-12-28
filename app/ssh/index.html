@@ -27,6 +27,11 @@
       <div class="title-actions">
         <span class="session-state" id="headerState" role="status"><span class="mini-spinner" aria-hidden="true"></span><span data-i18n="connecting">正在连接…</span></span>
         <button type="button" class="lang-btn" id="langBtn" aria-label="Switch language">EN</button>
+        <div class="window-controls" id="windowControls" role="group" aria-label="窗口控制">
+          <button type="button" class="window-btn" data-window-action="minimize" aria-label="最小化" title="最小化"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+          <button type="button" class="window-btn" data-window-action="toggle-maximize" id="windowMaximize" aria-label="最大化" title="最大化"><svg class="max-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/></svg><svg class="restore-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M8 5h11v11M5 8h11v11H5z"/></svg></button>
+          <button type="button" class="window-btn win-close" data-window-action="close" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+        </div>
       </div>
     </header>
 

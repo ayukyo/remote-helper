@@ -1,6 +1,6 @@
 {
   "name": "remote-helper",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "private": true,
   "description": "Native Windows remote desktop workbench (WinForms + WebView2) with DPAPI-protected host records, one-click mstsc connections, optional Ubuntu GNOME RDP preparation and USB ADB VNC remote desktop for RK boards.",
   "license": "MIT",
@@ -10,6 +10,11 @@
     "test:native": "dotnet run --project tests/native/RemoteHelper.Tests.csproj -c Release",
     "test:ui": "node tests/app-ui-smoke.mjs",
     "test:ui:prototype": "node tests/ui-smoke.mjs",
-    "test:all": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"node --test tests/remote-core.test.js; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/app-ui-smoke.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/ui-smoke.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; dotnet run --project tests/native/RemoteHelper.Tests.csproj -c Release\""
+    "test:ssh-shot": "node tests/ssh-workspace-shot.mjs",
+    "test:shots": "node tests/app-ui-smoke.mjs && node tests/ssh-workspace-shot.mjs",
+    "release:check": "node scripts/release-gate.mjs",
+    "release:check:remote": "node scripts/release-gate.mjs --remote",
+    "release:manifest": "node scripts/release-gate.mjs --write-manifest",
+    "test:all": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"node --test tests/remote-core.test.js; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/app-ui-smoke.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/ssh-workspace-shot.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node tests/ui-smoke.mjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; dotnet run --project tests/native/RemoteHelper.Tests.csproj -c Release\""
   }
 }

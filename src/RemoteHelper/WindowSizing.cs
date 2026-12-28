@@ -25,4 +25,12 @@ internal static class WindowSizing
             Math.Min(UsableMinimum.Width, initialWindowSize.Width),
             Math.Min(UsableMinimum.Height, initialWindowSize.Height));
     }
+
+    /// <summary>主窗口与独立工作台首次打开时使用同一默认外框，避免各自维护尺寸而漂移。</summary>
+    internal static void ApplyDefaultWindowSize(Form window)
+    {
+        Size initialWindowSize = ComputeInitialSize(Screen.PrimaryScreen?.Bounds.Size ?? new Size(1920, 1080));
+        window.MinimumSize = ComputeMinimumSize(initialWindowSize);
+        window.Size = initialWindowSize;
+    }
 }

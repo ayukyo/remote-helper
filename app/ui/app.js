@@ -103,9 +103,12 @@
       const left = event.clientX <= edge, right = event.clientX >= width - edge;
       const top = event.clientY <= edge, bottom = event.clientY >= height - edge;
       if (!left && !right && !top && !bottom) return;
-      const name = (top ? 'top' : bottom ? 'bottom' : '') + (left ? '-left' : right ? '-right' : '');
+      const vertical = top ? 'top' : bottom ? 'bottom' : '';
+      const horizontal = left ? 'left' : right ? 'right' : '';
+      const name = vertical && horizontal ? vertical + '-' + horizontal : vertical || horizontal;
       event.preventDefault();
-      sendWindowAction('begin-resize', { edge: name || (left ? 'left' : right ? 'right' : top ? 'top' : 'bottom') });
+      event.stopPropagation();
+      sendWindowAction('begin-resize', { edge: name });
     }, true);
   }
   window.addEventListener('rh-window-state', event => {
@@ -115,7 +118,7 @@
   });
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
-  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, form: null, ready: false, busy: false, fatal: false,
+  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, infoId: null, form: null, ready: false, busy: false, fatal: false,
     ops: { screenshotId: null, rebootId: null, workspaceId: null, rebooting: false },
     update: { status: 'idle', latestVersion: '', releaseUrl: '', checking: false, opening: false, generation: 0 } };
   // Windows is the default; the native Linux shell supplies its default
@@ -169,7 +172,7 @@
     rescan: $('discover-rescan'), close: $('discover-close'), closeX: $('discover-close-x')
   };
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
-  const report = { open: false, loading: false, record: null, generation: 0, layer: $('report-layer'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry') };
+  const report = { open: false, loading: false, record: null, mode: 'inspect', generation: 0, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label') };
   // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
   const STATUS_INTERVAL_MS = 60000;
   const presence = { byId: Object.create(null), timer: null, busy: false, attempted: false, lastAttemptAt: 0 };
@@ -260,6 +263,7 @@
     camera: '<path d="M4 7h3l1.5-2h7L17 7h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7Z"/><circle cx="12" cy="13" r="3.5"/>',
     power: '<path d="M12 3v9"/><path d="M6.3 6.4a8 8 0 1 0 11.4 0"/>',
     terminal: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.3h.01"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
   const icon = (name, size = 16, stroke = 2) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + stroke + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[name] + '</svg>';
@@ -325,6 +329,7 @@
         '<div class="tile c' + c + '" aria-hidden="true" data-no-translate>' + esc(RH.monogram(r)) + '</div>' +
         '<div class="card-id"><div class="card-alias" data-no-translate>' + esc(r.alias) + '</div>' + tagRow + '</div>' +
         '<div class="card-actions">' +
+          '<button type="button" class="icon-btn" data-action="info" data-id="' + esc(r.id) + '" title="设备信息" aria-label="设备信息 ' + esc(r.alias) + '"' + (r.id === state.infoId ? ' disabled' : '') + '>' + (r.id === state.infoId ? '<span class="spin"></span>' : icon('info', 14)) + '</button>' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
           (isVnc ? '' : '<button type="button" class="icon-btn" data-action="inspect" data-id="' + esc(r.id) + '" title="远程桌面体检" aria-label="远程桌面体检 ' + esc(r.alias) + '"' + (r.id === state.inspectingId ? ' disabled' : '') + '>' + (r.id === state.inspectingId ? '<span class="spin"></span>' : icon('activity', 14)) + '</button>') +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
@@ -335,8 +340,8 @@
       '<div class="card-addr">' + icon('globe', 14) + '<span class="card-host">' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span>' + presenceHtml(r) + '</div>' +
       '<div class="card-meta">' + (isVnc ? '<span class="u">USB ADB</span><span class="dot"></span><span>内置 VNC · 跟随设备分辨率</span>' : '<span class="u">' + esc(r.username || (nativePlatform.linux ? nativePlatform.defaultUsername : 'Administrator')) + '</span>') + '</div>' +
       '<div class="card-ops">' +
-        '<button type="button" class="op-btn" data-action="screenshot" data-id="' + esc(r.id) + '" title="截取远端设备屏幕" aria-label="截取远端屏幕 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (capturing ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Capturing…' : '截取中…') : icon('camera', 13) + tr('截图')) + '</button>' +
         '<button type="button" class="op-btn reboot" data-action="reboot" data-id="' + esc(r.id) + '" title="重启远端设备（需要确认）" aria-label="重启远端设备 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (r.id === state.ops.rebootId ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Restarting…' : '重启中…') : icon('power', 13) + tr('重启')) + '</button>' +
+        '<button type="button" class="op-btn" data-action="screenshot" data-id="' + esc(r.id) + '" title="截取远端设备屏幕" aria-label="截取远端屏幕 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (capturing ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Capturing…' : '截取中…') : icon('camera', 13) + tr('截图')) + '</button>' +
         (isVnc ? '' : '<button type="button" class="op-btn ssh" data-action="workspace" data-id="' + esc(r.id) + '" title="SSH 终端与文件互传（需要已保存用户名和密码）" aria-label="打开 SSH 工作台 ' + esc(r.alias) + '"' + (!hasCred || !r.username || opsLocked ? ' disabled' : '') + '>' + (openingWorkspace ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Opening…' : '打开中…') : icon('terminal', 13) + tr('SSH')) + '</button>') +
       '</div>' +
       '<div class="card-foot">' +
@@ -1131,6 +1136,7 @@
     const record = getRecord(id);
     if (!record) return;
     if (action === 'connect') { connectRecord(record); return; }
+    if (action === 'info') { infoRecord(record); return; }
     if (action === 'inspect') { inspectRecord(record); return; }
     if (action === 'screenshot') { captureRecord(record); return; }
     if (action === 'workspace') { openWorkspace(record); return; }
@@ -1171,7 +1177,8 @@
     report.layer.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = els.overlay.classList.contains('open') || els.failureLayer.classList.contains('open') ? 'hidden' : '';
     if (restoreFocus && state.ready) {
-      const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(report.record ? report.record.id : '') + '"] [data-action="inspect"]');
+      const action = report.mode === 'info' ? 'info' : 'inspect';
+      const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(report.record ? report.record.id : '') + '"] [data-action="' + action + '"]');
       if (btn) btn.focus();
     }
   }
@@ -1192,11 +1199,13 @@
     report.open = true;
     report.loading = true;
     report.record = record;
+    report.mode = 'inspect';
     state.inspectingId = record.id;
     report.layer.classList.add('open');
     report.layer.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
-    $('report-title').textContent = tr('远程桌面体检');
+    report.title.textContent = '远程桌面体检';
+    report.retryLabel.textContent = '重新体检';
     report.sub.textContent = record.alias + ' · ' + record.host + ':' + record.port;
     report.sub.setAttribute('data-no-translate', '');
     report.body.innerHTML = '<div class="report-state"><div class="discover-spinner"></div><b>' + esc(tr('正在读取设备状态')) + '</b><p>' + esc(tr('通过 SSH 只读检查系统、远程桌面组件、TLS、用户服务与 3389 可达性；不安装、不重启、不改设置。')) + '</p></div>';
@@ -1212,9 +1221,100 @@
         report.body.innerHTML = '<div class="report-state error"><div class="discover-state-icon warn">' + icon('activity', 22, 1.8) + '</div><b>' + esc(tr('体检未完成')) + '</b><p>' + esc(inspectFailure(err)) + '</p></div>';
       }
     } finally {
-      report.loading = false;
-      report.retry.disabled = false;
+      // 关闭后可打开另一种只读报告；旧请求只清理自己的卡片锁，不借用新报告的 UI 状态。
+      if (generation === report.generation) {
+        report.loading = false;
+        report.retry.disabled = false;
+      }
       if (state.inspectingId === record.id) state.inspectingId = null;
+      if (state.ready) render();
+    }
+  }
+
+  // ── 设备信息：独立于体检的只读查询 ─────────────────────
+  const INFO_SECTION_LABELS = { identity: '设备标识', system: '系统', hardware: '硬件资源', network: '网络', connection: '读取连接' };
+  const INFO_ITEM_LABELS = {
+    model: '设备型号', board: '硬件平台', os: '操作系统', kernel: '内核版本', arch: '系统架构', l4t: 'Jetson Linux',
+    hostname: '主机名', uptime: '已运行', cpu: '处理器', memory: '内存', storage: '根分区', ip: '设备 IP',
+    transport: '读取通道', endpoint: '连接目标'
+  };
+  const INFO_WARNING_LABELS = {
+    SSH_CREDENTIALS_MISSING: '没有可用的已保存密码，以下信息通过同一地址的 ADB 只读获取。',
+    SSH_READ_FAILED: 'SSH 只读查询未完成，以下信息通过同一地址的 ADB 只读获取。',
+    SSH_TIMEOUT: 'SSH 只读查询超时，以下信息通过同一地址的 ADB 只读获取。',
+    DEVICE_INFO_SSH_FAILED: 'SSH 只读查询未完成，以下信息通过同一地址的 ADB 只读获取。'
+  };
+
+  function infoFailure(err) {
+    return (err && err.message) ? tr(String(err.message)) : tr('无法读取设备信息，请确认设备在线后重试。');
+  }
+
+  function infoTime(value) {
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return '';
+    try {
+      return date.toLocaleString(I18n.language === 'en' ? 'en-US' : 'zh-CN', {
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+      });
+    } catch (e) { return String(value); }
+  }
+
+  function renderDeviceInfo(info) {
+    const sections = Array.isArray(info && info.sections) ? info.sections : [];
+    const warnings = Array.isArray(info && info.warnings) ? info.warnings : [];
+    const blocks = sections.map(section => {
+      const title = INFO_SECTION_LABELS[section && section.id];
+      if (!title || !Array.isArray(section.items)) return '';
+      const rows = section.items.map(item => {
+        const label = INFO_ITEM_LABELS[item && item.id];
+        const value = item && typeof item.value === 'string' ? item.value.trim() : '';
+        if (!label || !value) return '';
+        return '<div class="info-row"><dt>' + esc(tr(label)) + '</dt><dd data-no-translate>' + esc(value) + '</dd></div>';
+      }).join('');
+      return rows ? '<section class="info-section"><h4>' + esc(tr(title)) + '</h4><dl class="info-list">' + rows + '</dl></section>' : '';
+    }).join('');
+    if (!blocks) throw new Error(tr('设备没有返回可展示的信息，请稍后重试。'));
+    const warningHtml = warnings.length ? '<div class="report-notes warnings" role="status"><strong>' + esc(tr('读取说明')) + '</strong>' +
+      warnings.map(code => '<p>' + esc(tr(INFO_WARNING_LABELS[code] || '部分信息未能通过首选通道读取，已使用只读替代方式。')) + '</p>').join('') + '</div>' : '';
+    const time = infoTime(info && info.collectedAt);
+    report.body.innerHTML = warningHtml + '<div class="info-sections">' + blocks + '</div>' +
+      '<div class="info-meta"><span>' + icon('info', 13) + esc(tr('只读查询，不修改设备设置')) + '</span>' +
+      (time ? '<time data-no-translate datetime="' + esc(info.collectedAt) + '">' + esc(time) + '</time>' : '') + '</div>';
+  }
+
+  async function infoRecord(record) {
+    if (!record || state.infoId) return;
+    const generation = ++report.generation;
+    report.open = true;
+    report.loading = true;
+    report.record = record;
+    report.mode = 'info';
+    state.infoId = record.id;
+    report.layer.classList.add('open');
+    report.layer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    report.title.textContent = '设备信息';
+    report.retryLabel.textContent = '刷新信息';
+    report.sub.textContent = record.alias + ' · ' + record.host + (isVncRecord(record) ? '' : ':' + record.port);
+    report.sub.setAttribute('data-no-translate', '');
+    report.body.innerHTML = '<div class="report-state"><div class="discover-spinner"></div><b>' + esc(tr('正在读取设备信息')) + '</b><p>' + esc(tr('只读查询设备型号、系统、处理器、内存、存储与网络信息；不安装软件、不重启、不改设置。')) + '</p></div>';
+    report.retry.disabled = true;
+    render();
+    report.close.focus();
+    try {
+      const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/device-info', undefined, 75000);
+      if (!data || !data.info) throw new Error(tr('后台没有返回设备信息。'));
+      if (report.open && generation === report.generation) renderDeviceInfo(data.info);
+    } catch (err) {
+      if (report.open && generation === report.generation) {
+        report.body.innerHTML = '<div class="report-state error"><div class="discover-state-icon warn">' + icon('info', 22, 1.8) + '</div><b>' + esc(tr('信息读取未完成')) + '</b><p>' + esc(infoFailure(err)) + '</p></div>';
+      }
+    } finally {
+      if (generation === report.generation) {
+        report.loading = false;
+        report.retry.disabled = false;
+      }
+      if (state.infoId === record.id) state.infoId = null;
       if (state.ready) render();
     }
   }
@@ -1670,7 +1770,10 @@
   discover.rescan.addEventListener('click', () => { if (!discovery.loading) scanDiscovery(); });
   report.close.addEventListener('click', () => closeReport(true));
   report.closeX.addEventListener('click', () => closeReport(true));
-  report.retry.addEventListener('click', () => { if (!report.loading && report.record) inspectRecord(report.record); });
+    report.retry.addEventListener('click', () => {
+      if (report.loading || !report.record) return;
+      if (report.mode === 'info') infoRecord(report.record); else inspectRecord(report.record);
+    });
   discover.layer.addEventListener('mousedown', e => { if (e.target === discover.layer) closeDiscovery(true); });
   discover.body.addEventListener('click', e => {
     const action = e.target.closest('[data-discovery-action]');

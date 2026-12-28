@@ -29,7 +29,9 @@ from . import updater
 from .adb_vnc import AdbVncConnector, AdbVncError
 from .discovery import UsbDiscovery
 from .device_actions import DeviceActions, DeviceOperationError
+from .device_info import DeviceInfoError, DeviceInfoService
 from .rdp import FreeRdpLauncher, LaunchError, display_host
+from .rdp_wake import RdpDesktopWake
 from .vault import SecretVault, VaultUnavailable
 
 PROJECT_URL = "https://github.com/ayukyo/remote-helper"
@@ -107,9 +109,11 @@ class Backend:
                  vault: SecretVault | None = None, provisioner: Any = None, vault_mode: str | None = None,
                  opener: Any = None, adb_vnc: Any = None, discovery: Any = None,
                  device_actions: Any = None,
+                 device_info: Any = None,
                  update_feed: Callable[[], str] | None = None,
                  status_probe: Callable[[str, int], bool] | None = None,
-                 ssh_opener: Any = None):
+                 ssh_opener: Any = None,
+                 rdp_wake: Any = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -128,6 +132,12 @@ class Backend:
         self._state: dict[str, Any] = {"version": 1, "records": []}
         self.vault = vault or SecretVault(self.data_dir, vault_mode)
         self.launcher = launcher or FreeRdpLauncher(self.log_dir / "freerdp.log")
+        # Injected fake launchers in tests stay offline by default; pass
+        # rdp_wake=... to exercise unlocking, or False to disable it explicitly.
+        if rdp_wake is None:
+            self.rdp_wake = RdpDesktopWake() if launcher is None else None
+        else:
+            self.rdp_wake = rdp_wake or None
         self.opener = opener or _open_external
         self.ssh_opener = ssh_opener
         self.update_feed = update_feed or updater.fetch_latest_release
@@ -145,6 +155,7 @@ class Backend:
         elif isinstance(provisioner, type):
             provisioner = provisioner(self.data_dir)
         self.provisioner = provisioner
+        self.device_info = device_info if device_info is not None else DeviceInfoService(self.adb_vnc, self.provisioner, log=self.log)
         completion = getattr(self.provisioner, "set_completion", None)
         if completion:
             completion(self._complete_prepare_launch)
@@ -419,6 +430,12 @@ class Backend:
             raise BackendError(400, "INVALID_ARGUMENT", "USB ADB 连接需要通过内置 VNC 远程桌面打开。")
         password = self._password(record, required=False)
         username = record.get("username", "").strip() or getpass.getuser()
+        if self.rdp_wake is not None and password and username:
+            try:
+                outcome = self.rdp_wake.try_wake(record["host"], username, password)
+            except Exception:
+                outcome = "SSH_ERROR"
+            self.log("RDP_WAKE host=%s outcome=%s" % (record["host"], outcome))
         try:
             self.launcher.launch(record["host"], int(record["port"]), username, password)
         except LaunchError as exc:
@@ -471,6 +488,9 @@ class Backend:
                 # Bounded SSH/TCP observations run outside the vault lock so an
                 # offline board cannot freeze editing, saving, or shutdown.
                 return self._inspect_record(urllib.parse.unquote(inspect_match.group(1)))
+            device_info_match = re.fullmatch(r"/api/records/([^/]+)/device-info", urllib.parse.urlsplit(target or "").path)
+            if method == "POST" and device_info_match:
+                return self._device_info_record(urllib.parse.unquote(device_info_match.group(1)))
             if method == "GET" and urllib.parse.urlsplit(target or "").path == "/api/update-check":
                 return self._check_for_updates()
             if method == "GET" and urllib.parse.urlsplit(target or "").path == "/api/statuses":
@@ -549,6 +569,32 @@ class Backend:
             raise BackendError(exc.status, exc.code, str(exc)) from exc
         self.log("DEVICE_%s record=%s ok" % (action.upper(), record_id))
         return _json(200, result)
+
+    def _device_info_record(self, record_id: str) -> ApiResponse:
+        """Bounded read-only lookup after the vault lock has been released."""
+        with self._gate:
+            record = dict(self._find(record_id))
+            password = ""
+            if record.get("kind", RDP_KIND) == RDP_KIND and record.get("secret"):
+                try:
+                    password = self._password(record, required=False)
+                except BackendError as exc:
+                    # The same-address ADB fallback can still return read-only data.
+                    self.log("DEVICE_INFO credential unavailable record=%s code=%s" % (record_id, exc.code))
+        try:
+            try:
+                info = self.device_info.collect(record, password)
+            except DeviceInfoError as exc:
+                self.log("DEVICE_INFO failed code=%s" % exc.code)
+                raise BackendError(exc.status, exc.code, exc.message) from exc
+            except Exception as exc:
+                self.log("DEVICE_INFO failed type=%s" % type(exc).__name__)
+                raise BackendError(500, "DEVICE_INFO_FAILED", "读取设备信息时发生内部错误，请稍后重试。") from exc
+            self.log("DEVICE_INFO ok record=%s transport=%s warnings=%d" % (
+                record_id, info.get("transport", ""), len(info.get("warnings") or [])))
+            return _json(200, {"ok": True, "info": info})
+        finally:
+            password = ""
 
     def set_token(self, token: str) -> None:
         self._token_bytes = token.encode("utf-8")

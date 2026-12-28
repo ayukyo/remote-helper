@@ -203,6 +203,7 @@
   .card-ops { display: flex; align-items: center; gap: 7px; margin-top: 11px; }
   .op-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 27px; padding: 0 10px; border: 1px solid #e1e7f0; border-radius: 8px; background: rgba(255,255,255,.72); color: #566579; font: inherit; font-size: 11.5px; font-weight: 620; cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
   .op-btn:hover:not(:disabled) { background: #eef4ff; border-color: #bdccf5; color: #1e45c4; }
+  .op-btn.reboot { color: #c8392e; }
   .op-btn.reboot:hover:not(:disabled) { background: #fff1ed; border-color: #f3c2b7; color: #bc3d25; }
   .op-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
   .op-btn:disabled { opacity: .48; cursor: progress; }
@@ -568,9 +569,20 @@
   .report-notes { margin-top: 12px; padding: 8px 10px; border-radius: 10px; background: #f4f6f8; color: #63717f; font-size: 11px; line-height: 1.65; }
   .report-notes p { margin: 0; }
 .report-notes p + p { margin-top: 4px; }
-.report-notes.warnings { margin: 0 0 12px; background: #fff8ec; color: #85530c; }
-.report-notes.warnings strong { display: block; margin-bottom: 3px; }
+  .report-notes.warnings { margin: 0 0 12px; background: #fff8ec; color: #85530c; }
+  .report-notes.warnings strong { display: block; margin-bottom: 3px; }
   #report-retry { display: inline-flex; align-items: center; gap: 5px; }
+  /* ── 设备信息 ── */
+  .info-sections { display: flex; flex-direction: column; gap: 1px; }
+  .info-section h4 { margin-top: 12px; }
+  .info-section:first-child h4 { margin-top: 4px; }
+  .info-list { margin: 0; padding: 0; border: 1px solid #e8ebef; border-radius: 11px; overflow: hidden; background: #fbfcfe; }
+  .info-row { display: grid; grid-template-columns: minmax(94px, .3fr) minmax(0, 1fr); gap: 12px; align-items: start; padding: 8px 11px; font-size: 12px; line-height: 1.55; }
+  .info-row + .info-row { border-top: 1px solid #edf0f4; }
+  .info-row dt { color: #667587; font-weight: 550; }
+  .info-row dd { margin: 0; min-width: 0; color: #233248; font: 11.5px/1.65 var(--mono); overflow-wrap: anywhere; }
+  .info-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; margin-top: 13px; padding-top: 9px; border-top: 1px dashed #e2e7ee; color: #7a8796; font-size: 11px; line-height: 1.5; }
+  .info-meta span { display: inline-flex; align-items: center; gap: 5px; }
 
   /* ── 桌面无框外壳：原生圆角裁切，页面自己绘制拖动区与窗口控制 ── */
   .window-rail { display: none; }
@@ -699,6 +711,7 @@
   html[data-theme="dark"] .icon-btn:hover { background: #2a384c; color: var(--ink); }
   html[data-theme="dark"] .op-btn { background: #253348; border-color: #3b4b63; color: #b4c3d7; }
   html[data-theme="dark"] .op-btn:hover:not(:disabled) { background: #283e61; border-color: #4d6b9e; color: #d3e4ff; }
+  html[data-theme="dark"] .op-btn.reboot { color: #ff8f82; }
   html[data-theme="dark"] .op-btn.reboot:hover:not(:disabled) { background: #4b2e2d; border-color: #85524a; color: #ffb4a4; }
   html[data-theme="dark"] .action-dialog .action-copy { color: #a5b6cc; }
   html[data-theme="dark"] .reboot-target { background: #253348; color: #d0ddeb; }
@@ -851,6 +864,11 @@
   html[data-theme="dark"] .plan-row small { color: #8b9bb0; }
   html[data-theme="dark"] .report-notes { background: #182432; color: #a3b4c8; }
   html[data-theme="dark"] .report-notes.warnings { background: #392e1c; color: #ffd08a; }
+  html[data-theme="dark"] .info-list { background: #182432; border-color: #2e3e52; }
+  html[data-theme="dark"] .info-row + .info-row { border-color: #27374a; }
+  html[data-theme="dark"] .info-row dt { color: #9dafc5; }
+  html[data-theme="dark"] .info-row dd { color: #dce8f6; }
+  html[data-theme="dark"] .info-meta { color: #8fa2b8; border-color: #2c3b4f; }
   html[data-theme="dark"] .window-btn { color: #afbdd0; background: rgba(255,255,255,.065); border-color: rgba(255,255,255,.085); box-shadow: 0 2px 6px -3px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.055); }
   html[data-theme="dark"] .window-btn:hover { color: #dce8ff; background: rgba(111,154,255,.18); border-color: rgba(111,154,255,.3); box-shadow: 0 4px 10px -4px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.08); }
   html[data-theme="dark"] .window-btn.win-close:hover { background: #f05450; border-color: #f05450; color: #fff; box-shadow: 0 4px 10px -4px rgba(240,84,80,.5), inset 0 1px 0 rgba(255,255,255,.2); }
@@ -1056,7 +1074,7 @@
     </div>
     <div class="report-body" id="report-body" aria-live="polite"></div>
     <div class="dlg-foot">
-      <div><button type="button" class="btn subtle" id="report-retry"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/></svg>重新体检</button></div>
+      <div><button type="button" class="btn subtle" id="report-retry"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/></svg><span id="report-retry-label">重新体检</span></button></div>
       <div class="right"><button type="button" class="btn primary" id="report-close">关闭</button></div>
     </div>
   </div>

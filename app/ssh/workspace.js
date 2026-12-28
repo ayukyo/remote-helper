@@ -20,6 +20,7 @@
       uploadPickTitle: '选择要上传到的位置', noSelection: '请先选择一个文件或文件夹。', selectFileDownload: '请选择一个文件进行下载。', folderDownloadHint: '文件夹不能直接下载，请进入后选择文件。',
       selectionReleased: '会话已断开，文件操作不可用。', terminalClosed: '远端 Shell 已退出。可以关闭本窗口后重新连接。', terminalFailed: 'SSH 会话遇到错误。',
       copyHint: 'SSH 终端', languageTitle: '切换界面语言',
+      windowControls: '窗口控制', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭',
       errCredentials: 'SSH 终端和文件互传需要连接中已保存的用户名和密码。请返回编辑连接后重试。',
       errAuth: 'SSH 登录失败，请检查用户名和密码。', errConnect: '无法连接设备的 SSH 服务，请检查网络或稍后重试。',
       errHostKey: '设备的 SSH 主机密钥发生变化，已拒绝连接。请先核实设备身份。', errUnavailable: '当前平台暂不支持 SSH 工作台。', errUi: '无法打开 SSH 工作台，请检查 WebView2 运行环境。',
@@ -48,6 +49,7 @@
       uploadPickTitle: 'Choose a destination', noSelection: 'Select a file or folder first.', selectFileDownload: 'Select a file to download.', folderDownloadHint: 'Folders cannot be downloaded directly. Open it and select a file.',
       selectionReleased: 'The session is disconnected; file operations are unavailable.', terminalClosed: 'The remote shell has exited. Close this window to reconnect.', terminalFailed: 'The SSH session encountered an error.',
       copyHint: 'SSH Terminal', languageTitle: 'Switch interface language',
+      windowControls: 'Window controls', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close',
       errCredentials: 'SSH terminal and file transfer need a saved username and password. Edit the connection and try again.',
       errAuth: 'SSH sign-in failed. Check the username and password.', errConnect: 'Could not connect to the SSH service. Check the network or try again.',
       errHostKey: 'The device SSH host key changed. The connection was refused for safety. Verify the device first.', errUnavailable: 'SSH Workspace is not available on this platform.', errUi: 'Could not open the SSH workspace. Check that WebView2 is available.',
@@ -92,7 +94,7 @@
   const dom = {
     split: $('split'), filesPane: document.querySelector('.files-pane'), terminalHost: $('terminalHost'), overlay: $('terminalOverlay'), overlayIcon: $('overlayIcon'), overlayTitle: $('overlayTitle'), overlayText: $('overlayText'),
     statusDot: $('statusDot'), targetLabel: $('targetLabel'), headerState: $('headerState'), termFootDot: $('termFootDot'), termFootText: $('termFootText'), dimensions: $('termDimensions'),
-    langBtn: $('langBtn'), clearBtn: $('clearBtn'), refreshBtn: $('refreshBtn'), upBtn: $('upBtn'), homeBtn: $('homeBtn'), pathForm: $('pathForm'), pathInput: $('pathInput'),
+    langBtn: $('langBtn'), windowControls: $('windowControls'), clearBtn: $('clearBtn'), refreshBtn: $('refreshBtn'), upBtn: $('upBtn'), homeBtn: $('homeBtn'), pathForm: $('pathForm'), pathInput: $('pathInput'),
     uploadBtn: $('uploadBtn'), downloadBtn: $('downloadBtn'), mkdirBtn: $('mkdirBtn'), renameBtn: $('renameBtn'), deleteBtn: $('deleteBtn'),
     transferCard: $('transferCard'), transferKind: $('transferKind'), transferPercent: $('transferPercent'), transferName: $('transferName'), transferTrack: $('progressTrack'), transferBar: $('progressBar'), transferBytes: $('transferBytes'), transferSpeed: $('transferSpeed'), transferCancel: $('transferCancel'),
     fileList: $('fileList'), itemCount: $('itemCount'), loadMoreWrap: $('loadMoreWrap'), loadMoreBtn: $('loadMoreBtn'), resizer: $('resizer'),
@@ -113,6 +115,7 @@
   let modalState = null;
   let transfer = null;
   let transferTimer = 0;
+  let windowMaximized = false;
   const finishedTransfers = new Set();
   const files = { path: '', home: '', parent: '/', entries: [], selected: '', loaded: false, loading: false, token: 0, limit: PAGE_SIZE };
 
@@ -138,8 +141,12 @@
       case 'ready':
         sessionInfo = { host: message.host || '', alias: message.alias || '', username: message.username || '', home: message.home || '' };
         files.home = sessionInfo.home;
+        if (typeof message.maximized === 'boolean') setWindowMaximized(message.maximized);
         updateTarget();
         startFiles();
+        return;
+      case 'window':
+        if (typeof message.maximized === 'boolean') setWindowMaximized(message.maximized);
         return;
       case 'output': writeTerminal(message.d); return;
       case 'shell': handleShell(message.state, message.message); return;
@@ -165,6 +172,64 @@
       catch (_) { /* ignore malformed host messages */ }
     });
   }
+
+  // ── Integrated window controls (native desktop only) ───
+  const nativeHost = !!(window.chrome && window.chrome.webview);
+  if (nativeHost) document.documentElement.dataset.frameless = '1';
+
+  function setWindowMaximized(value) {
+    windowMaximized = value === true;
+    document.documentElement.dataset.windowMaximized = windowMaximized ? '1' : '0';
+    updateWindowLabels();
+  }
+
+  function updateWindowLabels() {
+    if (!dom.windowControls) return;
+    dom.windowControls.setAttribute('aria-label', t('windowControls'));
+    document.querySelectorAll('[data-window-action]').forEach(btn => {
+      const action = btn.dataset.windowAction;
+      const name = action === 'toggle-maximize' ? t(windowMaximized ? 'restore' : 'maximize') : t(action);
+      btn.setAttribute('aria-label', name);
+      btn.setAttribute('title', name);
+    });
+  }
+
+  if (nativeHost) {
+    const sendWindowAction = (action, extra) => sendRaw(Object.assign({ t: 'window', action }, extra || {}));
+    document.querySelectorAll('[data-window-action]').forEach(btn => btn.addEventListener('click', () => sendWindowAction(btn.dataset.windowAction)));
+    // WebView2 receives pointer input before the native window frame. Forward
+    // caption gestures explicitly so the painted title bar can drag the window.
+    const titlebar = document.querySelector('.titlebar');
+    if (titlebar) {
+      titlebar.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || windowMaximized || event.target.closest('button, input, a, [role="button"]')) return;
+        event.preventDefault();
+        sendWindowAction('begin-drag');
+      });
+      titlebar.addEventListener('dblclick', event => {
+        if (event.button !== 0 || event.target.closest('button, input, a, [role="button"]')) return;
+        event.preventDefault();
+        sendWindowAction('toggle-maximize');
+      });
+    }
+    // WebView2 receives pointer input before the native window frame. Forward
+    // the six CSS pixel resize border to the host's native resize loop.
+    document.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || windowMaximized) return;
+      const edge = 6;
+      const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight;
+      const left = event.clientX <= edge, right = event.clientX >= width - edge;
+      const top = event.clientY <= edge, bottom = event.clientY >= height - edge;
+      if (!left && !right && !top && !bottom) return;
+      const vertical = top ? 'top' : bottom ? 'bottom' : '';
+      const horizontal = left ? 'left' : right ? 'right' : '';
+      const name = vertical && horizontal ? vertical + '-' + horizontal : vertical || horizontal;
+      event.preventDefault();
+      event.stopPropagation();
+      sendWindowAction('begin-resize', { edge: name });
+    }, true);
+  }
+  window.addEventListener('rh-window-state', event => setWindowMaximized(!!(event.detail && event.detail.maximized)));
 
   // ── Terminal ───────────────────────────────────────────
   function bytesToBase64(bytes) {
@@ -747,6 +812,7 @@
     dom.langBtn.textContent = lang === 'zh' ? 'EN' : '中文';
     dom.langBtn.title = t('languageTitle');
     dom.langBtn.setAttribute('aria-label', t('languageTitle'));
+    updateWindowLabels();
     dom.pathInput.setAttribute('aria-label', t('pathLabel'));
     dom.fileList.setAttribute('aria-label', t('filesLabel'));
     dom.terminalHost.setAttribute('aria-label', t('copyHint'));

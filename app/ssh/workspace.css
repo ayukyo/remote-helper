@@ -98,6 +98,23 @@ svg { flex: none; }
   transition: background .15s, color .15s, border-color .15s;
 }
 .lang-btn:hover { background: var(--bg-hover); color: var(--text); border-color: rgba(242, 173, 106, .38); }
+.window-controls { display: none; align-items: center; gap: 6px; }
+html[data-frameless="1"] .window-controls { display: flex; }
+.window-btn {
+  width: 30px; height: 30px; padding: 0; display: grid; place-items: center; flex: none;
+  border: 1px solid rgba(255, 255, 255, .085); border-radius: 50%;
+  color: #afbdd0; background: rgba(255, 255, 255, .065);
+  box-shadow: 0 2px 6px -3px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .055);
+  -webkit-appearance: none; appearance: none;
+  transition: background .14s, color .14s, border-color .14s, transform .12s, box-shadow .14s;
+}
+.window-btn svg { width: 14px; height: 14px; display: block; pointer-events: none; }
+.window-btn .restore-glyph { display: none; }
+html[data-window-maximized="1"] .window-btn .max-glyph { display: none; }
+html[data-window-maximized="1"] .window-btn .restore-glyph { display: block; }
+.window-btn:hover { color: #dce8ff; background: rgba(111, 154, 255, .18); border-color: rgba(111, 154, 255, .3); box-shadow: 0 4px 10px -4px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .08); }
+.window-btn:active { transform: scale(.92); }
+.window-btn.win-close:hover { background: #f05450; border-color: #f05450; color: #fff; box-shadow: 0 4px 10px -4px rgba(240, 84, 80, .5), inset 0 1px 0 rgba(255, 255, 255, .2); }
 
 /* ── Split layout ──────────────────────────────────────── */
 .split {
@@ -369,3 +386,5 @@ body.resizing .terminal-host, body.resizing .files-pane { pointer-events: none; 
   .brand { gap: 8px; }
   .pane-sub { display: none; }
 }
+/* 原生无边框窗口的命中测试按 62px 标题栏计算，窄窗也保持一致。 */
+html[data-frameless="1"] .titlebar { height: 62px; }

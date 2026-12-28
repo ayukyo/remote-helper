@@ -96,6 +96,28 @@ internal static class SshWorkspaceTests
             if (!threw || !disposed.Disposed) throw new Exception("session not released when opener failed");
         });
 
+        run("SSH 工作台：不从调用方 UI 上下文恢复，避免桌面端同步桥接死锁", () =>
+        {
+            var context = new NonPumpingSynchronizationContext();
+            var previous = SynchronizationContext.Current;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+                var manager = new SshWorkspaceManager(factory: async (_, _, _, _, _, _, _) =>
+                {
+                    await Task.Delay(20).ConfigureAwait(false);
+                    return new InertSession();
+                });
+                ISshWorkspaceSession? opened = null;
+                manager.Opener = session => opened = session;
+                var opening = manager.OpenAsync(new Record { Kind = Backend.RdpKind, Host = "192.0.2.1", Username = "user" }, "secret", _ => { });
+                var finished = opening.Wait(TimeSpan.FromSeconds(3));
+                if (!finished || opened is null) throw new Exception("SSH open captured the caller synchronization context");
+                if (context.PostCount != 0) throw new Exception("SSH open posted a continuation back to the caller UI");
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        });
+
         if (!string.Equals(Environment.GetEnvironmentVariable("REMOTE_HELPER_SSH_E2E"), "1", StringComparison.Ordinal)) return;
         run("SSH 实机：真实 SSH 终端、SFTP 保真传输、重命名与递归清理", () =>
         {
@@ -185,5 +207,16 @@ internal static class SshWorkspaceTests
                 try { Directory.Delete(localDir, true); } catch { }
             }
         });
+    }
+
+    private sealed class NonPumpingSynchronizationContext : SynchronizationContext
+    {
+        public int PostCount;
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Interlocked.Increment(ref PostCount);
+            // Intentionally never pump the callback: this models a UI thread
+            // already blocked inside WebView2's synchronous request handler.
+        }
     }
 }

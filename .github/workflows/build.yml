@@ -49,6 +49,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Release consistency gate
+        run: node scripts/release-gate.mjs
+
       - name: Core tests
         run: node --test tests/remote-core.test.js
 
@@ -113,16 +116,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: Remote Helper ${{ steps.version.outputs.tag }}
-          body: |
-            **Remote Helper v1.13.0**
-            - **SSH 工作台**：Windows 与 Linux 的标准连接在保存用户名和密码后新增「SSH」入口，打开终端与 SFTP 文件互传并排的独立工作台。终端可清屏、调整行列，中间分隔条可拖动；不替换原有远程桌面、截图、重启或自动准备。
-            - **SFTP 文件管理**：支持目录浏览/跳转、刷新、上传、下载、新建文件夹、重命名与删除。删除非空目录需确认；拒绝远端同名上传，传输支持进度与取消。暂存文件完整关闭后才发布，失败或取消不留下看似完整的文件。
-            - **凭据与验证**：复用后台保存的凭据，前端不接收明文，日志不回显。主机指纹首次信任后固定比对。Windows 原生回归默认 68 项、正式前端 40 项、Linux 后端 110 项通过；另在授权 Jetson 上分别用真实 SSH.NET 与 paramiko/Python 会话通过终端响应、SFTP 上传/下载 SHA-256、重名拒绝、重命名及清理验收。Linux 真实 GTK 窗口内交互未人工验收。
-            - 使用与限制见 [README](https://github.com/${{ github.repository }}/blob/main/README.md)，完整历史见 [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)，环境与验证边界见 [验证记录](https://github.com/${{ github.repository }}/blob/main/docs/verification.md)。
-
-            **下载**：Windows 10/11 x64 单文件自包含 `RemoteHelper.exe`，下载后双击；Linux x86_64 下载 `RemoteHelper-linux-x64.tar.gz`，解压运行 `./remote-helper`，依赖与限制见 Linux 说明。
-
-            构建提交：`${{ github.sha }}` · [CI 运行](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          body_path: docs/release-notes.md
           files: |
             dist/RemoteHelper.exe
             linux/dist/RemoteHelper-linux-x64.tar.gz

@@ -32,9 +32,12 @@ internal sealed class SshWorkspaceManager
         ISshWorkspaceSession session;
         try
         {
+            // This method is awaited by both the desktop bridge and the Linux client
+            // through synchronous wrappers. Never resume on the caller's UI context:
+            // the desktop request pump must not be needed to finish an SSH handshake.
             session = _factory is null
-                ? await Task.Run(() => Connect(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken), cancellationToken)
-                : await _factory(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken);
+                ? await Task.Run(() => Connect(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
+                : await _factory(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken).ConfigureAwait(false);
         }
         catch (SshWorkspaceException ex)
         {
@@ -170,16 +173,25 @@ internal sealed class SshWorkspaceSession : ISshWorkspaceSession
     public async Task StartTerminalAsync(int cols, int rows, CancellationToken cancellationToken)
     {
         EnsureOpen();
-        lock (_gate)
+        // SSH.NET's shell creation is synchronous. Run it off the UI thread so a
+        // slow or unresponsive channel cannot freeze the native window and its
+        // close button; keep the open/dispose guards around the shared session.
+        await Task.Run(() =>
         {
-            if (_terminalCts is not null) return;
-            (_columns, _rows) = ClampSize(cols, rows);
-            _shell = _client.CreateShellStream("xterm-256color", (uint)_columns, (uint)_rows, 0, 0, 32768);
-            _terminalCts = new CancellationTokenSource();
-        }
-        CancellationToken terminalToken = _terminalCts!.Token;
-        await Task.Yield();
-        _ = Task.Run(() => ReadShellAsync(_shell!, terminalToken));
+            EnsureOpen();
+            ShellStream shell;
+            CancellationToken terminalToken;
+            lock (_gate)
+            {
+                if (_terminalCts is not null) return;
+                (_columns, _rows) = ClampSize(cols, rows);
+                shell = _client.CreateShellStream("xterm-256color", (uint)_columns, (uint)_rows, 0, 0, 32768);
+                _shell = shell;
+                _terminalCts = new CancellationTokenSource();
+                terminalToken = _terminalCts.Token;
+            }
+            _ = Task.Run(() => ReadShellAsync(shell, terminalToken));
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task ReadShellAsync(ShellStream shell, CancellationToken ct)
