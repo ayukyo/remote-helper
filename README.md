@@ -21,11 +21,11 @@
 - **USB 设备探索**：只读发现受支持的 RK3576、NVIDIA Jetson USB 网络设备，已有卡片可定位，新设备可预填创建；不会自动保存、连接或填入凭据。
 - **按需准备 Ubuntu 桌面**：先只读体检，再按计划配置常规 Ubuntu GNOME，或固定基线内的 Jetson Orin NX 无屏环境。默认关闭，不擅自修改设备。
 - **检查更新**：启动或点击「检查更新」时查询最新正式版；有新版本才显示提醒，点击后由系统浏览器打开经过校验的固定 Release 页面，**不自动下载、不自动安装**。
-- **本地优先**：记录存在本机，不依赖云端账号；中英文界面、紧凑窗口、搜索、分组、置顶与撤销删除。
+- **本地优先**：记录存在本机，不依赖云端账号；中英文界面、紧凑窗口、搜索、分组、置顶与撤销删除。最大化或拉高窗口后，工作台主区可独立滚动查看最后一张卡片，不必退回较小窗口。
 
 ## 快速开始
 
-当前版本 **1.14.1**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
+当前版本 **1.14.2**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。

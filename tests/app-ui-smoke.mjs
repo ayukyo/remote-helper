@@ -48,7 +48,8 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
       { id: 'seed-win-build', alias: 'Windows 构建机', host: '192.0.2.12', port: 3389, username: 'builder', group: '构建机', pinned: false, hasPassword: true, lastConnectedAt: now - 26 * hour, createdAt: now - 12 * day },
       { id: 'seed-agx-eval', alias: 'Orin AGX · 评估', host: '192.0.2.31', port: 3389, username: 'evaluator', group: '开发板', pinned: false, hasPassword: false, lastConnectedAt: now - 3 * day, createdAt: now - 4 * day },
-      { id: 'seed-usb-direct', alias: 'USB 直连备份机', host: '203.0.113.1', port: 3389, username: 'demo', group: '直连', pinned: false, hasPassword: true, lastConnectedAt: null, createdAt: now - day }
+      { id: 'seed-usb-direct', alias: 'USB 直连备份机', host: '203.0.113.1', port: 3389, username: 'demo', group: '直连', pinned: false, hasPassword: true, lastConnectedAt: null, createdAt: now - day },
+      ...(options.records || [])
     ]
   };
   window.__mock = store;
@@ -1478,6 +1479,46 @@ async function main() {
     })()`);
     assert.equal(footer.visible, true, '主区域滚动到底后页脚完整可见');
     assert.equal(footer.pageStillFits, true, '主区域滚动不带动整页和侧栏');
+  });
+
+  await scenario('原生窗口最大化：高高度视口内容超出时最后一行可滚动看完整', async open => {
+    const extra = Array.from({ length: 8 }, (_, i) => ({
+      id: 'scroll-' + i, alias: '滚动验证设备 ' + (i + 1), host: '198.51.100.' + (i + 1), port: 3389,
+      username: 'demo', group: '直连', pinned: false, hasPassword: true, lastConnectedAt: null, createdAt: 1700000000000 + i
+    }));
+    // nativeHost 激活生产页面的 data-frameless 分支；1000px 高于旧的 860px 滚动断点。
+    const c = await open({ nativeHost: true, mockOptions: { records: extra } });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 13`, 'enough cards to scroll');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await ev(c, `window.dispatchEvent(new CustomEvent('rh-window-state', { detail: { maximized: true } }))`);
+    await waitMs(c, 150);
+    const layout = await ev(c, `(() => {
+      const main = document.querySelector('.main'), grid = document.querySelector('#grid'), foot = document.querySelector('.main-foot');
+      const cards = Array.from(grid.querySelectorAll('.card'));
+      const last = cards.at(-1), lr = last.getBoundingClientRect(), mr = main.getBoundingClientRect(), fr = foot.getBoundingClientRect();
+      main.scrollTop = 0;
+      const initialScroll = main.scrollTop, overflow = main.scrollHeight - main.clientHeight;
+      main.scrollTop = main.scrollHeight;
+      const after = Array.from(grid.querySelectorAll('.card')).at(-1).getBoundingClientRect(), footer = foot.getBoundingClientRect();
+      return { frameless: document.documentElement.dataset.frameless, maximized: document.documentElement.dataset.windowMaximized,
+        overflowY: getComputedStyle(main).overflowY, overflow, initialScroll, scrollTop: main.scrollTop,
+        mainTop: mr.top, mainBottom: mr.bottom, lastTop: lr.top, lastBottom: lr.bottom, visibleLast: lr.top >= mr.top && lr.bottom <= mr.bottom + 1,
+        afterTop: after.top, afterBottom: after.bottom, afterVisible: after.top >= mr.top && after.bottom <= mr.bottom + 1,
+        footerTop: footer.top, footerBottom: footer.bottom, footerVisible: footer.top >= mr.top && footer.bottom <= mr.bottom + 1 && footer.bottom <= innerHeight,
+        pageFits: document.documentElement.scrollHeight <= document.documentElement.clientHeight + 1,
+        sideStillVisible: document.querySelector('.side').getBoundingClientRect().top >= 0 };
+    })()`);
+    assert.equal(layout.frameless, '1');
+    assert.equal(layout.maximized, '1');
+    assert.equal(layout.overflowY, 'auto', '原生主区域可纵向滚动');
+    assert.ok(layout.overflow > 0, '测试场景必须有超出视口的卡片内容');
+    assert.equal(layout.initialScroll, 0, '初始位于顶部');
+    assert.ok(layout.scrollTop > 0 && near(layout.scrollTop, layout.overflow, 1), '能滚动到底部');
+    assert.equal(layout.visibleLast, false, '滚动前最后一行位于视口外，非被裁切在可视区底部');
+    assert.equal(layout.afterVisible, true, '滚动到底后最后一行完整可见');
+    assert.equal(layout.footerVisible, true, '页脚完整位于主区域及窗口内');
+    assert.equal(layout.pageFits, true, '滚动仅发生在主区域，不带动整页');
+    assert.equal(layout.sideStillVisible, true, '侧栏保持可见');
   });
 
   await scenario('紧凑窗口：默认表单无需滚动，展开说明后可读完，失败弹窗不溢出', async open => {
