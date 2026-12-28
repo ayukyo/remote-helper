@@ -25,3 +25,9 @@
 2. 提交并推送到 `main` 后，由 [build.yml](.github/workflows/build.yml) 运行 Linux/Windows 测试、发布门禁、构建 `RemoteHelper.exe` 与 `RemoteHelper-linux-x64.tar.gz`，再据 `docs/release-notes.md` 发布。禁止把 Release 正文重新内联到工作流而绕过门禁。
 3. 用 GitHub REST API 与 Actions 结果确认目标提交、`vX.Y.Z` Release、正文、仓库描述及两个平台产物的名称/大小，核对下载后的 SHA-256。流水线失败则修复并重跑，不宣称已发布。
 4. 真机验证只操作明确授权的设备；不默认凭据，不扫描/切换其它 ADB 设备，不擅自重启或改写锁屏、显示和系统配置。报告必须区分自动化替身、真实后端、真实 GUI 与尚未验收的边界。
+
+## 跨平台契约与回归分层
+
+1. 交付到 SSH/Linux 目标的脚本文本必须经 [RemoteScript.cs](src/RemoteHelper/RemoteScript.cs) 规范化与编码，不在功能代码中自行拼 Base64、替换换行或直接信任 raw string literal。共享脚本仍以 `shared/` 为唯一源码；Windows/Linux 生成物由 `linux/tests/test_script_boundaries.py` 与原生边界测试核对。生成器的 Windows 载荷使用 ASCII Base64，不得恢复为依赖检出换行的裸多行脚本常量。
+2. 修复缺陷时同时选择其边界层与相邻调用者的回归：例如脚本传输变更至少验证 CR/LF/CRLF、实际生成物和至少一个真实执行入口；仅证明某台机器本地源文件可运行不足以发布。不要把测试夹具的伪失败当成产品失败，也不要通过删除用例绕过。
+3. CI 必须保留测试失败即阻断发布的规则；硬件只能在明确授权且网络可达时做可选真机验证，不能以跳过或伪造真机结果为通过。常规套件应离线、确定性运行；带凭据的 opt-in 用例不记录秘密，并核对唯一授权的目标。

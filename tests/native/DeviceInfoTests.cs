@@ -131,6 +131,26 @@ internal static class DeviceInfoTests
             Assert(missing.Status == 404 && get.Status is 404 or 405 && unauthorized.Status == 401, "应拒绝未知记录、错误方法与无效令牌");
             Assert(probes == 0, "拒绝请求不得访问设备");
         });
+
+        run("设备信息：Windows Checkout 的 CRLF 生成源码仍向 Linux 发送 LF 探针脚本", () =>
+        {
+            string script = DeviceInfoProbe.Script;
+            string crlf = script.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            Assert(script.Contains("probe ok", StringComparison.Ordinal) &&
+                   crlf.Contains('\r') && RemoteScript.Parse(crlf).ToBase64() == RemoteScript.Parse(script).ToBase64(),
+                "CRLF 源码应与 LF 源码编码出完全相同的固定探针");
+            byte[] decoded = Convert.FromBase64String(RemoteScript.Parse(crlf).ToBase64());
+            string normalized = System.Text.Encoding.UTF8.GetString(decoded);
+            Assert(!normalized.Contains('\r'), "交给远端 sh 的脚本不得携带 CR");
+            Assert(normalized.Contains("LC_ALL=C\n", StringComparison.Ordinal) &&
+                   normalized.Contains("emit probe ok", StringComparison.Ordinal),
+                "规范化后脚本仍须包含固定探针设置与成功标记");
+            DeviceInfoReport report = DeviceInfoCollector.BuildReport(
+                DeviceInfoCollector.ParseProbe("hostname=orin-nx-47\nkernel=5.15.148-tegra\narch=aarch64\nprobe=ok\n"),
+                "SSH", "orbbec@10.9.150.47:22", Backend.RdpKind, new List<string>(), DateTimeOffset.Now);
+            Assert(Section(report, "system").Contains("5.15.148-tegra", StringComparison.Ordinal),
+                "规范化后的输出可解析为设备信息");
+        });
     }
 
     private static bool ThrowsIncomplete(string raw)

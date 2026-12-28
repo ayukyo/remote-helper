@@ -1,0 +1,4 @@
+# C# sources, including generated payloads, and Linux scripts stay LF on every runner.
+*.cs text eol=lf
+*.sh text eol=lf
+*.py text eol=lf

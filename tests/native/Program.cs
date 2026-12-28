@@ -643,6 +643,8 @@ internal static class Program
         SshWorkspaceTests.RunAll(Run);
         DeviceInfoTests.RunAll(Run);
         RdpWakeTests.RunAll(Run);
+        RemoteScriptTests.RunAll(Run);
+        LiveDeviceInfoTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");

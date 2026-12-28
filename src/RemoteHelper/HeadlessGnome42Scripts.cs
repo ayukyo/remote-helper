@@ -421,7 +421,7 @@ done
 exit 73
 """;
 
-    internal static string NormalizeLf(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal);
+    internal static string NormalizeLf(string value) => RemoteScript.NormalizeLf(value);
 
     private static string UidText(int uid) => uid.ToString(System.Globalization.CultureInfo.InvariantCulture);
 

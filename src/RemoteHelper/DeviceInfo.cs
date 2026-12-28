@@ -132,7 +132,7 @@ internal sealed class DeviceInfoCollector
     private DeviceInfoReport ReadAdb(string serial, string kind, List<string> warnings, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(DeviceInfoProbe.Script));
+        string encoded = RemoteScript.Parse(DeviceInfoProbe.Script).ToBase64();
         // adb joins shell arguments into one remote command. Pass a single pre-quoted command;
         // the base64 alphabet contains no single quote so the saved serial cannot alter it.
         string command = "printf '%s' '" + encoded + "' | base64 -d | sh";
@@ -348,7 +348,7 @@ internal sealed class DeviceInfoCollector
             // Commit a first-seen key only after authentication succeeds, matching the SSH workspace.
             if (changed && !acceptHostKey(accepted)) throw HostKeyChanged();
             cancellationToken.ThrowIfCancellationRequested();
-            string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(DeviceInfoProbe.Script));
+            string encoded = RemoteScript.Parse(DeviceInfoProbe.Script).ToBase64();
             using SshCommand command = client.CreateCommand("printf '%s' '" + encoded + "' | base64 -d | sh");
             command.CommandTimeout = TimeSpan.FromSeconds(25);
             string output = command.Execute();

@@ -1,101 +1,48 @@
 // Generated from shared/device-info/probe.sh by scripts/generate_device_info_probe.py.
-// Do not edit manually.
+// Do not edit manually. The ASCII payload is independent of checkout line endings.
+using System.Text;
+
 namespace RemoteHelper;
 
 internal static class DeviceInfoProbe
 {
-    internal const string Script = """
-# Read-only hardware snapshot for Remote Helper. Runs as the signed-in user.
-# Output is normalized by the managed client; this script never changes device state.
-LC_ALL=C
-
-emit() {
-    printf '%s=%s\n' "$1" "$2"
-}
-
-text_file() {
-    [ -r "$1" ] || return 0
-    tr '\000\r\n' '   ' < "$1" 2>/dev/null | tr -s ' '
-}
-
-dt_text() {
-    [ -r "$1" ] || return 0
-    tr '\000\r\n' ';;; ' < "$1" 2>/dev/null
-}
-
-first_value() {
-    text_file "$1" | tr -d '"' | tr -s ' '
-}
-
-host="$(uname -n 2>/dev/null || hostname 2>/dev/null)"
-emit hostname "$host"
-
-os_name=""
-if [ -r /etc/os-release ]; then
-    os_name="$(
-        PRETTY_NAME=""
-        NAME=""
-        VERSION=""
-        . /etc/os-release 2>/dev/null
-        if [ -n "$PRETTY_NAME" ]; then
-            printf '%s' "$PRETTY_NAME"
-        elif [ -n "$NAME" ]; then
-            printf '%s %s' "$NAME" "$VERSION"
-        fi
-    )"
-fi
-if [ -z "$os_name" ] && [ -r /etc/issue ]; then
-    os_name="$(head -n 1 /etc/issue 2>/dev/null | tr -d '\r\n')"
-fi
-emit os "$os_name"
-
-emit kernel "$(uname -r 2>/dev/null)"
-emit arch "$(uname -m 2>/dev/null)"
-
-l4t=""
-if [ -r /etc/nv_tegra_release ]; then
-    l4t="$(head -n 1 /etc/nv_tegra_release 2>/dev/null | cut -d',' -f1-2 | sed 's/^#[[:space:]]*//')"
-fi
-emit l4t "$l4t"
-
-model="$(dt_text /proc/device-tree/model)"
-[ -n "$(printf '%s' "$model" | tr -d '; ')" ] || model="$(dt_text /sys/firmware/devicetree/base/model)"
-[ -n "$(printf '%s' "$model" | tr -d '; ')" ] || model="$(first_value /sys/class/dmi/id/product_name)"
-[ -n "$(printf '%s' "$model" | tr -d '; ')" ] || model="$(first_value /sys/devices/virtual/dmi/id/product_name)"
-emit model "$model"
-
-board="$(dt_text /proc/device-tree/compatible)"
-[ -n "$(printf '%s' "$board" | tr -d '; ')" ] || board="$(dt_text /sys/firmware/devicetree/base/compatible)"
-if [ -z "$(printf '%s' "$board" | tr -d '; ')" ]; then
-    vendor="$(first_value /sys/class/dmi/id/board_vendor)"
-    [ -n "$vendor" ] || vendor="$(first_value /sys/class/dmi/id/sys_vendor)"
-    board_name="$(first_value /sys/class/dmi/id/board_name)"
-    [ -n "$board_name" ] || board_name="$(first_value /sys/class/dmi/id/product_name)"
-    board="$vendor;$board_name"
-fi
-emit board "$board"
-
-cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || awk '/^processor[[:space:]]*:/{n++} END{if(n) print n}' /proc/cpuinfo)"
-emit cpu_cores "$cores"
-cpu_model="$(sed -n 's/^[[:space:]]*model name[[:space:]]*:[[:space:]]*//p; s/^[[:space:]]*Hardware[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | head -n 1)"
-emit cpu_model "$cpu_model"
-
-mem_kb="$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null)"
-emit mem_kb "$mem_kb"
-
-df_line="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $2 " " $3; exit}')"
-set -- $df_line
-emit disk_total_kb "${1:-}"
-emit disk_used_kb "${2:-}"
-
-uptime_sec="$(awk '{printf "%d", $1; exit}' /proc/uptime 2>/dev/null)"
-emit uptime_sec "$uptime_sec"
-
-ip_addr="$(ip -4 addr show 2>/dev/null | awk '/[[:space:]]inet[[:space:]]/ && $2 !~ /^127\./ {sub(/\/.*/, "", $2); print $2; exit}')"
-[ -n "$ip_addr" ] || ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
-[ -n "$ip_addr" ] || ip_addr="$(ifconfig 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "inet" || $i ~ /^addr:[0-9]/) {v = ($i == "inet") ? $(i+1) : $i; sub(/^addr:/, "", v); sub(/\/.*/, "", v); if (v !~ /^127\./) {print v; exit}}}')"
-emit ip "$ip_addr"
-
-emit probe ok
-""";
+    internal static string Script { get; } = Encoding.UTF8.GetString(Convert.FromBase64String(
+        "IyBSZWFkLW9ubHkgaGFyZHdhcmUgc25hcHNob3QgZm9yIFJlbW90ZSBIZWxwZXIuIFJ1bnMgYXMgdGhlIHNpZ25lZC1pbiB1c2VyLgojIE91dHB1dCBpcyBu" +
+        "b3JtYWxpemVkIGJ5IHRoZSBtYW5hZ2VkIGNsaWVudDsgdGhpcyBzY3JpcHQgbmV2ZXIgY2hhbmdlcyBkZXZpY2Ugc3RhdGUuCkxDX0FMTD1DCgplbWl0KCkg" +
+        "ewogICAgcHJpbnRmICclcz0lc1xuJyAiJDEiICIkMiIKfQoKdGV4dF9maWxlKCkgewogICAgWyAtciAiJDEiIF0gfHwgcmV0dXJuIDAKICAgIHRyICdcMDAw" +
+        "XHJcbicgJyAgICcgPCAiJDEiIDI+L2Rldi9udWxsIHwgdHIgLXMgJyAnCn0KCmR0X3RleHQoKSB7CiAgICBbIC1yICIkMSIgXSB8fCByZXR1cm4gMAogICAg" +
+        "dHIgJ1wwMDBcclxuJyAnOzs7ICcgPCAiJDEiIDI+L2Rldi9udWxsCn0KCmZpcnN0X3ZhbHVlKCkgewogICAgdGV4dF9maWxlICIkMSIgfCB0ciAtZCAnIicg" +
+        "fCB0ciAtcyAnICcKfQoKaG9zdD0iJCh1bmFtZSAtbiAyPi9kZXYvbnVsbCB8fCBob3N0bmFtZSAyPi9kZXYvbnVsbCkiCmVtaXQgaG9zdG5hbWUgIiRob3N0" +
+        "IgoKb3NfbmFtZT0iIgppZiBbIC1yIC9ldGMvb3MtcmVsZWFzZSBdOyB0aGVuCiAgICBvc19uYW1lPSIkKAogICAgICAgIFBSRVRUWV9OQU1FPSIiCiAgICAg" +
+        "ICAgTkFNRT0iIgogICAgICAgIFZFUlNJT049IiIKICAgICAgICAuIC9ldGMvb3MtcmVsZWFzZSAyPi9kZXYvbnVsbAogICAgICAgIGlmIFsgLW4gIiRQUkVU" +
+        "VFlfTkFNRSIgXTsgdGhlbgogICAgICAgICAgICBwcmludGYgJyVzJyAiJFBSRVRUWV9OQU1FIgogICAgICAgIGVsaWYgWyAtbiAiJE5BTUUiIF07IHRoZW4K" +
+        "ICAgICAgICAgICAgcHJpbnRmICclcyAlcycgIiROQU1FIiAiJFZFUlNJT04iCiAgICAgICAgZmkKICAgICkiCmZpCmlmIFsgLXogIiRvc19uYW1lIiBdICYm" +
+        "IFsgLXIgL2V0Yy9pc3N1ZSBdOyB0aGVuCiAgICBvc19uYW1lPSIkKGhlYWQgLW4gMSAvZXRjL2lzc3VlIDI+L2Rldi9udWxsIHwgdHIgLWQgJ1xyXG4nKSIK" +
+        "ZmkKZW1pdCBvcyAiJG9zX25hbWUiCgplbWl0IGtlcm5lbCAiJCh1bmFtZSAtciAyPi9kZXYvbnVsbCkiCmVtaXQgYXJjaCAiJCh1bmFtZSAtbSAyPi9kZXYv" +
+        "bnVsbCkiCgpsNHQ9IiIKaWYgWyAtciAvZXRjL252X3RlZ3JhX3JlbGVhc2UgXTsgdGhlbgogICAgbDR0PSIkKGhlYWQgLW4gMSAvZXRjL252X3RlZ3JhX3Jl" +
+        "bGVhc2UgMj4vZGV2L251bGwgfCBjdXQgLWQnLCcgLWYxLTIgfCBzZWQgJ3MvXiNbWzpzcGFjZTpdXSovLycpIgpmaQplbWl0IGw0dCAiJGw0dCIKCm1vZGVs" +
+        "PSIkKGR0X3RleHQgL3Byb2MvZGV2aWNlLXRyZWUvbW9kZWwpIgpbIC1uICIkKHByaW50ZiAnJXMnICIkbW9kZWwiIHwgdHIgLWQgJzsgJykiIF0gfHwgbW9k" +
+        "ZWw9IiQoZHRfdGV4dCAvc3lzL2Zpcm13YXJlL2RldmljZXRyZWUvYmFzZS9tb2RlbCkiClsgLW4gIiQocHJpbnRmICclcycgIiRtb2RlbCIgfCB0ciAtZCAn" +
+        "OyAnKSIgXSB8fCBtb2RlbD0iJChmaXJzdF92YWx1ZSAvc3lzL2NsYXNzL2RtaS9pZC9wcm9kdWN0X25hbWUpIgpbIC1uICIkKHByaW50ZiAnJXMnICIkbW9k" +
+        "ZWwiIHwgdHIgLWQgJzsgJykiIF0gfHwgbW9kZWw9IiQoZmlyc3RfdmFsdWUgL3N5cy9kZXZpY2VzL3ZpcnR1YWwvZG1pL2lkL3Byb2R1Y3RfbmFtZSkiCmVt" +
+        "aXQgbW9kZWwgIiRtb2RlbCIKCmJvYXJkPSIkKGR0X3RleHQgL3Byb2MvZGV2aWNlLXRyZWUvY29tcGF0aWJsZSkiClsgLW4gIiQocHJpbnRmICclcycgIiRi" +
+        "b2FyZCIgfCB0ciAtZCAnOyAnKSIgXSB8fCBib2FyZD0iJChkdF90ZXh0IC9zeXMvZmlybXdhcmUvZGV2aWNldHJlZS9iYXNlL2NvbXBhdGlibGUpIgppZiBb" +
+        "IC16ICIkKHByaW50ZiAnJXMnICIkYm9hcmQiIHwgdHIgLWQgJzsgJykiIF07IHRoZW4KICAgIHZlbmRvcj0iJChmaXJzdF92YWx1ZSAvc3lzL2NsYXNzL2Rt" +
+        "aS9pZC9ib2FyZF92ZW5kb3IpIgogICAgWyAtbiAiJHZlbmRvciIgXSB8fCB2ZW5kb3I9IiQoZmlyc3RfdmFsdWUgL3N5cy9jbGFzcy9kbWkvaWQvc3lzX3Zl" +
+        "bmRvcikiCiAgICBib2FyZF9uYW1lPSIkKGZpcnN0X3ZhbHVlIC9zeXMvY2xhc3MvZG1pL2lkL2JvYXJkX25hbWUpIgogICAgWyAtbiAiJGJvYXJkX25hbWUi" +
+        "IF0gfHwgYm9hcmRfbmFtZT0iJChmaXJzdF92YWx1ZSAvc3lzL2NsYXNzL2RtaS9pZC9wcm9kdWN0X25hbWUpIgogICAgYm9hcmQ9IiR2ZW5kb3I7JGJvYXJk" +
+        "X25hbWUiCmZpCmVtaXQgYm9hcmQgIiRib2FyZCIKCmNvcmVzPSIkKG5wcm9jIDI+L2Rldi9udWxsIHx8IGdldGNvbmYgX05QUk9DRVNTT1JTX09OTE4gMj4v" +
+        "ZGV2L251bGwgfHwgYXdrICcvXnByb2Nlc3NvcltbOnNwYWNlOl1dKjove24rK30gRU5Ee2lmKG4pIHByaW50IG59JyAvcHJvYy9jcHVpbmZvKSIKZW1pdCBj" +
+        "cHVfY29yZXMgIiRjb3JlcyIKY3B1X21vZGVsPSIkKHNlZCAtbiAncy9eW1s6c3BhY2U6XV0qbW9kZWwgbmFtZVtbOnNwYWNlOl1dKjpbWzpzcGFjZTpdXSov" +
+        "L3A7IHMvXltbOnNwYWNlOl1dKkhhcmR3YXJlW1s6c3BhY2U6XV0qOltbOnNwYWNlOl1dKi8vcCcgL3Byb2MvY3B1aW5mbyAyPi9kZXYvbnVsbCB8IGhlYWQg" +
+        "LW4gMSkiCmVtaXQgY3B1X21vZGVsICIkY3B1X21vZGVsIgoKbWVtX2tiPSIkKGF3ayAnL15NZW1Ub3RhbDove3ByaW50ICQyOyBleGl0fScgL3Byb2MvbWVt" +
+        "aW5mbyAyPi9kZXYvbnVsbCkiCmVtaXQgbWVtX2tiICIkbWVtX2tiIgoKZGZfbGluZT0iJChkZiAtUGsgLyAyPi9kZXYvbnVsbCB8IGF3ayAnTlI9PTIge3By" +
+        "aW50ICQyICIgIiAkMzsgZXhpdH0nKSIKc2V0IC0tICRkZl9saW5lCmVtaXQgZGlza190b3RhbF9rYiAiJHsxOi19IgplbWl0IGRpc2tfdXNlZF9rYiAiJHsy" +
+        "Oi19IgoKdXB0aW1lX3NlYz0iJChhd2sgJ3twcmludGYgIiVkIiwgJDE7IGV4aXR9JyAvcHJvYy91cHRpbWUgMj4vZGV2L251bGwpIgplbWl0IHVwdGltZV9z" +
+        "ZWMgIiR1cHRpbWVfc2VjIgoKaXBfYWRkcj0iJChpcCAtNCBhZGRyIHNob3cgMj4vZGV2L251bGwgfCBhd2sgJy9bWzpzcGFjZTpdXWluZXRbWzpzcGFjZTpd" +
+        "XS8gJiYgJDIgIX4gL14xMjdcLi8ge3N1YigvXC8uKi8sICIiLCAkMik7IHByaW50ICQyOyBleGl0fScpIgpbIC1uICIkaXBfYWRkciIgXSB8fCBpcF9hZGRy" +
+        "PSIkKGhvc3RuYW1lIC1JIDI+L2Rldi9udWxsIHwgYXdrICd7cHJpbnQgJDF9JykiClsgLW4gIiRpcF9hZGRyIiBdIHx8IGlwX2FkZHI9IiQoaWZjb25maWcg" +
+        "Mj4vZGV2L251bGwgfCBhd2sgJ3tmb3IgKGk9MTsgaTw9TkY7IGkrKykgaWYgKCRpID09ICJpbmV0IiB8fCAkaSB+IC9eYWRkcjpbMC05XS8pIHt2ID0gKCRp" +
+        "ID09ICJpbmV0IikgPyAkKGkrMSkgOiAkaTsgc3ViKC9eYWRkcjovLCAiIiwgdik7IHN1YigvXC8uKi8sICIiLCB2KTsgaWYgKHYgIX4gL14xMjdcLi8pIHtw" +
+        "cmludCB2OyBleGl0fX19JykiCmVtaXQgaXAgIiRpcF9hZGRyIgoKZW1pdCBwcm9iZSBvawo="));
 }

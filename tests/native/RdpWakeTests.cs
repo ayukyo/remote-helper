@@ -65,7 +65,7 @@ internal static class RdpWakeTests
         run("RDP wake: command carries only base64 script and generated script has required safety gates", () =>
         {
             string command = RdpDesktopWake.BuildRemoteCommand();
-            string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(RdpWakeScript.Script));
+            string encoded = RemoteScript.Parse(RdpWakeScript.Script).ToBase64();
             Assert(command == "python3 -c 'import base64;exec(base64.b64decode(\"" + encoded + "\").decode(\"utf-8\"))'", "fixed command shape");
             Assert(command.StartsWith("python3 -c ") && command.Contains("preview-secret") == false, "no password marker in fixed command");
             string script = RdpWakeScript.Script;

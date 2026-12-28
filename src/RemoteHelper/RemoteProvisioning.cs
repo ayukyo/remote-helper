@@ -322,7 +322,7 @@ internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePrepar
         string script = basename + ".sh";
         temporary.Add(b64);
         temporary.Add(script);
-        string payload = Convert.ToBase64String(new UTF8Encoding(false).GetBytes(HeadlessGnome42Scripts.NormalizeLf(content)));
+        string payload = RemoteScript.Parse(content).ToBase64();
         const int chunkLength = 1500;
         for (int offset = 0; offset < payload.Length; offset += chunkLength)
         {

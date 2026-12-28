@@ -39,7 +39,8 @@ class RdpWakeScriptTests(unittest.TestCase):
         csharp, python = generator.render()
         self.assertEqual((LINUX / "remote_helper" / "rdp_wake_script.py").read_text(encoding="utf-8"), python)
         self.assertEqual((ROOT / "src" / "RemoteHelper" / "RdpWakeScript.g.cs").read_text(encoding="utf-8"), csharp)
-        self.assertIn("XTestFakeKeyEvent", csharp)
+        self.assertIn("Convert.FromBase64String", csharp)
+        self.assertNotIn("\r", csharp)
 
     def test_script_parses_cleanly_and_has_fail_closed_gates(self):
         module = _load_script(ROOT / "shared" / "rdp-wake" / "unlock.py")

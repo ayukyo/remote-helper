@@ -2,6 +2,12 @@
 
 完整技术验证与历史环境见 [验证记录](docs/verification.md)。同一正式版可能因流水线重跑更新产物，请以 Release 页面为准。
 
+## 1.14.1 — 2026-12-28
+
+- **修复设备信息读取失败**：Windows CI 检出源码时产生 CRLF，原先生成在 C# raw string literal 中的 Linux 探针因此把 `\r` 带进远端 `sh`，字段被静默丢弃。现由统一传输边界规范化为 LF 与无 BOM UTF-8，生成器也改为生成与检出换行无关的 ASCII Base64 载荷；只读设备信息（SSH 探针）与 RDP 锁屏唤醒脚本一并加固，不改变连接记录、凭据或设备配置。
+- **架构边界**：新增 `RemoteScript` 统一 SSH 脚本的换行、编码与 Base64；设备信息、锁屏唤醒、自动准备不再各自实现。探针与解锁脚本仍以 `shared/` 为唯一源码，Windows/Linux 生成物由同源合同测试核对。`.gitattributes` 固定文本源码为 LF，但正确性不依赖本机或 CI 的 Git 配置。
+- **验证**：Windows 原生默认 87 项、显式开启真机设备信息 1 项、正式前端 44 项、Node 核心 8 项、Linux 后端 130 项通过；生成器 CRLF/LF 输入、脚本边界、NUL/BOM 与真实编码往返均有回归。仅在授权的 `10.9.150.47` 上验证生产 SSH 探针读取完整快照；详见验证记录。
+
 ## 1.14.0 — 2026-12-28
 
 - **RDP 连接前自动解锁锁屏**：标准 RDP 连接保存了用户名和密码，且目标为 Ubuntu GNOME X11 锁屏界面时，Windows 与 Linux 客户端会在启动原生 RDP 客户端前经 SSH 在本机锁屏界面输入密码解锁，解决空闲自动锁屏导致 GNOME Remote Desktop 拒绝建会话（`Session creation inhibited`）的问题。Wayland、未保存密码、SSH 不可达、非标准 RDP 端口或解锁失败时安静跳过并保持原流程；不修改设备锁屏或显示配置，密码只经 SSH 标准输入传递，日志只记录结果标识。

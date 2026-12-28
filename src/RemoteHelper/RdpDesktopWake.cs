@@ -1,5 +1,4 @@
 using System.Net.Sockets;
-using System.Text;
 using Renci.SshNet;
 
 namespace RemoteHelper;
@@ -70,7 +69,8 @@ internal sealed class RdpDesktopWake
 
     internal static string BuildRemoteCommand()
     {
-        string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(RdpWakeScript.Script));
+        // Transport boundary normalizes generated scripts regardless of the checkout line endings.
+        string encoded = RemoteScript.Parse(RdpWakeScript.Script).ToBase64();
         return "python3 -c 'import base64;exec(base64.b64decode(\"" + encoded + "\").decode(\"utf-8\"))'";
     }
 

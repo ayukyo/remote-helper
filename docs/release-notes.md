@@ -1,9 +1,7 @@
-**Remote Helper v1.14.0**
-- **RDP 连接前自动解锁锁屏**：标准 RDP 连接保存了用户名和密码，且目标为 Ubuntu GNOME X11 锁屏界面时，Windows 与 Linux 客户端会先经 SSH 在本机锁屏界面输入密码解锁，再启动原生 RDP 客户端，解决空闲锁屏导致 GNOME Remote Desktop 拒绝建立会话的问题。Wayland、未保存密码、SSH 不可达或解锁失败时安静跳过并保持原流程，不修改设备锁屏或显示配置；密码只经 SSH 标准输入传递，日志仅记录结果标识。
-- **只读设备信息**：卡片新增信息按钮，按需读取型号/板卡、系统与内核、架构、CPU、内存、存储、主机名、运行时间与网络地址等快照，仅在弹窗展示。标准 RDP 连接优先使用已保存凭据经 SSH 22 读取并固定比对主机密钥，仅在不可用时尝试同一地址的 ADB；RK 卡片使用已保存的 ADB 序列号。不安装软件、不重启、不修改远程设置、不写入连接记录。
-- **SSH 工作台边界与窗口**：SSH/SFTP 入口仅适用于保存了用户名和密码的标准 RDP 连接，使用独立 SSH 22 会话与原生分栏窗口；RK 远程桌面（ADB/VNC）没有该入口。修正标题栏与八方向边缘缩放交互，新增真实生产前端的 SSH 工作台截图（隔离演示数据，非真实连接）。
-- **发布流程**：发布说明改由受版本控制的 `docs/release-notes.md` 提供，新增 `scripts/release-gate.mjs` 发布前检查版本、文档、截图、仓库描述文本与工作流，并在仓库内写入持久发布规则 `AGENTS.md`。
-- **验证**：Windows 原生默认 83 项、正式前端 44 项、Node 核心 8 项、Linux 后端 128 项通过；在授权的 Jetson 上验证了真实 X11 锁屏自动解锁路径、只读设备信息，以及 RDP/SSH/SFTP 与窗口交互。Linux 真实 GTK 窗口手工交互、Wayland 与其它发行版尚未逐一验收，边界见验证记录。
+**Remote Helper v1.14.1**
+- **修复「设备信息读取失败」**：此前版本在 Windows CI 检出源码时把 C# raw string literal 换成 CRLF，探针脚本未规范换行就交给 Linux `sh`，导致合法字段被静默丢弃并触发快照不完整。本版同时在传输边界统一 LF/UTF-8，并让生成的生产脚本常量不再受源码检出换行影响；这同时修复只读设备信息的 SSH 探针和 RDP 锁屏唤醒脚本，正常已有连接、密码与远程设置无需重新配置。
+- **跨平台脚本编码收口**：新增 `RemoteScript` 作为 SSH 目标脚本的唯一传输边界，集中处理 LF 规范化、无 BOM UTF-8 编码与 Base64；设备信息、锁屏唤醒和自动准备统一使用。两个共享脚本生成器将 Windows 载荷写为 ASCII Base64 常量，消除 raw literal 对检出设置的隐式依赖；`.gitattributes` 固定文本文件为 LF。
+- **回归验证与边界**：Windows 原生默认 87 项、额外显式开启的真机只读探针 1 项、正式前端 44 项、Node 核心 8 项、Linux 后端 130 项通过。新增 CR/LF/CRLF、BOM、NUL、UTF-8 往返、生成器 CRLF 源和 Windows/Linux 同源合同测试；在授权的 Jetson 设备上以生产 SSH 探针读取成功。RDP 锁屏自动解锁的 Wayland、键盘布局与其它发行版边界见验证记录；本轮未在其他设备执行测试。
 
 使用与限制见 [README](https://github.com/ayukyo/remote-helper/blob/main/README.md)，完整历史见 [CHANGELOG](https://github.com/ayukyo/remote-helper/blob/main/CHANGELOG.md)，环境与验证边界见 [验证记录](https://github.com/ayukyo/remote-helper/blob/main/docs/verification.md)。
 
