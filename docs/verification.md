@@ -7,7 +7,7 @@
 - **回归根因与修复**：1.14.0 的 Windows 发布产物把检出为 CRLF 的 C# raw string literal 直接下发，远端 Linux `sh` 未把回车的合法字段识别为完整赋值，`probe=ok` 不足以构成完整快照。1.14.1 将规范化与 UTF-8/Base64 编码集中到生产代码的 `RemoteScript` 边界，设备信息、RDP 唤醒和自动准备共用；生成器的 Windows 常量改为 ASCII Base64，从源头脱离文件行尾。新增自动化覆盖 LF、CRLF、孤立 CR、BOM 保留、NUL 拒绝、无 BOM UTF-8 往返、生成器 CRLF/LF 源输出一致、重叠生成物及 Windows/Linux 同源。
 - **自动化结果**：Windows 原生默认 `87 passed, 0 failed`（设置 `REMOTE_HELPER_DEVICE_E2E=1` 等显式环境变量后外加真机只读探针，`88 passed, 0 failed`）；正式生产前端 44 项、Node 核心 8 项、三套早期原型通过；WSL Ubuntu 22.04 中 Linux 后端完整测试 `Ran 130 tests ... OK`。测试输出在真实管道采集时 PowerShell 可能显示 stderr 包装的非零工具状态，以 unittest 的最终 OK/退出为准；本次为成功。
 - **真机边界**：只对授权的 Jetson `10.9.150.47` 执行了显式 opt-in 测试。测试调用生产 `DeviceInfoCollector.RunSshProbe`，由修复后的内嵌探针经真实 SSH 22 在设备只读运行，返回并成功解析 5 个报告分区（identity/system/hardware/network/connection）；身份字段为非空真实值。该测试不改设备文件、配置、密码或重启；它证明真实 SSH 数据通路与解析，不等同于人工逐项点击发行 EXE 的全部界面。未操作其他设备。此前 1.14.0 的 `.108` 解锁结果仅属历史证据，不冒充本轮结果。
-- **发布验证**：推送后的 Actions、正式 Release 产物名/大小/目标提交与下载校验结果以本轮最终交付记录为准；在未确认前不把候选构建称为已发布。
+- **发布验证**：提交 `46ded210bda3b4cd1ffafb59fe365e4a13c96d8e` 的 [build 流水线 52261911875](https://github.com/ayukyo/remote-helper/actions/runs/52261911875) 中 Linux 与 Windows 作业均通过；正式 [Release v1.14.1](https://github.com/ayukyo/remote-helper/releases/tag/v1.14.1) 已发布并指向该提交，正文与发布说明一致、GitHub 仓库描述同步至本版。已下载核对：`RemoteHelper.exe` 57,341,673 字节，SHA-256 `66a89ff2e6430d16ba0486b459062f527d19cd68a01b5574573b30d8916649c7`；`RemoteHelper-linux-x64.tar.gz` 5,224,189 字节，SHA-256 `12d59933ba57f9e04f8cefa3f5035e3272aa989937815146c14a3cb83ab3f05a`。归档本条发布记录会再次触发同版本构建，重新生成的产物摘要以 Release 页面为准。
 
 ## 1.14.0 验证与边界（2026-12-28）
 
