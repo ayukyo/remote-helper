@@ -607,7 +607,8 @@
   html[data-frameless="1"][data-window-maximized="1"] .shell { border-radius: 0; }
   /* 品牌与窗口控制共用顶部标题行：图标上移，搜索栏仍避开右上角控件。 */
   html[data-frameless="1"] .side { padding-top: 10px; }
-  html[data-frameless="1"] .main { padding-top: 56px; }
+  /* 原生窗口始终固定为视口高度：内容变多或最大化到普通/高分辨率屏幕时，由主区滚动，侧栏和窗口按钮保持不动。 */
+  html[data-frameless="1"] .main { padding-top: 56px; min-height: 0; overflow-y: auto; }
   html[data-frameless="1"] .window-rail {
     display: flex; position: fixed; z-index: 120; top: 0; right: 0; left: 0; height: 56px;
     align-items: flex-start; justify-content: flex-end; gap: 8px; padding: 15px 14px 0;
