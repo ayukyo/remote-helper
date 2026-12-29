@@ -10,6 +10,7 @@
 - **Linux 自动化回归**：WSL Ubuntu 22.04 的 Linux 后端 `Ran 149 tests ... OK (skipped=1)`，跳过的是需显式目标的可选真机会话；新增实体连接策略、恢复计划与实际生成脚本的受控执行用例，与 Windows 共用恢复策略但各自校验生成内容。Linux 原生 GTK 界面未在真机验收。
 - **候选生产编排真机实测**：仅在授权的 `10.9.150.50` 上运行。先让设备处于先前版本留下的受管状态，确认 DRM 报告物理显示已连接；用包含生产 `RemoteProvisioning` 与生成脚本的 Windows 候选程序自动准备，进度明确记录「检测到实体显示器，正在恢复原厂 Xorg 与桌面显示布局」「原厂显示配置已恢复，正在重启图形会话并等待实体显示器输出就绪」，随后完成密钥环、RDP 配置、服务启动与端口验证，退出码 0。恢复后 `/etc/X11/xorg.conf` 的 SHA-256 为原厂基线 `3280d90b4cdcc39f14566e8810e194a3ffabf4be6a867332655dab29442d0ae3`，`xrandr --listmonitors` 显示实体 `DP-1 1920x1080` 而非虚拟 `DP-0`，登录密钥环已解锁，`gnome-remote-desktop` 活跃且监听 3389；再次只读体检为就绪，全部动作不再选中。此次生成的是候选程序，不是已发布 EXE；真实发行产物以发布后核验为准。
 - **真实会话与键鼠**：WSL 的 FreeRDP 客户端经 NLA 登录 `10.9.150.50:3389`，在隔离的 Xvfb 显示中截图，可见 Ubuntu 桌面、OrbbecViewer 窗口和实时相机画面。经 `xdotool` 在该会话点击应用菜单后截图可见菜单展开，发送键盘 `Escape` 后菜单关闭；只操作既有只读显示界面，未修改设备上的相机配置、数据或凭据。证明实体显示恢复后 RDP 登录、画面刷新与键鼠可用，不宣称所有显示器、分辨率、热插拔时序或其它设备均已覆盖。
+- **发布验证**：修复提交 `2f8738cb8469f7d57d766947a120872357c286ff` 的 [build 流水线 52549434814](https://github.com/ayukyo/remote-helper/actions/runs/52549434814) 中 Linux 与 Windows 作业均通过；正式 [Release v1.15.4](https://github.com/ayukyo/remote-helper/releases/tag/v1.15.4) 已发布（非草稿）并指向该提交，正文与受控发布说明一致，GitHub 仓库描述已同步，远端发布门禁 49 项通过。首次发布资产已下载并核对 SHA-256 与 GitHub 记录一致：`RemoteHelper.exe` 57,375,900 字节，SHA-256 `f5a3a945ab5f0f0b704c44dc1a0da652f48ec786f4ccbf2cdd03ae5bfa0cf7cf`；`RemoteHelper-linux-x64.tar.gz` 5,242,312 字节，SHA-256 `c4cd77cd58b555a1b7759dee78979b93c3598c02792ef07f15892a3fbf49ab6a`。归档本发布记录会再次触发同版本构建，重新生成的产物摘要以 Release 页面为准。
 
 ## 1.15.3 验证与边界（2026-12-29）
 
