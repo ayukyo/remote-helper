@@ -19,7 +19,8 @@ if not check:
     out.mkdir(parents=True, exist_ok=True)
 
 constants = {}
-for name in ("StockXorgSha256", "ManagedXorgSha256", "ManagedMonitorsSha256"):
+for name in ("StockXorgSha256", "ManagedXorgSha256", "ManagedMonitorsSha256",
+             "LegacyKeyringHelperSha256", "LegacyKeyringUnitSha256"):
     match = re.search(rf"const string {name} = \"([0-9a-f]+)\";", headless)
     if not match:
         raise SystemExit("Missing constant " + name)
@@ -65,6 +66,8 @@ generated_lines = [
     "STOCK_XORG_SHA256 = " + repr(constants["StockXorgSha256"]),
     "MANAGED_XORG_SHA256 = " + repr(constants["ManagedXorgSha256"]),
     "MANAGED_MONITORS_SHA256 = " + repr(constants["ManagedMonitorsSha256"]),
+    "LEGACY_KEYRING_HELPER_SHA256 = " + repr(constants["LegacyKeyringHelperSha256"]),
+    "LEGACY_KEYRING_UNIT_SHA256 = " + repr(constants["LegacyKeyringUnitSha256"]),
 ]
 for name in headless_names:
     generated_lines.append(name + " = " + repr(headless_values[name]))
@@ -106,7 +109,9 @@ generated_lines.extend([
     "    return (_normalize_lf(InstallKeyringTemplate)",
     "            .replace(\"@UID@\", text_uid)",
     "            .replace(\"@UNIT@\", _normalize_lf(KeyringUnitTemplate).replace(\"@UID@\", text_uid))",
-    "            .replace(\"@HELPER@\", _normalize_lf(KeyringHelper)))",
+    "            .replace(\"@HELPER@\", _normalize_lf(KeyringHelper))",
+    "            .replace(\"@LEGACY_HELPER_SHA@\", LEGACY_KEYRING_HELPER_SHA256)",
+    "            .replace(\"@LEGACY_UNIT_SHA@\", LEGACY_KEYRING_UNIT_SHA256))",
     "",
 ])
 generated_module = "\n".join(generated_lines)

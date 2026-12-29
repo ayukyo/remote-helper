@@ -140,10 +140,10 @@
     // 不能用当前属性值判断平台是否已生效。语言观察器会把这里的改动再翻译。
     els.fUser.placeholder = '默认 ' + nativePlatform.defaultUsername;
     const auto = $('auto-prepare-copy');
-    if (auto) auto.textContent = '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。';
+    if (auto) auto.textContent = '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX / Nano 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。';
     const privacy = $('privacy-copy');
     // 加粗句与后续文本是两个节点；保留空格以便英文分别翻译后仍按句子分隔。
-    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b> 保存后由' + esc(nativePlatform.vault) + '加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
+    if (privacy) privacy.innerHTML = '<b>密码不会写进前端页面。</b> 保存后由' + esc(nativePlatform.vault) + '加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX / Nano 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。';
   }
   const els = {
     nav: $('nav'), grid: $('grid'), search: $('search'), clearBtn: $('clear-btn'), listTitle: $('list-title'), listCount: $('list-count'),
@@ -1231,7 +1231,7 @@
   const STATUS_LABELS = { ok: '正常', missing: '待准备', unknown: '未知', blocked: '已阻止' };
   const ACTION_LABELS = {
     install: ['安装远程桌面组件', '仅在软件包缺失时安装。', '软件包'],
-    keyring: ['准备登录密钥环恢复', '仅适用于已确认的 Orin NX / GNOME 42 无屏基线。', '登录凭据'],
+    keyring: ['准备登录密钥环恢复', '仅适用于已确认的 Orin NX / Nano / GNOME 42 无屏基线。', '登录凭据'],
     display: ['配置虚拟显示', '仅适用于已确认的无屏基线，并可能重启图形会话。', '图形会话'],
     configure: ['配置远程桌面与 TLS', '确保证书、非“仅查看”模式和远程桌面启用。', '用户设置'],
     credentials: ['设置本次登录凭据', '密码只通过隐藏的 SSH 终端输入，不直接出现在本报告中。', '登录凭据'],

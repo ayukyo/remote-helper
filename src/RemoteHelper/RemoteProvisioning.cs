@@ -57,8 +57,8 @@ internal static class RemotePortProbe
 
 /// <summary>
 /// 以已保存的设备账号经 SSH 准备 Ubuntu 桌面。常规路径只补齐 RDP 必需的软件包和用户级配置；
-/// Jetson Orin NX / GNOME 42 / Xorg 无屏且使用原厂基线时，另外配置虚拟显示和仅 root 可读的开机密钥环恢复。
-/// Jetson AGX Thor（Ubuntu 24.04 / GNOME 46）只走常规路径。不修改 GDM 登录配置或 Orin NX 以外的 Xorg。
+/// Jetson Orin NX / Nano、GNOME 42 / Xorg 无屏且使用原厂基线时，另外配置虚拟显示和仅 root 可读的开机密钥环恢复。
+/// Jetson AGX Thor（Ubuntu 24.04 / GNOME 46）只走常规路径。不修改 GDM 登录配置或受支持 Orin 型号以外的 Xorg。
 /// 密码只经 SSH 加密通道送入远端终端读取，不进入命令行或日志。
 /// </summary>
 internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePreparerInspector
@@ -151,7 +151,7 @@ internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePrepar
                 throw Fail("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。");
 
             // Thor (T5000) uses Ubuntu 24.04 and GNOME Remote Desktop 46 on Xorg.  It is
-            // handled by the ordinary GNOME path below; never apply the guarded Orin NX
+            // handled by the ordinary GNOME path below; never apply the guarded Orin
             // GNOME 42 headless-display and keyring changes to it.
             bool gnome42OnJetson = IsGnome42HeadlessCandidate(found);
             int uid = 0;
@@ -462,7 +462,7 @@ elif awk 'NR > 1 && $4 == "0A" { split($2, a, ":"); if (a[length(a)] == "0D3D") 
   rdp_port=1
 fi
 jetson=0
-if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin NX' /sys/firmware/devicetree/base/model; then jetson=1; fi
+if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin (NX|Nano)' /sys/firmware/devicetree/base/model; then jetson=1; fi
 thor=0
 if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1; fi
 grd_major=0
@@ -530,9 +530,17 @@ if command -v xrandr >/dev/null 2>&1 && [ -r "$runtime/gdm/Xauthority" ]; then
 fi
 keyring_locked=-1
 if command -v busctl >/dev/null 2>&1; then
-  locked="$(busctl --user --no-pager get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null)"
-  if [ "$locked" = "b true" ]; then keyring_locked=1; fi
-  if [ "$locked" = "b false" ]; then keyring_locked=0; fi
+  # 先确认 Secret Service 已有所有者，避免体检本身提前激活一个空密钥环实例。
+  owner="$(busctl --user --no-pager call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s org.freedesktop.secrets 2>/dev/null)"
+  owner_pid="${owner#u }"
+  case "$owner_pid" in
+    ''|*[!0-9]*|0*) ;;
+    *)
+      locked="$(busctl --user --no-pager get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null)"
+      if [ "$locked" = "b true" ]; then keyring_locked=1; fi
+      if [ "$locked" = "b false" ]; then keyring_locked=0; fi
+      ;;
+  esac
 fi
 unlock_present=0
 if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \

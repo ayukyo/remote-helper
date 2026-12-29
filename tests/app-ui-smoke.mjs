@@ -1000,7 +1000,7 @@ async function main() {
     assert.equal(await ev(c, "Array.from(document.querySelectorAll('.auto-prepare details, .privacy details')).every(d => !d.open)"), true, '支持范围与密码说明默认收起');
     assert.equal(await text(c, '.auto-prepare details > summary'), '支持范围与注意事项');
     assert.equal(await text(c, '.privacy details > summary'), '密码与权限说明');
-    assert.match(await text(c, '#auto-prepare-copy'), /Ubuntu 22\.04 \/ 24\.04[\s\S]*GNOME[\s\S]*Jetson Orin NX 无屏/);
+    assert.match(await text(c, '#auto-prepare-copy'), /Ubuntu 22\.04 \/ 24\.04[\s\S]*GNOME[\s\S]*Jetson Orin NX \/ Nano 无屏/);
     assert.match(await text(c, '#privacy-copy'), /系统密钥库 \+ AES-256-GCM加密在本机私有数据目录/);
     assert.doesNotMatch(await text(c, '#privacy-copy'), /AES-256-GCM以 AES-256-GCM|Windows DPAPI/);
     assert.match(await text(c, '#privacy-copy'), /FreeRDP[\s\S]*不出现在命令行中/);

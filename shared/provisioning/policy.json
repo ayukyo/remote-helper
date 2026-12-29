@@ -26,14 +26,14 @@
     {
       "id": "keyring",
       "title": "准备登录密钥环恢复",
-      "description": "仅已确认的 Jetson Orin NX / GNOME 42 无屏基线在解锁组件缺失或密钥环锁定时执行。",
+      "description": "仅已确认的 Jetson Orin NX / Nano、GNOME 42 无屏基线在解锁组件缺失或密钥环锁定时执行。",
       "risk": "credentials",
       "requiresSudo": true
     },
     {
       "id": "display",
       "title": "配置虚拟显示并重启图形会话",
-      "description": "仅已确认的无显示输出 Jetson Orin NX 基线执行；未知显示配置会停止，不覆盖。",
+      "description": "仅已确认的无显示输出 Jetson Orin NX / Nano 基线执行；未知显示配置会停止，不覆盖。",
       "risk": "user-session",
       "requiresSudo": true
     },

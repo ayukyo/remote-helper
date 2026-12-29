@@ -1,7 +1,7 @@
 namespace RemoteHelper;
 
 /// <summary>
-/// Jetson Orin NX 的 Ubuntu 22.04 / GNOME 42 无屏基线需要三个条件才能使用 RDP：
+/// Jetson Orin NX / Nano 的 Ubuntu 22.04 / GNOME 42 无屏基线需要三个条件才能使用 RDP：
 /// 固定虚拟显示输出、可读取 RDP 登录凭据的登录密钥环，以及用户级远程桌面服务。
 /// 这里的根脚本只匹配已知的原厂 Xorg 配置和本程序写入的配置；不匹配时拒绝覆盖。
 /// 登录凭据只从 SSH 终端标准输入读入，不嵌入这些固定脚本。
@@ -11,6 +11,8 @@ internal static class HeadlessGnome42Scripts
     internal const string StockXorgSha256 = "3280d90b4cdcc39f14566e8810e194a3ffabf4be6a867332655dab29442d0ae3";
     internal const string ManagedXorgSha256 = "b1720016c39d297e091c531b817bbfbc737a73b94ef5ac234d724707a17bbd32";
     internal const string ManagedMonitorsSha256 = "737913498a8642013b6d8fa6b5c7cc0464460cb12ddfb8ea8090e49ca5a4a989";
+    internal const string LegacyKeyringHelperSha256 = "a2bde9c28e0f746d914818ec4ab810e19be3e983e6dd06391df5568f25fff4ab";
+    internal const string LegacyKeyringUnitSha256 = "1d8d7688a53125f22e63c8d830f3aed7e76a426c9160911b61e406ff7ed0bb0e";
 
     internal const string XorgConfig = """
 # Copyright (c) 2011-2013 NVIDIA CORPORATION.  All Rights Reserved.
@@ -109,6 +111,24 @@ lock_query = busctl + [
 ]
 request = b"\0" + struct.pack(">III", 12 + len(password), 1, len(password)) + password
 
+def service_owner():
+    # 只向 D-Bus 守护进程查询名称所有者，不激活可能尚在启动中的密钥环服务。
+    try:
+        reply = subprocess.run(
+            busctl + [
+                "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", secret_service,
+            ],
+            capture_output=True, text=True, timeout=4,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    fields = reply.stdout.split()
+    if reply.returncode != 0 or len(fields) != 2 or fields[0] != "u" or not fields[1].isdigit():
+        return None
+    pid = int(fields[1])
+    return pid if pid > 0 else None
+
 def unlocked():
     try:
         state = subprocess.run(lock_query, capture_output=True, text=True, timeout=4)
@@ -116,20 +136,14 @@ def unlocked():
     except subprocess.TimeoutExpired:
         return False
 
-deadline = time.monotonic() + 65
+deadline = time.monotonic() + 90
 while True:
-    if unlocked():
-        break
-    if time.monotonic() >= deadline:
-        raise RuntimeError("等待 GNOME 登录密钥环解锁超时")
     try:
-        status = subprocess.run(
-            busctl + ["status", secret_service], capture_output=True, text=True, timeout=4,
-        )
-        service_pid = next(
-            (int(line[4:]) for line in status.stdout.splitlines() if line.startswith("PID=")),
-            None,
-        )
+        # 自动登录后由真正的 login daemon 先注册；提前访问 Secret Service
+        # 可能让 D-Bus 激活另一个使用空密钥环的实例，导致解锁永远不会生效。
+        service_pid = service_owner()
+        if service_pid is not None and unlocked():
+            break
         if service_pid is not None:
             with socket.socket(socket.AF_UNIX) as connection:
                 connection.settimeout(4)
@@ -146,6 +160,8 @@ while True:
                         break
     except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, TimeoutError, subprocess.TimeoutExpired):
         pass
+    if time.monotonic() >= deadline:
+        raise RuntimeError("等待 GNOME 登录密钥环解锁超时")
     # 自动登录后的用户总线和密钥环可能尚未完成初始化。
     time.sleep(1)
 
@@ -177,7 +193,7 @@ LoadCredential=keyring-password:/etc/gnome-rdp/keyring-password
 Environment=XDG_RUNTIME_DIR=/run/user/@UID@
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus
 ExecStart=/usr/local/libexec/gnome-rdp-keyring-unlock
-TimeoutStartSec=90s
+TimeoutStartSec=120s
 
 [Install]
 WantedBy=graphical.target
@@ -218,18 +234,29 @@ cat > "$tmp/helper" <<'RH_KEYRING_HELPER'
 @HELPER@
 RH_KEYRING_HELPER
 count=0
+fresh=0
+upgrade=0
 for path in "$unit" "$helper" "$secret"; do
   if [ -e "$path" ] || [ -L "$path" ]; then count=$((count + 1)); fi
 done
-fresh=0
 if [ "$count" -eq 0 ]; then
   [ ! -e "$secret_dir" ] && [ ! -L "$secret_dir" ] || exit 61
   fresh=1
 elif [ "$count" -eq 3 ]; then
-  [ -f "$unit" ] && [ ! -L "$unit" ] && cmp -s "$tmp/unit" "$unit" || exit 61
-  [ -f "$helper" ] && [ ! -L "$helper" ] && cmp -s "$tmp/helper" "$helper" || exit 61
+  [ -f "$unit" ] && [ ! -L "$unit" ] || exit 61
+  [ -f "$helper" ] && [ ! -L "$helper" ] || exit 61
+  [ "$(stat -c '%u:%g:%a' "$unit")" = "0:0:644" ] || exit 61
+  [ "$(stat -c '%u:%g:%a' "$helper")" = "0:0:755" ] || exit 61
   [ -d "$secret_dir" ] && [ ! -L "$secret_dir" ] && [ "$(stat -c '%u:%a' "$secret_dir")" = "0:700" ] || exit 61
   [ -f "$secret" ] && [ ! -L "$secret" ] && [ "$(stat -c '%u:%a' "$secret")" = "0:600" ] || exit 61
+  if cmp -s "$tmp/unit" "$unit" && cmp -s "$tmp/helper" "$helper"; then
+    :
+  else
+    unit_sha="$(sha256sum "$unit" | awk '{print $1}')" || exit 61
+    helper_sha="$(sha256sum "$helper" | awk '{print $1}')" || exit 61
+    [ "$unit_sha" = "@LEGACY_UNIT_SHA@" ] && [ "$helper_sha" = "@LEGACY_HELPER_SHA@" ] || exit 61
+    upgrade=1
+  fi
 else
   exit 61
 fi
@@ -238,6 +265,12 @@ rollback_fresh()
   systemctl disable gnome-rdp-keyring-unlock.service >/dev/null 2>&1 || true
   rm -f -- "$unit" "$helper" "$secret" "$secret_dir"/.keyring-password.* 2>/dev/null || true
   rmdir -- "$secret_dir" >/dev/null 2>&1 || true
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+rollback_upgrade()
+{
+  install -o root -g root -m 0755 "$tmp/previous-helper" "$helper" >/dev/null 2>&1 || true
+  install -o root -g root -m 0644 "$tmp/previous-unit" "$unit" >/dev/null 2>&1 || true
   systemctl daemon-reload >/dev/null 2>&1 || true
 }
 if [ "$fresh" = 1 ]; then
@@ -251,12 +284,18 @@ if [ "$fresh" = 1 ]; then
   chmod 0600 "$keyring_tmp" || { rollback_fresh; exit 63; }
   mv -f -- "$keyring_tmp" "$secret" || { rollback_fresh; exit 63; }
   unset keyring_tmp
+elif [ "$upgrade" = 1 ]; then
+  cp -p -- "$helper" "$tmp/previous-helper" || exit 61
+  cp -p -- "$unit" "$tmp/previous-unit" || exit 61
+  install -o root -g root -m 0755 "$tmp/helper" "$helper" || { rollback_upgrade; exit 62; }
+  install -o root -g root -m 0644 "$tmp/unit" "$unit" || { rollback_upgrade; exit 62; }
 fi
-systemctl daemon-reload >/dev/null 2>&1 || { if [ "$fresh" = 1 ]; then rollback_fresh; fi; exit 64; }
-systemctl enable gnome-rdp-keyring-unlock.service >/dev/null 2>&1 || { if [ "$fresh" = 1 ]; then rollback_fresh; fi; exit 64; }
+systemctl daemon-reload >/dev/null 2>&1 || { if [ "$fresh" = 1 ]; then rollback_fresh; elif [ "$upgrade" = 1 ]; then rollback_upgrade; fi; exit 64; }
+systemctl enable gnome-rdp-keyring-unlock.service >/dev/null 2>&1 || { if [ "$fresh" = 1 ]; then rollback_fresh; elif [ "$upgrade" = 1 ]; then rollback_upgrade; fi; exit 64; }
 systemctl reset-failed gnome-rdp-keyring-unlock.service >/dev/null 2>&1 || true
 if ! systemctl start gnome-rdp-keyring-unlock.service >/dev/null 2>&1; then
   if [ "$fresh" = 1 ]; then rollback_fresh; fi
+  if [ "$upgrade" = 1 ]; then rollback_upgrade; fi
   exit 65
 fi
 state="$(systemctl show -p UnitFileState --value gnome-rdp-keyring-unlock.service 2>/dev/null || true)"
@@ -264,6 +303,7 @@ result="$(systemctl show -p Result --value gnome-rdp-keyring-unlock.service 2>/d
 status="$(systemctl show -p ExecMainStatus --value gnome-rdp-keyring-unlock.service 2>/dev/null || true)"
 if [ "$state" != "enabled" ] || [ "$result" != "success" ] || [ "$status" != "0" ]; then
   if [ "$fresh" = 1 ]; then rollback_fresh; fi
+  if [ "$upgrade" = 1 ]; then rollback_upgrade; fi
   exit 65
 fi
 exit 0
@@ -458,6 +498,8 @@ exit 73
             .Replace("@UID@", UidText(uid), StringComparison.Ordinal)
             .Replace("@UNIT@", NormalizeLf(KeyringUnitTemplate)
                 .Replace("@UID@", UidText(uid), StringComparison.Ordinal), StringComparison.Ordinal)
-            .Replace("@HELPER@", NormalizeLf(KeyringHelper), StringComparison.Ordinal);
+            .Replace("@HELPER@", NormalizeLf(KeyringHelper), StringComparison.Ordinal)
+            .Replace("@LEGACY_HELPER_SHA@", LegacyKeyringHelperSha256, StringComparison.Ordinal)
+            .Replace("@LEGACY_UNIT_SHA@", LegacyKeyringUnitSha256, StringComparison.Ordinal);
     }
 }

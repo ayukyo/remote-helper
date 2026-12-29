@@ -43,7 +43,7 @@ elif awk 'NR > 1 && $4 == "0A" { split($2, a, ":"); if (a[length(a)] == "0D3D") 
   rdp_port=1
 fi
 jetson=0
-if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin NX' /sys/firmware/devicetree/base/model; then jetson=1; fi
+if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson Orin (NX|Nano)' /sys/firmware/devicetree/base/model; then jetson=1; fi
 thor=0
 if [ -r /sys/firmware/devicetree/base/model ] && grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1; fi
 grd_major=0
@@ -111,9 +111,17 @@ if command -v xrandr >/dev/null 2>&1 && [ -r "$runtime/gdm/Xauthority" ]; then
 fi
 keyring_locked=-1
 if command -v busctl >/dev/null 2>&1; then
-  locked="$(busctl --user --no-pager get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null)"
-  if [ "$locked" = "b true" ]; then keyring_locked=1; fi
-  if [ "$locked" = "b false" ]; then keyring_locked=0; fi
+  # 先确认 Secret Service 已有所有者，避免体检本身提前激活一个空密钥环实例。
+  owner="$(busctl --user --no-pager call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s org.freedesktop.secrets 2>/dev/null)"
+  owner_pid="${owner#u }"
+  case "$owner_pid" in
+    ''|*[!0-9]*|0*) ;;
+    *)
+      locked="$(busctl --user --no-pager get-property org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null)"
+      if [ "$locked" = "b true" ]; then keyring_locked=1; fi
+      if [ "$locked" = "b false" ]; then keyring_locked=0; fi
+      ;;
+  esac
 fi
 unlock_present=0
 if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || \

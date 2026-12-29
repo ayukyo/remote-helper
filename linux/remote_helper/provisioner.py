@@ -1,4 +1,4 @@
-"""SSH preparation for regular Ubuntu desktops and Jetson Orin NX headless baselines.
+"""SSH preparation for regular Ubuntu desktops and Jetson Orin NX / Nano headless baselines.
 
 The shell scripts and headless helpers are extracted from the Windows
 implementation so both clients execute the same pinned remote logic. Unknown
@@ -285,7 +285,7 @@ class SshProvisioner:
             installed = found["installed"] == "1"
             thor_baseline = found.get("thor") == "1"
             # Thor (T5000) uses Ubuntu 24.04 / GNOME Remote Desktop 46 on Xorg.  Only
-            # the fixed Orin NX baseline may receive GDM, Xorg and keyring changes.
+            # the fixed Orin NX / Nano baseline may receive GDM, Xorg and keyring changes.
             gnome42_on_jetson = provisioning.is_gnome42_candidate(found)
             if installed and found.get("grdctl") != "1":
                 raise ProvisionFailure("RDP_CONFIGURE_FAILED", "设备已安装远程桌面组件，但缺少 grdctl 配置工具，无法自动准备。")

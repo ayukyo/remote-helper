@@ -4,6 +4,8 @@ import base64
 import hashlib
 import json
 import os
+import re
+import socket
 import struct
 import subprocess
 import sys
@@ -415,6 +417,10 @@ class HeadlessProvisionerTests(unittest.TestCase):
         self.assertEqual(sha(headless.XorgConfig), "b1720016c39d297e091c531b817bbfbc737a73b94ef5ac234d724707a17bbd32")
         self.assertNotEqual(sha(headless.XorgConfig), "3280d90b4cdcc39f14566e8810e194a3ffabf4be6a867332655dab29442d0ae3")
         self.assertEqual(sha(headless.MonitorsConfig), headless.MANAGED_MONITORS_SHA256)
+        self.assertEqual(sha(headless.KeyringHelper), "cd8f01b376e668f4a1b373c91a5e3d1b37023cb4c59cd1d67944c2479facbc44")
+        self.assertEqual(sha(headless.build_unit(1000)), "f11c90bbe7dd1b35aa9116247450253996ec6b41d133c9188c49e1a8679aee3c")
+        self.assertEqual(headless.LEGACY_KEYRING_HELPER_SHA256, "a2bde9c28e0f746d914818ec4ab810e19be3e983e6dd06391df5568f25fff4ab")
+        self.assertNotEqual(sha(headless.KeyringHelper), headless.LEGACY_KEYRING_HELPER_SHA256)
         display = headless.build_configure_display(1000)
         self.assertIn(headless.STOCK_XORG_SHA256, display)
         self.assertIn("*) exit 72 ;;", display)
@@ -438,6 +444,93 @@ class HeadlessProvisionerTests(unittest.TestCase):
         for invalid in (0, -1, True, 2147483648):
             with self.assertRaises(ValueError):
                 headless.build_install_keyring(invalid)
+
+    def test_keyring_helper_waits_for_owner_without_activating_service_then_unlocks_peer(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            runtime = root / "runtime"
+            keyring = runtime / "keyring"
+            credentials = root / "credentials"
+            state = root / "state"
+            binary = root / "bin"
+            for directory in (keyring, credentials, state, binary):
+                directory.mkdir(parents=True)
+            password = b"Keyring-Test#94"
+            (credentials / "keyring-password").write_bytes(password)
+            stub = binary / "busctl"
+            stub.write_text("\n".join([
+                f"#!{sys.executable}",
+                "import os, sys",
+                "from pathlib import Path",
+                "state = Path(os.environ['RH_TEST_STATE'])",
+                "args = sys.argv[1:]",
+                "kind = ('owner' if 'GetConnectionUnixProcessID' in args else",
+                "        'property' if 'get-property' in args else 'other')",
+                "with (state / 'calls').open('a', encoding='utf-8') as log:",
+                "    log.write(kind + '\\n')",
+                "if kind == 'owner' and (state / 'ready').exists():",
+                "    print('u', os.environ['RH_TEST_OWNER'])",
+                "    raise SystemExit(0)",
+                "if kind == 'property':",
+                "    print('b false' if (state / 'unlocked').exists() else 'b true')",
+                "    raise SystemExit(0)",
+                "raise SystemExit(1)",
+                "",
+            ]), encoding="utf-8")
+            stub.chmod(0o755)
+            systemctl = binary / "systemctl"
+            systemctl.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            systemctl.chmod(0o755)
+            helper = root / "gnome-rdp-keyring-unlock"
+            helper.write_text(headless.KeyringHelper + "\n", encoding="utf-8")
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(keyring / "control"))
+            listener.listen(1)
+            listener.settimeout(12)
+            request = b"\0" + struct.pack(">III", 12 + len(password), 1, len(password)) + password
+            received = {}
+
+            def serve():
+                connection, _ = listener.accept()
+                with connection:
+                    data = b""
+                    while len(data) < len(request):
+                        chunk = connection.recv(len(request) - len(data))
+                        if not chunk:
+                            break
+                        data += chunk
+                    received["request"] = data
+                    (state / "unlocked").write_text("yes", encoding="utf-8")
+                    connection.sendall(struct.pack(">II", 8, 0))
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            env = os.environ.copy()
+            env.update(RH_TEST_STATE=str(state), RH_TEST_OWNER=str(os.getpid()),
+                       XDG_RUNTIME_DIR=str(runtime), CREDENTIALS_DIRECTORY=str(credentials),
+                       PATH=str(binary) + os.pathsep + env.get("PATH", ""))
+            process = subprocess.Popen([sys.executable, str(helper)], env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                calls = state / "calls"
+                end = time.monotonic() + 5
+                while not calls.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertTrue(calls.exists() and calls.read_text(encoding="utf-8").strip(), "helper 应等待登录会话注册服务")
+                early = calls.read_text(encoding="utf-8").splitlines()
+                self.assertTrue(set(early) <= {"owner"}, early)
+                (state / "ready").write_text("yes", encoding="utf-8")
+                stdout, stderr = process.communicate(timeout=12)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                listener.close()
+                thread.join(timeout=2)
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+            self.assertEqual(received.get("request"), request)
+            self.assertIn("Login Keyring 已解锁", stdout)
+            self.assertNotIn("other", calls.read_text(encoding="utf-8").splitlines(), "不得使用会激活服务的 status 命令")
 
     @staticmethod
     def _detect(**overrides):
@@ -666,12 +759,17 @@ class HeadlessProvisionerTests(unittest.TestCase):
         self.assertEqual(len(calls["uploads"]), 1)
         self.assertTrue(client.closed)
 
-    def test_thor_detection_is_independent_of_orin_nx(self):
+    def test_thor_detection_is_independent_of_orin_nx_and_nano(self):
         script = (ROOT / "remote_helper" / "scripts" / "detect.sh").read_text(encoding="utf-8")
         self.assertIn("grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1", script)
         self.assertIn("printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s", script)
         self.assertNotIn("Jetson Thor", script.split("thor=0", 1)[0])
-        self.assertIn("grep -qaE 'Jetson Orin NX'", script)
+        self.assertIn("grep -qaE 'Jetson Orin (NX|Nano)' /sys/firmware/devicetree/base/model; then jetson=1", script)
+        model = re.compile(r"Jetson Orin (NX|Nano)")
+        self.assertTrue(model.search("NVIDIA Jetson Orin NX 16GB"))
+        self.assertTrue(model.search("NVIDIA Jetson Orin Nano Engineering Reference Developer Kit Super"))
+        self.assertIsNone(model.search("NVIDIA Jetson AGX Orin 64GB"))
+        self.assertIsNone(model.search("NVIDIA Jetson AGX Thor T5000"))
 
 
 class BrandingTests(unittest.TestCase):

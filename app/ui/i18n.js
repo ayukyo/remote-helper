@@ -181,9 +181,9 @@
     '支持范围与注意事项': 'Supported systems & notes',
     '密码与权限说明': 'Password & permissions',
     '密码不会写进前端页面。': 'Passwords never go into the front-end page.',
-    '通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389）。一般仅配置用户级远程桌面；Jetson Orin NX 无屏原厂基线还会配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。': 'Prepares an active GNOME desktop on Ubuntu 22.04 / 24.04 over SSH port 22 (RDP 3389). Usually only user-level Remote Desktop is configured. On a headless Jetson Orin NX factory baseline, it also sets up a virtual display and boot-time keyring unlock, then restarts the graphical session; this may take several minutes.',
-    '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。': 'Sets up GNOME Remote Desktop on Ubuntu 22.04 / 24.04 over SSH port 22 (RDP 3389). A regular desktop needs an active sign-in. A headless Jetson Orin NX / GNOME 42 / Xorg baseline also gets a virtual display and boot-time keyring unlock when needed, followed by a graphical session restart; this may take several minutes.',
-    '密码不会写进前端页面。保存后用 Windows DPAPI 加密在本机；连接时由后台写入 Windows 凭据管理器。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。': 'Passwords never go into the front-end page. Saved passwords are encrypted on this device with Windows DPAPI; when connecting, the backend copies them to Windows Credential Manager. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.',
+    '通过 SSH 22 准备 Ubuntu 22.04 / 24.04 的活跃 GNOME（RDP 3389）。一般仅配置用户级远程桌面；Jetson Orin NX / Nano 无屏原厂基线还会配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。': 'Prepares an active GNOME desktop on Ubuntu 22.04 / 24.04 over SSH port 22 (RDP 3389). Usually only user-level Remote Desktop is configured. On a headless Jetson Orin NX / Nano factory baseline, it also sets up a virtual display and boot-time keyring unlock, then restarts the graphical session; this may take several minutes.',
+    '通过 SSH 22 自动准备 Ubuntu 22.04 / 24.04 的 GNOME（RDP 3389）。常规桌面需已有活跃登录；Jetson Orin NX / Nano 无屏 / GNOME 42 / Xorg 基线还会按需配置虚拟显示与开机解锁密钥环，并重启图形会话，可能需要几分钟。': 'Sets up GNOME Remote Desktop on Ubuntu 22.04 / 24.04 over SSH port 22 (RDP 3389). A regular desktop needs an active sign-in. A headless Jetson Orin NX / Nano / GNOME 42 / Xorg baseline also gets a virtual display and boot-time keyring unlock when needed, followed by a graphical session restart; this may take several minutes.',
+    '密码不会写进前端页面。保存后用 Windows DPAPI 加密在本机；连接时由后台写入 Windows 凭据管理器。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX / Nano 无屏适配另在设备 /etc/gnome-rdp/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。': 'Passwords never go into the front-end page. Saved passwords are encrypted on this device with Windows DPAPI; when connecting, the backend copies them to Windows Credential Manager. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX / Nano headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.',
     '系统密钥库 + AES-256-GCM': 'System keyring + AES-256-GCM',
     '本机 0600 密钥文件 + AES-256-GCM': 'local 0600 key file + AES-256-GCM',
     '本机加密存储': 'local encrypted storage',
@@ -414,7 +414,7 @@
     '仅在软件包缺失时安装。': 'Install only when the Remote Desktop package is missing.',
     '软件包': 'Package',
     '准备登录密钥环恢复': 'Prepare login keyring recovery',
-    '仅适用于已确认的 Orin NX / GNOME 42 无屏基线。': 'Only for a confirmed headless Orin NX / GNOME 42 baseline.',
+    '仅适用于已确认的 Orin NX / Nano / GNOME 42 无屏基线。': 'Only for a confirmed headless Orin NX / Nano / GNOME 42 baseline.',
     '登录凭据': 'Sign-in credentials',
     '配置虚拟显示': 'Configure virtual display',
     '仅适用于已确认的无屏基线，并可能重启图形会话。': 'Only for a confirmed headless baseline; may restart the graphical session.',
@@ -534,7 +534,7 @@
     [/^应用后台返回错误（HTTP (\d+)）。$/, (m) => 'The app backend returned an error (HTTP ' + m[1] + ').'],
     [/^无法打开项目主页，请在浏览器中访问 (.+)。$/, (m) => 'Couldn’t open the project page. Open ' + m[1] + ' in your browser.'],
     [/^无法打开浏览器，请手动访问 (.+)。$/, (m) => 'Couldn’t open the browser. Visit ' + m[1] + ' manually.'],
-    [/^保存后由(.+?)加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX 无屏适配另在设备 \/etc\/gnome-rdp\/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。$/, (m) => 'Saved passwords are encrypted in the private local data directory by ' + (EN[m[1]] || m[1]) + '; when connecting, only the backend passes them to FreeRDP over standard input, never on the command line. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.']
+    [/^保存后由(.+?)加密在本机私有数据目录；连接时仅由后台通过标准输入交给 FreeRDP，不出现在命令行中。自动准备会经 SSH 将账号密码用于设备 sudo 与 GNOME RDP；Jetson Orin NX \/ Nano 无屏适配另在设备 \/etc\/gnome-rdp\/keyring-password 保存仅 root 可读的登录密钥环密码副本，用于开机恢复 RDP 凭据。不保存密码仍可普通连接。$/, (m) => 'Saved passwords are encrypted in the private local data directory by ' + (EN[m[1]] || m[1]) + '; when connecting, only the backend passes them to FreeRDP over standard input, never on the command line. Automatic setup uses the account and password over SSH for sudo and GNOME RDP. The Jetson Orin NX / Nano headless adapter also keeps a root-only login keyring password copy at /etc/gnome-rdp/keyring-password to restore RDP credentials after boot. Regular connections work without saving a password.']
   ];
 
   let memoryLanguage = 'zh';

@@ -552,7 +552,7 @@ internal static class Program
             Check(!RemoteProvisioner.TryReadShellExitCode(new StringBuilder("__RH_other__:0\r\n"), marker).HasValue, "不匹配其他命令的标记");
         });
 
-        Run("Orin NX 无屏脚本只匹配原厂或受管 Xorg，并核对完整文件哈希", () =>
+        Run("Orin NX / Nano 无屏脚本只匹配原厂或受管 Xorg，并核对完整文件哈希", () =>
         {
             string xorg = HeadlessGnome42Scripts.NormalizeLf(HeadlessGnome42Scripts.XorgConfig) + "\n";
             string monitors = HeadlessGnome42Scripts.NormalizeLf(HeadlessGnome42Scripts.MonitorsConfig) + "\n";
@@ -567,10 +567,30 @@ internal static class Program
             Check(display.Contains(HeadlessGnome42Scripts.StockXorgSha256) && display.Contains(HeadlessGnome42Scripts.ManagedXorgSha256) && display.Contains("*) exit 72 ;;"), "root 脚本只接受已知原厂或受管 Xorg");
             Check(display.Contains("xorg.conf.orig") && display.Contains("monitors.xml.absent") && display.Contains("mktemp /etc/X11/.xorg.conf.rh.XXXXXX") && !display.Contains("<monitors version=\"2\">"), "root 脚本先留备份且不再写入用户可写目录");
             Check(layout.Contains("uid=\"$(id -u)\"") && layout.Contains("[ \"$uid\" = 1000 ]") && layout.Contains(HeadlessGnome42Scripts.ManagedMonitorsSha256) && layout.Contains("mv -f -- \"$tmp\" \"$monitors\"") && !layout.Contains("sudo") && !layout.Contains("systemctl"), "monitors 由桌面用户自行核验并安装");
-            Check(detect.Contains("Jetson Orin NX") && detect.Contains("version%%.*") && detect.Contains("key == \"WaylandEnable\"") && detect.Contains("wayland == \"false\"") && detect.Contains("listmonitors") && detect.Contains("unlock_present") && !detect.Contains("keyring_password"), "无屏检测识别型号、版本、自动登录、显示与密钥环状态");
+            Check(detect.Contains("grep -qaE 'Jetson Orin (NX|Nano)' /sys/firmware/devicetree/base/model; then jetson=1") && detect.Contains("version%%.*") && detect.Contains("key == \"WaylandEnable\"") && detect.Contains("wayland == \"false\"") && detect.Contains("listmonitors") && detect.Contains("unlock_present") && !detect.Contains("keyring_password"), "无屏检测识别 NX / Nano 型号、版本、自动登录、显示与密钥环状态");
+            Check(detect.Contains("GetConnectionUnixProcessID s org.freedesktop.secrets") && detect.IndexOf("GetConnectionUnixProcessID", StringComparison.Ordinal) < detect.IndexOf("get-property org.freedesktop.secrets", StringComparison.Ordinal) && detect.Contains("owner_pid=\"${owner#u }\"") && detect.Contains("case \"$owner_pid\" in"), "体检先无激活地确认 Secret Service 所有者，未就绪时不触发 D-Bus 启动");
         });
 
-        Run("Jetson AGX Thor 识别为常规 GNOME 路径，不触发 Orin NX 无屏改造", () =>
+        Run("Orin NX 与 Nano 共用受管分支，其他 Jetson 型号不误入", () =>
+        {
+            var model = new Regex("Jetson Orin (NX|Nano)", RegexOptions.CultureInvariant);
+            Check(model.IsMatch("NVIDIA Jetson Orin NX 16GB") && model.IsMatch("NVIDIA Jetson Orin Nano Engineering Reference Developer Kit Super"), "匹配 NX 与实际 Nano 设备树型号");
+            Check(!model.IsMatch("NVIDIA Jetson AGX Orin 64GB") && !model.IsMatch("NVIDIA Jetson AGX Thor T5000"), "不把 AGX Orin 或 Thor 当作受管无屏基线");
+            var found = new Dictionary<string, string>
+            {
+                ["os_family"] = "ubuntu", ["os_version"] = "22.04", ["desktop"] = "gnome", ["desktop_checked"] = "1",
+                ["installed"] = "1", ["grdctl"] = "1", ["tls_configured"] = "1", ["service_enabled"] = "1", ["service_active"] = "1", ["rdp_port"] = "1",
+                ["jetson"] = "1", ["thor"] = "0", ["grd_major"] = "42", ["xorg_running"] = "1", ["xorg_state"] = "stock", ["monitors_xml"] = "absent",
+                ["monitor_count"] = "0", ["keyring_locked"] = "1", ["unlock_present"] = "0",
+            };
+            ProvisionReport known = ProvisioningPlanner.Build(found, true);
+            Check(known.CanPrepare && known.IsSelected("display") && known.IsSelected("keyring") && !known.IsSelected("install"), "检测确认后的 Nano 无屏、锁定状态进入受管显示与密钥环计划");
+            found["xorg_state"] = "custom";
+            ProvisionReport unknown = ProvisioningPlanner.Build(found, true);
+            Check(!unknown.CanPrepare && !unknown.IsSelected("display") && !unknown.IsSelected("keyring"), "Nano 的未知显示基线仍被拒绝");
+        });
+
+        Run("Jetson AGX Thor 识别为常规 GNOME 路径，不触发 Orin 无屏改造", () =>
         {
             var orin = new Dictionary<string, string> { ["jetson"] = "1", ["thor"] = "0", ["grd_major"] = "42", ["xorg_running"] = "1" };
             Check(RemoteProvisioner.IsGnome42HeadlessCandidate(orin), "原 Orin NX / GNOME 42 / Xorg 条件保留");
@@ -582,10 +602,10 @@ internal static class Program
 
             string detect = RemoteProvisioner.BuildDetectScript();
             Check(detect.Contains("thor=0") && detect.Contains("grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1; fi") && detect.Contains("thor=%s") && detect.Contains("\"$jetson\" \"$thor\" \"$grd_major\""), "检测脚本独立报告 Thor，不改变 Orin 标志或输出中凭据字段");
-            Check(Regex.IsMatch("NVIDIA Jetson AGX Thor T5000 - AVerMedia D331", "Jetson( AGX)? Thor") && Regex.IsMatch("NVIDIA Jetson Thor", "Jetson( AGX)? Thor") && !Regex.IsMatch("NVIDIA Jetson Orin NX", "Jetson( AGX)? Thor"), "Thor 型号匹配同时覆盖 T5000 设备树字符串且不误认 Orin NX");
+            Check(Regex.IsMatch("NVIDIA Jetson AGX Thor T5000 - AVerMedia D331", "Jetson( AGX)? Thor") && Regex.IsMatch("NVIDIA Jetson Thor", "Jetson( AGX)? Thor") && !Regex.IsMatch("NVIDIA Jetson Orin NX", "Jetson( AGX)? Thor") && !Regex.IsMatch("NVIDIA Jetson Orin Nano Engineering Reference Developer Kit Super", "Jetson( AGX)? Thor"), "Thor 型号匹配同时覆盖 T5000 设备树字符串且不误认 Orin NX / Nano");
         });
 
-        Run("Orin NX 开机密钥环恢复只接受受管组件，凭据从终端而非参数读取", () =>
+        Run("Orin NX / Nano 开机等待真实密钥环所有者并安全升级受管组件", () =>
         {
             string unit = HeadlessGnome42Scripts.BuildUnit(1000);
             string install = HeadlessGnome42Scripts.BuildInstallKeyring(1000);
@@ -594,7 +614,14 @@ internal static class Program
             Check(install.IndexOf("IFS= read -r -s keyring_password", StringComparison.Ordinal) < install.IndexOf("[ -n \"$keyring_password\" ]", StringComparison.Ordinal) && install.Contains("unset keyring_password") && !install.Contains("set -x") && !install.Contains("sys.argv"), "密码在终端关闭回显后读入并在退出时清除");
             Check(install.Contains("cmp -s \"$tmp/helper\" \"$helper\"") && install.Contains("cmp -s \"$tmp/unit\" \"$unit\"") && install.Contains("\"$(stat -c '%u:%a' \"$secret_dir\")\" = \"0:700\"") && install.Contains("\"$(stat -c '%u:%a' \"$secret\")\" = \"0:600\"") && install.Contains("else\n  exit 61"), "部分或未知密钥环组件拒绝覆盖");
             Check(install.Contains("rollback_fresh") && install.Contains("if [ \"$fresh\" = 1 ]; then rollback_fresh; fi") && install.Contains("systemctl enable gnome-rdp-keyring-unlock.service") && install.Contains("systemctl daemon-reload"), "首次安装失败可回滚且恢复组件可开机启动");
+            Check(install.Contains("LegacyKeyring") == false && install.Contains("a2bde9c28e0f746d914818ec4ab810e19be3e983e6dd06391df5568f25fff4ab") && install.Contains("1d8d7688a53125f22e63c8d830f3aed7e76a426c9160911b61e406ff7ed0bb0e") && install.Contains("cp -p -- \"$helper\" \"$tmp/previous-helper\"") && install.Contains("rollback_upgrade"), "升级仅匹配上一版已知指纹，保留根密钥并在失败时恢复旧组件");
+            Check(!install.Contains("keyring-password\"/") && install.Contains("\"$(stat -c '%u:%g:%a' \"$unit\")\" = \"0:0:644\"") && install.Contains("\"$(stat -c '%u:%g:%a' \"$helper\")\" = \"0:0:755\""), "升级前校验受管文件非链接、所有者和权限，不读取或重写已有密钥");
             Check(HeadlessGnome42Scripts.KeyringHelper.Contains("os.environ[\"CREDENTIALS_DIRECTORY\"]") && HeadlessGnome42Scripts.KeyringHelper.Contains("SO_PEERCRED") && !HeadlessGnome42Scripts.KeyringHelper.Contains("sys.argv"), "helper 从临时凭据目录读取密码并核对密钥环服务身份");
+            string helper = HeadlessGnome42Scripts.KeyringHelper;
+            int loop = helper.IndexOf("while True:", StringComparison.Ordinal);
+            Check(helper.Contains("GetConnectionUnixProcessID") && helper.Contains("service_pid = service_owner()") && helper.IndexOf("if service_pid is not None and unlocked()", loop, StringComparison.Ordinal) > loop && !helper.Contains("busctl + [\"status\""), "先以不激活服务的方式确认 D-Bus 所有者，再查询或解锁密钥环");
+            Check(helper.Contains("if pid == service_pid:") && helper.Contains("if accepted and unlocked():") && helper.Contains("time.monotonic() + 90"), "只有控制套接字对端与真实服务所有者一致才发送密码并确认解锁");
+            Check(unit.Contains("TimeoutStartSec=120s"), "启动超时覆盖等待登录会话、解锁及刷新远程桌面");
             bool badUid = false;
             try { HeadlessGnome42Scripts.BuildInstallKeyring(-1); } catch (ArgumentOutOfRangeException) { badUid = true; }
             Check(badUid, "非法 uid 被生成器拒绝");
