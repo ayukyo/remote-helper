@@ -53,6 +53,11 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       ...(options.records || [])
     ]
   };
+  if (options.aliases) {
+    for (const record of store.records) {
+      if (Object.prototype.hasOwnProperty.call(options.aliases, record.id)) record.alias = options.aliases[record.id];
+    }
+  }
   window.__mock = store;
   const clone = v => JSON.parse(JSON.stringify(v));
   const commandFor = record => {
@@ -544,8 +549,6 @@ async function main() {
   });
 
   await scenario('卡片名称：中英文短长别名完整显示，工具条不遮挡名称、标签或卡片操作', async open => {
-    const c = await open();
-    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'alias cards');
     const aliases = {
       'seed-orin-nx': 'Nano-顺德',
       'seed-perception': '研发中心 Orin NX · 感知算法验证机',
@@ -553,17 +556,15 @@ async function main() {
       'seed-agx-eval': 'Jetson AGX Orin / Perception Lab',
       'seed-usb-direct': 'USB 直连备份机（二楼实验室）'
     };
-    const applyAliases = () => ev(c, `(() => {
-      const names = ${JSON.stringify(aliases)};
-      for (const [id, name] of Object.entries(names)) document.querySelector('.card[data-id="' + id + '"] .card-alias').textContent = name;
-      return true;
-    })()`);
+    // 别名来自后台记录，让真实渲染负责编码和后续状态刷新；直接改 DOM
+    // 会被定时状态探测的合法重绘覆盖，不能稳定测到界面布局。
+    const c = await open({ mockOptions: { aliases } });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5 && Array.from(document.querySelectorAll('#grid .card')).every(card => card.querySelector('.card-alias').textContent === ${JSON.stringify(aliases)}[card.dataset.id])`, 'alias cards');
     for (const width of [1406, 760, 720]) {
       await c.send('Emulation.setDeviceMetricsOverride', { width, height: 903, deviceScaleFactor: 1, mobile: false });
       await waitMs(c, 100);
       for (const lang of ['zh', 'en']) {
         await switchLanguage(c, lang);
-        await applyAliases();
         await waitMs(c, 40);
         const layout = await ev(c, `(() => {
           const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
