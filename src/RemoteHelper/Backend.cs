@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.15.2";
+    public const string AppVersion = "1.15.3";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -568,44 +568,63 @@ public sealed class Backend
 
     private Record ConnectRecord(string id)
     {
-        Record record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
-        string remote = FormatRemoteTarget(record.Host, record.Port);
-        string target = CredentialTarget(record);
+        Record snapshot;
+        string remote;
+        string target;
         string? password = null;
-        if (!string.IsNullOrEmpty(record.PasswordProtected)) password = UnprotectSecret(record.PasswordProtected);
+        lock (_gate)
+        {
+            // 写本机凭据和启动 mstsc 可能同步切回界面线程。这里只取一份快照，
+            // 让自动准备的后台线程在等待界面时能够继续响应状态查询。
+            snapshot = (Find(id) ?? throw new KeyNotFoundException("找不到这条连接。")).Clone();
+            remote = FormatRemoteTarget(snapshot.Host, snapshot.Port);
+            target = CredentialTarget(snapshot);
+            if (!string.IsNullOrEmpty(snapshot.PasswordProtected)) password = UnprotectSecret(snapshot.PasswordProtected);
+        }
         bool wroteCredential = false;
         try
         {
             if (!string.IsNullOrEmpty(password))
             {
-                if (_desktopWake is not null && !string.IsNullOrWhiteSpace(record.Username))
+                if (_desktopWake is not null && !string.IsNullOrWhiteSpace(snapshot.Username))
                 {
-                    RdpWakeResult wake = _desktopWake.TryWake(record.Host, record.Username, password);
-                    Log("RDP_WAKE host=" + record.Host + " outcome=" + wake.Outcome);
+                    RdpWakeResult wake = _desktopWake.TryWake(snapshot.Host, snapshot.Username, password);
+                    Log("RDP_WAKE host=" + snapshot.Host + " outcome=" + wake.Outcome);
                 }
-                _credentialWriter(target, record.Username, password);
+                _credentialWriter(target, snapshot.Username, password);
                 wroteCredential = true;
             }
             _launcher(remote);
         }
         catch
         {
-            if (wroteCredential && !record.CredentialDeployed) TryCleanup(_credentialCleaner, target);
+            if (wroteCredential && !snapshot.CredentialDeployed) TryCleanup(_credentialCleaner, target);
             throw;
         }
         finally
         {
             password = null;
         }
-        if (wroteCredential)
+        lock (_gate)
         {
-            record.CredentialDeployed = true;
-            record.CredentialTarget = target;
+            Record record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
+            if (!string.Equals(record.Host, snapshot.Host, StringComparison.Ordinal) || record.Port != snapshot.Port ||
+                !string.Equals(record.Username, snapshot.Username, StringComparison.Ordinal) ||
+                !string.Equals(record.PasswordProtected, snapshot.PasswordProtected, StringComparison.Ordinal))
+            {
+                if (wroteCredential && !snapshot.CredentialDeployed) TryCleanup(_credentialCleaner, target);
+                throw new ProvisionException("RECORD_CHANGED", "连接信息已发生变化，未保存本次连接结果。");
+            }
+            if (wroteCredential)
+            {
+                record.CredentialDeployed = true;
+                record.CredentialTarget = target;
+            }
+            record.LastConnectedAt = NowMs();
+            record.UseCount++;
+            SaveState(_state);
+            return record.Clone();
         }
-        record.LastConnectedAt = NowMs();
-        record.UseCount++;
-        SaveState(_state);
-        return record;
     }
 
     private static bool IsTerminal(PrepareJob job) => job.Status is "succeeded" or "failed";
@@ -725,23 +744,24 @@ public sealed class Backend
             request = null!;
 
             UpdatePrepareProgress(job, outcome.Stage, outcome.Message);
-            Dictionary<string, object?> launch;
             lock (_gate)
             {
                 Record record = Find(job.RecordId) ?? throw new ProvisionException("RECORD_CHANGED", "这条连接已不存在，未启动远程桌面。");
                 if (!record.AutoPrepare || !string.Equals(record.Host, job.Host, StringComparison.Ordinal) || record.Port != job.Port)
                     throw new ProvisionException("RECORD_CHANGED", "连接信息已发生变化，未启动远程桌面。");
-                Record connected = ConnectRecord(record.Id);
-                string remote = FormatRemoteTarget(connected.Host, connected.Port);
-                launch = new Dictionary<string, object?>
-                {
-                    ["record"] = PublicRecord(connected),
-                    ["command"] = "mstsc /v:" + remote,
-                    ["target"] = remote,
-                };
-                Log("PREPARE succeeded job=" + job.Id + " record=" + job.RecordId + " target=" + remote +
-                    " alreadyReady=" + outcome.AlreadyReady.ToString() + " changed=" + outcome.Changed.ToString());
             }
+            // ConnectRecord 在锁外写凭据并启动 RDP，避免界面线程等待 _gate 时
+            // 与后台的同步 Invoke 相互等待。活动准备任务仍会阻止编辑或删除记录。
+            Record connected = ConnectRecord(job.RecordId);
+            string remote = FormatRemoteTarget(connected.Host, connected.Port);
+            var launch = new Dictionary<string, object?>
+            {
+                ["record"] = PublicRecord(connected),
+                ["command"] = "mstsc /v:" + remote,
+                ["target"] = remote,
+            };
+            Log("PREPARE succeeded job=" + job.Id + " record=" + job.RecordId + " target=" + remote +
+                " alreadyReady=" + outcome.AlreadyReady.ToString() + " changed=" + outcome.Changed.ToString());
             CompletePrepare(job, outcome, launch);
         }
         catch (ProvisionException ex)

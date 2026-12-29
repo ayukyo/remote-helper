@@ -529,6 +529,43 @@ internal static class Program
             Check(launches.SequenceEqual(new[] { "ready.example:3389" }) && writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "已有监听仍需要启动且启动成功才计数");
         });
 
+        Run("自动准备启动远程桌面时不持有记录锁，界面状态查询无需等待启动回调", () =>
+        {
+            string dir = NewDir();
+            var writes = new List<string>();
+            var launches = new List<string>();
+            var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string jobId = "";
+            bool queryFinishedDuringLaunch = false;
+            int queryStatus = 0;
+            var fake = new ScriptedPreparer();
+            fake.Handler = async (_, _, _, _) =>
+            {
+                started.TrySetResult(true);
+                await release.Task.ConfigureAwait(false);
+                return new PrepareOutcome("verify", "远程桌面已就绪，无需修改设备", true, false, false, false, false);
+            };
+            Backend backend = null!;
+            backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (t, _, _) => writes.Add(t), remote =>
+            {
+                // 真实宿主在启动回调里同步 Invoke 到界面线程；界面轮询需要能取得记录锁。
+                Task<ApiResponse> query = Task.Run(() => Req(backend, "GET", "/api/prepares/" + jobId));
+                queryFinishedDuringLaunch = query.Wait(3000);
+                if (queryFinishedDuringLaunch) queryStatus = query.Result.Status;
+                launches.Add(remote);
+                return 77;
+            }, _ => { }, tcpProbe: (_, _, _) => Task.FromResult(false), preparer: fake);
+            string id = Id(Add(backend, "{\"host\":\"ready.example\",\"username\":\"u\",\"password\":\"pw\",\"autoPrepare\":true}"));
+            jobId = ConnectAuto(backend, id);
+            Check(started.Task.Wait(5000), "后台正在执行准备");
+            release.SetResult(true);
+            JsonElement done = WaitForJob(backend, jobId, 10000);
+            Check(queryFinishedDuringLaunch && queryStatus == 200, "RDP 启动回调等待期间，界面仍能查询准备状态", "完成=" + queryFinishedDuringLaunch + " 状态=" + queryStatus);
+            Check(done.GetProperty("status").GetString() == "succeeded" && done.GetProperty("launch").GetProperty("target").GetString() == "ready.example:3389", "状态查询完成后仍正确报告启动成功", done.GetRawText());
+            Check(writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && launches.SequenceEqual(new[] { "ready.example:3389" }), "成功路径只写凭据一次并启动一次");
+        });
+
         Run("PTY 标记解析：忽略横幅与命令回显，跨数据块读取真实退出码", () =>
         {
             const string id = "c0ffee42";

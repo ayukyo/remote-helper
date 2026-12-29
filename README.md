@@ -25,7 +25,7 @@
 
 ## 快速开始
 
-当前版本 **1.15.2**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
+当前版本 **1.15.3**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版修复自动准备成功后启动远程桌面时，后台连接与界面状态查询互等的问题。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。
@@ -105,6 +105,8 @@ tar -xzf RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 
 > **安全提示**：自动准备会修改目标软件、远程登录配置或图形会话，Orin NX / Nano 无屏分支还会保存仅 root 可读的登录密钥环密码副本。它可能部分完成后失败，没有自动卸载或跨阶段事务回滚。仅在已授权且可恢复的设备上使用，先阅读 [配置边界与恢复说明](docs/verification.md#自动准备的边界与恢复)。
 
+Windows 客户端在自动准备成功后先释放记录锁，再执行本机凭据写入和原生客户端启动，因此界面可继续查询准备进度。首次连接仍由 Windows 决定是否显示自签名 RDP 证书确认；本工具不自动信任证书或关闭 TLS 校验，Linux FreeRDP 继续使用 `/cert:tofu`。
+
 完整历史验证环境、覆盖范围与尚未验证的边界见 [验证与已知限制](docs/verification.md)。
 
 ## 数据与安全
@@ -132,7 +134,7 @@ cd linux; python3 -m unittest discover -s tests -v; python3 tools/build_release.
 
 `npm run test:shots` 用生产前端重新生成文档截图：`tests/app-ui-smoke.mjs` 产出主工作台各状态，`tests/ssh-workspace-shot.mjs` 产出 SSH 工作台。截图使用隔离演示数据，不代表真实连接。
 
-本版本自动化：Windows 原生后台默认 **92** 项（设置显式真机开关后另含真实设备用例）、正式前端 **50** 项、共享核心 **8** 项、SSH 工作台真实截图脚本、三套早期原型、Linux 后端 **145** 项（其中可选真机会话用例默认跳过）；真实设备与界面人工验证单独记录在 [验证文档](docs/verification.md)。仅查看 EXE 成品并无需构建时不用安装上述开发依赖。
+本版本自动化：Windows 原生后台默认 **93** 项（设置显式真机开关后另含真实设备用例）、正式前端 **50** 项、共享核心 **8** 项、SSH 工作台真实截图脚本、三套早期原型、Linux 后端 **145** 项（其中可选真机会话用例默认跳过）；真实设备与界面人工验证单独记录在 [验证文档](docs/verification.md)。仅查看 EXE 成品并无需构建时不用安装上述开发依赖。
 
 推送到 `main` 会触发 [构建流程](.github/workflows/build.yml)：Linux 与 Windows 测试、发布前产物一致性检查、Linux 便携归档、Windows 单文件 EXE；全部通过后按两端一致版本号创建或更新 Release。Release 正文来自经过检查的 [发布说明](docs/release-notes.md)，不再内联在流水线中。每次发布必须同步 README、GitHub 仓库描述、Release 说明、截图与截图清单；规则见 [AGENTS.md](AGENTS.md)，检查器为 `scripts/release-gate.mjs`。请以通过测试的正式 Release 产物为准。
 
