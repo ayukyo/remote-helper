@@ -562,7 +562,7 @@
   function discoveryTitle(candidate) {
     const titles = {
       'rk3576': 'RK3576 设备', 'rk-other': 'Rockchip 设备', 'adb-pending': 'ADB 设备', 'adb-other': 'ADB 设备',
-      'nvidia-usb': 'NVIDIA USB 设备', 'orin-usb': 'NVIDIA USB 设备', 'usb-rdp': 'USB 网络设备', 'usb-network': 'USB 网络设备'
+      'nvidia-usb': 'NVIDIA USB 设备', 'orin-usb': 'NVIDIA Orin USB 设备', 'usb-rdp': 'USB 网络设备', 'usb-network': 'USB 网络设备'
     };
     return tr(titles[candidate.device_type] || (candidate.kind === 'adb-vnc' ? 'ADB 设备' : 'USB 网络设备'));
   }
@@ -1929,7 +1929,7 @@
     if (discovery.open) {
       if (e.key === 'Escape') { e.preventDefault(); closeDiscovery(true); return; }
       if (e.key === 'Tab') {
-        const items = Array.from(discover.layer.querySelectorAll('button:not([disabled]), summary'));
+        const items = Array.from(discover.layer.querySelectorAll('input:not([disabled]), button:not([disabled]), summary'));
         const i = items.indexOf(document.activeElement);
         const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
         e.preventDefault();

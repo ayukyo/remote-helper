@@ -43,6 +43,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
     discovery: { devices: [], warnings: [] }, discoveryCalls: 0, failDiscovery: null, discoveryDelay: 0,
+    lanCalls: 0, lanDelay: 0, failLan: null, lanDevice: null,
     records: [
       { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true, hasPassword: true, lastConnectedAt: now - 8 * minute, createdAt: now - 9 * day },
       { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
@@ -236,6 +237,18 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       if (store.failDiscovery) return fail(store.failDiscovery.status || 500, store.failDiscovery.code || 'DISCOVERY_FAILED', store.failDiscovery.message || 'USB 设备探索失败，请检查 USB 连接后重试。');
       if (store.discoveryDelay) await new Promise(resolve => setTimeout(resolve, store.discoveryDelay));
       return reply(200, { ok: true, ...clone(store.discovery) });
+    }
+    if (method === 'POST' && url === '/api/usb-lan-address') {
+      store.lanCalls++;
+      if (store.lanDelay) await new Promise(resolve => setTimeout(resolve, store.lanDelay));
+      if (store.failLan) return fail(store.failLan.status || 502, store.failLan.code || 'USB_LAN_UNAVAILABLE', store.failLan.message || '无法通过 USB 连接设备（模拟）。');
+      const device = store.lanDevice || {
+        id: 'usb-net:' + body.gateway, transport: 'usb-network', kind: 'rdp', device_type: 'nvidia-usb',
+        usbHost: body.gateway, host: '10.9.150.47', address: '10.9.150.47', port: 3389,
+        available: true, reachable: true, status: 'ready', suggested_alias: 'NVIDIA USB 设备',
+        note: 'wlan0 · 10.9.150.47/24 · 默认路由'
+      };
+      return reply(200, { ok: true, device: clone(device) });
     }
     if (method === 'POST' && url === '/api/open-project') {
       if (store.failOpen) return fail(500, 'OPEN_FAILED', '无法打开项目主页，请在浏览器中访问 https://github.com/ayukyo/remote-helper。');
@@ -1258,6 +1271,197 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('#f-password').value"), '');
     assert.equal(await ev(c, "window.__mock.records.length"), 5, 'RDP 仅预填/保存草稿，不创建记录');
     await ev(c, "localStorage.removeItem('remote-helper.language')");
+  });
+
+  await scenario('USB 局域网地址：读取后仅用局域网 IP 创建卡片，临时 SSH 凭据不留存', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const pending = {
+      id: 'usb-net:192.168.55.1', transport: 'usb-network', kind: 'rdp', device_type: 'nvidia-usb',
+      usbHost: '192.168.55.1', host: '', address: '', port: 3389,
+      available: false, reachable: false, status: 'lan-address-required', suggested_alias: 'NVIDIA USB 设备', note: ''
+    };
+    await ev(c, 'window.__mock.discovery = ' + JSON.stringify({ devices: [pending], warnings: [] }) + '; true');
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelectorAll('#discover-body .discover-item').length === 1`, 'unresolved NVIDIA USB peer');
+    assert.equal(await text(c, '.discover-item .discover-badge'), '需读取地址');
+    assert.equal(await text(c, '.discover-item .discover-title'), 'NVIDIA USB 设备');
+    assert.equal(await text(c, '.discover-item .discover-address code'), '读取后显示');
+    assert.match(await text(c, '.discover-item .discover-hint'), /USB 直连地址不是局域网地址/);
+    assert.equal(await text(c, '.discover-item [data-discovery-action]'), '读取局域网地址');
+    assert.equal(await count(c, '.discover-item .discover-action.create'), 1, '未读取地址时不能直接创建卡片');
+    assert.equal(await count(c, '#discover-lan-form'), 0, '先选择读取，避免要求每个设备都输入 SSH 登录');
+
+    await click(c, '.discover-item [data-discovery-action="lan"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form') !== null`, 'LAN lookup form');
+    assert.equal(await activeId(c), 'discover-lan-user', '打开表单后聚焦 SSH 用户名');
+    assert.equal(await ev(c, "document.querySelector('#discover-lan-pass').type"), 'password');
+    assert.equal(await ev(c, "document.querySelector('#discover-lan-pass').value"), '');
+    assert.equal(await ev(c, "document.querySelector('#discover-lan-form').autocomplete"), 'off');
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('.discover-lan-error') !== null`, 'empty credential validation');
+    assert.match(await text(c, '.discover-lan-error'), /请输入这台设备的用户名和密码/);
+    assert.equal(await ev(c, 'window.__mock.lanCalls'), 0, '空输入不请求 SSH');
+    assert.equal(await count(c, '#discover-lan-form'), 1, '校验失败保留表单供重试');
+
+    const usbPassword = 'synthetic-usb-only-secret';
+    await ev(c, 'window.__mock.lanDelay = 180; true');
+    await setInput(c, '#discover-lan-user', '  orbbec  ');
+    await setInput(c, '#discover-lan-pass', usbPassword);
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form')?.getAttribute('aria-busy') === 'true'`, 'LAN lookup in progress');
+    assert.equal(await ev(c, "document.querySelector('#discover-lan-form input').disabled"), true);
+    assert.equal(await count(c, '#discover-lan-form input:not([disabled]), #discover-lan-form button:not([disabled])'), 0, '读取中锁定表单');
+    assert.equal(await text(c, '#discover-lan-form button[type="submit"]'), '正在读取…');
+    assert.equal(await ev(c, `document.querySelector('#discover-layer').innerHTML.includes(${q(usbPassword)})`), false, '请求中不保留密码明文于页面');
+    await waitFor(c, `document.querySelector('.discover-item .discover-badge')?.textContent.trim() === '可创建'`, 'resolved LAN ready state');
+    assert.equal(await count(c, '#discover-lan-form'), 0, '成功后收起表单');
+    assert.equal(await text(c, '.discover-item .discover-title'), 'NVIDIA USB 设备');
+    assert.equal(await text(c, '.discover-item .discover-address code'), '10.9.150.47', '取代 USB 网关显示设备局域网 IP');
+    assert.equal(await text(c, '.discover-item .discover-action'), '预填创建卡片');
+    assert.equal(await ev(c, "document.querySelector('.discover-item').dataset.deviceStatus"), 'ready');
+    assert.match(await text(c, '.discover-item .discover-note'), /wlan0/);
+    const lanCalls = (await calls(c)).filter(x => x.url === '/api/usb-lan-address');
+    assert.equal(lanCalls.length, 1, '一次提交只读取一次');
+    assert.equal(lanCalls[0].method, 'POST');
+    assert.equal(lanCalls[0].token, TOKEN);
+    assert.deepEqual(lanCalls[0].body, { gateway: '192.168.55.1', username: 'orbbec', password: usbPassword }, '使用 USB 网关作为临时 SSH 通道');
+    assert.equal(await ev(c, `document.querySelector('#discover-layer').innerHTML.includes(${q(usbPassword)})`), false);
+    assert.equal(await ev(c, `JSON.stringify(window.__mock.records).includes(${q(usbPassword)})`), false, '读取地址不改写连接库');
+    assert.equal(await ev(c, `JSON.stringify(localStorage).includes(${q(usbPassword)}) || JSON.stringify(sessionStorage).includes(${q(usbPassword)})`), false);
+    assert.equal(await ev(c, 'window.__mock.records.length'), 5);
+    assert.equal(await ev(c, "window.__mock.calls.some(x => /\\/connect$/.test(x.url))"), false, '读取地址不自动连接');
+
+    await click(c, '.discover-item [data-discovery-action="create"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'prefill resolved LAN card');
+    assert.equal(await ev(c, "document.querySelector('#f-address').value"), '10.9.150.47:3389', '连接目标为局域网 IP，绝非 USB 网关');
+    assert.equal(await ev(c, "document.querySelector('#f-port').value"), '3389');
+    assert.equal(await ev(c, "document.querySelector('#f-alias').value"), 'NVIDIA USB 设备');
+    assert.equal(await ev(c, "document.querySelector('#f-user').value === '' || document.querySelector('#f-user').value === 'Administrator'"), true, '临时 SSH 用户名不预填为 RDP 用户名');
+    assert.equal(await ev(c, "document.querySelector('#f-user').value.includes('orbbec')"), false);
+    assert.equal(await ev(c, `document.querySelector('#overlay').innerHTML.includes(${q(usbPassword)})`), false);
+    assert.equal(await ev(c, "document.querySelector('#f-password').value"), '');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'resolved card saved');
+    const created = (await calls(c)).filter(x => x.url === '/api/records' && x.method === 'POST').pop();
+    assert.deepEqual(created.body, { kind: 'rdp', host: '10.9.150.47', port: 3389, alias: 'NVIDIA USB 设备', username: '', password: '', group: '未分组', autoPrepare: false });
+    assert.equal(await ev(c, 'window.__mock.records.length'), 6);
+    assert.equal(await ev(c, "window.__mock.records[5].hasPassword"), false, '读取地址的 SSH 密码不成为卡片密码');
+  });
+
+  await scenario('USB 局域网地址：失败重试、键盘、竞态、取消和英文界面', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const pending = {
+      id: 'usb-net:192.168.55.1', transport: 'usb-network', kind: 'rdp', device_type: 'nvidia-usb',
+      usbHost: '192.168.55.1', host: '', address: '', port: 3389,
+      available: false, reachable: false, status: 'lan-address-required', suggested_alias: 'NVIDIA USB 设备', note: ''
+    };
+    const discovery = { devices: [pending], warnings: [] };
+    await ev(c, 'window.__mock.discovery = ' + JSON.stringify(discovery) + '; true');
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelectorAll('#discover-body .discover-item').length === 1`, 'pending row');
+    await click(c, '.discover-item [data-discovery-action="lan"]');
+    await waitFor(c, `document.activeElement.id === 'discover-lan-user'`, 'LAN form focus');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'discover-lan-pass', 'Tab 从用户名进入密码，不跳过输入框');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await ev(c, "document.activeElement.dataset.discoveryAction"), 'lan-cancel', '继续 Tab 进入取消按钮');
+    await pressKey(c, 'Tab', 'Tab', 9, 8);
+    assert.equal(await activeId(c), 'discover-lan-pass', 'Shift+Tab 返回密码框');
+    await pressKey(c, 'Tab', 'Tab', 9, 8);
+    assert.equal(await activeId(c), 'discover-lan-user');
+
+    const badPassword = 'wrong-synthetic-usb-password';
+    const goodPassword = 'synthetic-usb-password-for-retry';
+    await ev(c, `window.__mock.failLan = { status: 422, code: 'USB_LOGIN_FAILED', message: '无法登录 USB 设备，请检查这台设备的用户名和密码。' }; window.__mock.lanDelay = 100; true`);
+    await setInput(c, '#discover-lan-user', 'orbbec');
+    await setInput(c, '#discover-lan-pass', badPassword);
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('.discover-lan-error') !== null`, 'LAN login error');
+    assert.match(await text(c, '.discover-lan-error'), /无法登录 USB 设备/);
+    assert.equal(await text(c, '.discover-item .discover-badge'), '需读取地址', '失败不伪造可用地址或卡片');
+    assert.equal(await ev(c, 'window.__mock.lanCalls'), 1);
+    assert.equal(await ev(c, 'window.__mock.records.length'), 5);
+    assert.equal(await ev(c, `document.querySelector('#discover-lan-pass').value === ''`), true, '失败重试前清除密码输入');
+    assert.equal(await ev(c, "document.querySelector('#discover-lan-user').value"), 'orbbec', '失败后保留用户名方便重试');
+    assert.equal(await ev(c, `document.querySelector('#discover-layer').innerHTML.includes(${q(badPassword)})`), false);
+
+    await ev(c, 'window.__mock.failLan = null; true');
+    await setInput(c, '#discover-lan-pass', goodPassword);
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('.discover-item .discover-badge')?.textContent.trim() === '可创建'`, 'retry succeeds');
+    assert.equal(await ev(c, 'window.__mock.lanCalls'), 2, '手动重试仅再发一次');
+    assert.equal(await text(c, '.discover-item .discover-address code'), '10.9.150.47');
+    assert.equal(await ev(c, `JSON.stringify(window.__mock.records).includes(${q(goodPassword)})`), false);
+
+    // 重新扫描得到未解析设备后，在一次慢查询途中再次扫描；旧查询的回包不得覆盖新扫描。
+    await ev(c, 'window.__mock.discovery = ' + JSON.stringify(discovery) + '; window.__mock.lanDelay = 180; true');
+    await click(c, '#discover-rescan');
+    await waitFor(c, `document.querySelector('.discover-item .discover-badge')?.textContent.trim() === '需读取地址'`, 'pending row after rescan');
+    await click(c, '.discover-item [data-discovery-action="lan"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form') !== null`, 'form again');
+    await click(c, '[data-discovery-action="lan-cancel"]');
+    assert.equal(await count(c, '#discover-lan-form'), 0, '未读取时可取消');
+    assert.equal(await count(c, '.discover-item'), 1, '取消只收起表单，不丢弃扫描结果');
+    await click(c, '.discover-item [data-discovery-action="lan"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form') !== null`, 'form reopened');
+    await setInput(c, '#discover-lan-user', 'orbbec');
+    await setInput(c, '#discover-lan-pass', goodPassword);
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form')?.getAttribute('aria-busy') === 'true'`, 'slow LAN query');
+    assert.equal(await ev(c, "document.querySelector('#discover-rescan').disabled"), false, '地址读取不锁死重新扫描');
+    await click(c, '#discover-rescan');
+    await waitFor(c, `document.querySelector('.discover-item .discover-badge')?.textContent.trim() === '需读取地址' && document.querySelector('#discover-lan-form') === null`, 'rescan cleared old lookup');
+    await waitMs(c, 250);
+    assert.equal(await text(c, '.discover-item .discover-badge'), '需读取地址', '过期成功回包被忽略');
+    assert.equal(await text(c, '.discover-item .discover-address code'), '读取后显示');
+    assert.equal(await count(c, '#discover-lan-form'), 0);
+    assert.equal(await ev(c, 'window.__mock.records.length'), 5);
+
+    // 英文界面包含新表单与错误提示，设备原样备注不参与翻译。
+    await ev(c, 'window.__mock.lanDelay = 0; window.__mock.failLan = { status: 502, code: "USB_LAN_UNAVAILABLE", message: "无法通过 USB 连接设备，请检查数据线和设备状态后重试。" }; true');
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '.discover-item .discover-badge'), 'Address needed');
+    assert.equal(await text(c, '.discover-item .discover-action'), 'Read LAN address');
+    assert.match(await text(c, '.discover-item .discover-hint'), /direct USB address is not a LAN address/);
+    await click(c, '.discover-item [data-discovery-action="lan"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form') !== null`, 'English LAN form');
+    assert.match(await text(c, '.discover-lan-form'), /Read the NVIDIA USB device’s LAN address/);
+    assert.deepEqual(await untranslated(c), [], '英文读取地址表单没有遗漏中文');
+    await setInput(c, '#discover-lan-user', 'orbbec');
+    await setInput(c, '#discover-lan-pass', badPassword);
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('.discover-lan-error') !== null`, 'English LAN error');
+    assert.match(await text(c, '.discover-lan-error'), /Could not reach the device over USB/);
+    assert.equal(await text(c, '.discover-item .discover-badge'), 'Address needed');
+    assert.deepEqual(await untranslated(c), [], '英文读取失败提示没有遗漏中文');
+    await ev(c, "localStorage.removeItem('remote-helper.language')");
+  });
+
+  await scenario('USB 局域网地址：会话失效时关闭探索并提示重新加载', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const pending = {
+      id: 'usb-net:192.168.55.1', transport: 'usb-network', kind: 'rdp', device_type: 'nvidia-usb',
+      usbHost: '192.168.55.1', host: '', address: '', port: 3389,
+      available: false, reachable: false, status: 'lan-address-required', suggested_alias: 'NVIDIA USB 设备', note: ''
+    };
+    await ev(c, 'window.__mock.discovery = ' + JSON.stringify({ devices: [pending], warnings: [] }) + `; window.__mock.failLan = { status: 401, code: 'UNAUTHORIZED', message: '会话令牌无效，请重新运行 RemoteHelper.exe。' }; true`);
+    await click(c, '#usb-discover-btn');
+    await waitFor(c, `document.querySelector('#discover-lan-form') === null && document.querySelector('.discover-item [data-discovery-action="lan"]') !== null`, 'pending after scan');
+    await click(c, '.discover-item [data-discovery-action="lan"]');
+    await waitFor(c, `document.querySelector('#discover-lan-form') !== null`, 'LAN form');
+    await setInput(c, '#discover-lan-user', 'orbbec');
+    await setInput(c, '#discover-lan-pass', 'synthetic-usb-session-password');
+    await click(c, '#discover-lan-form button[type="submit"]');
+    await waitFor(c, `document.querySelector('#fatal-dialog') !== null`, 'fatal session dialog');
+    assert.equal(await ev(c, "document.querySelector('#discover-layer').classList.contains('open')"), false, '失效后关闭探索，避免继续提交临时凭据');
+    assert.match(await text(c, '#fatal-dialog'), /连接会话已失效/);
+    assert.match(await text(c, '#fatal-dialog'), /会话令牌无效/);
+    assert.equal(await count(c, '#fatal-reload'), 1);
+    assert.equal(await ev(c, 'window.__mock.records.length'), 5);
+    assert.equal(await ev(c, `JSON.stringify(window.__mock.records).includes('synthetic-usb-session-password')`), false);
   });
 
   await scenario('关闭入口：卡片底部仅保留关于，不提供重复的退出应用按钮', async open => {

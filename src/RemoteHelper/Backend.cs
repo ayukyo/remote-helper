@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.14.3";
+    public const string AppVersion = "1.15.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -113,7 +113,7 @@ public sealed class Backend
     private readonly object _updateGate = new();
     private readonly string _token;
     private readonly Action<string, string, string> _credentialWriter;
-    private readonly Func<string, int> _launcher;
+    private Func<string, int> _launcher;
     private readonly RdpDesktopWake? _desktopWake;
     private readonly Action<string> _credentialCleaner;
     private readonly Func<string, int, CancellationToken, Task<bool>> _tcpProbe;
@@ -131,6 +131,9 @@ public sealed class Backend
         get => _sshWorkspace.Opener;
         set => _sshWorkspace.Opener = value;
     }
+    // 界面实例可把启动动作切回 UI 线程；后台测试和未接入窗口的应用仍使用默认启动器。
+    internal void UseRdpLauncher(Func<string, int> launcher) =>
+        _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
     private readonly VaultState _state;
@@ -538,7 +541,7 @@ public sealed class Backend
         return "TERMSRV/" + hostPart;
     }
 
-    private int StartMstsc(string remote)
+    internal static Process StartMstscProcess(string remote)
     {
         string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "mstsc.exe");
         if (!File.Exists(path)) throw new FileNotFoundException("找不到 Windows 远程桌面程序 mstsc.exe。", path);
@@ -549,6 +552,12 @@ public sealed class Backend
             UseShellExecute = true,
         });
         if (process is null) throw new Win32Exception("无法启动 Windows 远程桌面程序 mstsc.exe。");
+        return process;
+    }
+
+    private int StartMstsc(string remote)
+    {
+        using Process process = StartMstscProcess(remote);
         return process.Id;
     }
 
@@ -868,6 +877,20 @@ public sealed class Backend
                 }
             }
         }
+        if (verb == "POST" && path == "/api/usb-lan-address")
+        {
+            ApiResponse? rejected;
+            lock (_gate) rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+            if (rejected is not null) return rejected;
+            try
+            {
+                return ResolveUsbLanAddress(body);
+            }
+            catch (Exception ex)
+            {
+                return FailureResponse(ex);
+            }
+        }
         // Update metadata comes from the public internet and must never hold the
         // vault lock or freeze editing while GitHub is slow or unreachable.
         if (verb == "GET" && path == "/api/update-check")
@@ -1082,6 +1105,28 @@ public sealed class Backend
         return Json(200, new { ok = true, devices = result.Devices, warnings = result.Warnings });
     }
 
+    private ApiResponse ResolveUsbLanAddress(string? body)
+    {
+        string gateway, username, password;
+        using (JsonDocument doc = ParseBody(body))
+        {
+            gateway = GetString(doc.RootElement, "gateway", "");
+            username = GetString(doc.RootElement, "username", "");
+            password = GetString(doc.RootElement, "password", "");
+        }
+        try
+        {
+            UsbDeviceCandidate candidate = _usbDiscovery.ResolveLan(gateway, username, password);
+            lock (_gate)
+            {
+                candidate.DuplicateOf = FindUsbDuplicate(candidate);
+                Log("USB_LAN devices=1 duplicate=" + (candidate.DuplicateOf is not null).ToString());
+                return Json(200, new { ok = true, device = candidate });
+            }
+        }
+        finally { password = ""; }
+    }
+
     private ApiResponse CheckForUpdates()
     {
         ReleaseUpdateInfo info;
@@ -1169,6 +1214,10 @@ public sealed class Backend
         {
             status = 409; code = "DUPLICATE_CONNECTION"; display = ex.Message;
         }
+        else if (ex is UsbLanException usbLanError)
+        {
+            status = usbLanError.Status; code = usbLanError.Code; display = usbLanError.Message;
+        }
         else if (ex is KeyNotFoundException)
         {
             status = 404; code = "NOT_FOUND"; display = ex.Message;
@@ -1254,6 +1303,8 @@ public sealed class Backend
             UsbDiscoveryResult result = _usbDiscovery.Discover();
             return CompleteUsbDiscovery(result);
         }
+        if (method == "POST" && path == "/api/usb-lan-address")
+            return ResolveUsbLanAddress(body);
 
         Match prepare = PrepareRoute.Match(path);
         if (prepare.Success)

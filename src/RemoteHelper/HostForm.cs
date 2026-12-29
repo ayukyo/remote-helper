@@ -527,6 +527,7 @@ public sealed class HostForm : Form
                 }
                 if (Encoding.UTF8.GetByteCount(body) > 65536) throw new ArgumentException("请求内容过大。");
                 if ((method == "POST" && (uri.AbsolutePath == "/api/usb-discovery" ||
+                                          uri.AbsolutePath == "/api/usb-lan-address" ||
                                           uri.AbsolutePath.StartsWith("/api/records/", StringComparison.Ordinal) &&
                                           (uri.AbsolutePath.EndsWith("/ssh-workspace", StringComparison.Ordinal) ||
                                            uri.AbsolutePath.EndsWith("/device-info", StringComparison.Ordinal)))) ||
