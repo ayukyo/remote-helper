@@ -112,6 +112,22 @@ internal static class Program
             Check(rejectedRadius && rejectedDpi, "无效圆角或 DPI 应拒绝");
         });
 
+        Run("跨屏最大化使用原点为零的工作区尺寸，避免副屏工作区原点被重复偏移", () =>
+        {
+            var primary = new Rectangle(0, 0, 1920, 1040);
+            var secondaryLeft = new Rectangle(-2560, 364, 2560, 1394);
+            var secondaryRight = new Rectangle(2880, 364, 2560, 1394);
+            Check(WindowMaximizer.BoundsFor(primary) == primary, "主屏保持原点为零的工作区");
+            Check(WindowMaximizer.BoundsFor(secondaryLeft) == new Rectangle(0, 0, 2560, 1394), "左侧负坐标副屏仅保留工作区尺寸");
+            Check(WindowMaximizer.BoundsFor(secondaryRight) == new Rectangle(0, 0, 2560, 1394), "右侧正坐标副屏仅保留工作区尺寸");
+            foreach (var invalid in new[] { new Rectangle(0, 0, 0, 1080), new Rectangle(2880, 364, 2560, 0), new Rectangle(0, 0, -1, -1) })
+            {
+                bool rejected = false;
+                try { WindowMaximizer.BoundsFor(invalid); } catch (ArgumentOutOfRangeException) { rejected = true; }
+                Check(rejected, "无效工作区尺寸应拒绝", invalid.ToString());
+            }
+        });
+
         Run("无边框标题栏命中区域避开内嵌控件并按 DPI 缩放", () =>
         {
             var mainSize = new Size(1280, 720);
@@ -302,6 +318,23 @@ internal static class Program
             int before = writes.Count;
             var res2 = Req(backend, "POST", "/api/records/" + nobody + "/connect", "{}");
             Check(res2.Status == 200 && writes.Count == before && Body(res2).GetProperty("record").GetProperty("useCount").GetInt32() == 1, "无密码不写凭据");
+        });
+
+        Run("窗口接入后连接使用 UI 线程启动器", () =>
+        {
+            string dir = NewDir();
+            int fallbackLaunches = 0;
+            var uiLaunches = new List<string>();
+            var backend = new Backend(dir, Token, Path.Combine(dir, "missing-seed.json"), (_, _, _) => { }, _ => { fallbackLaunches++; return 1; }, _ => { });
+            string id = Id(Add(backend, "{\"host\":\"ui.example\",\"port\":3391,\"username\":\"u\",\"password\":\"secret\"}"));
+            backend.UseRdpLauncher(remote => { uiLaunches.Add(remote); return 456; });
+            var connected = Req(backend, "POST", "/api/records/" + id + "/connect", "{}");
+            Check(connected.Status == 200, "替换启动器后 connect 200", connected.Body);
+            Check(fallbackLaunches == 0 && uiLaunches.SequenceEqual(new[] { "ui.example:3391" }), "以替换的启动器为准且只调用一次");
+            bool rejectedNull = false;
+            try { backend.UseRdpLauncher(null!); } catch (ArgumentNullException) { rejectedNull = true; }
+            Check(rejectedNull, "拒绝空启动器");
+            Check(Req(backend, "POST", "/api/records/" + id + "/connect", "{}").Status == 200 && uiLaunches.Count == 2, "拒绝空启动器后仍保留原启动器");
         });
 
         Run("首次启动失败清理本次新写凭据且不计数", () =>

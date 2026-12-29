@@ -20,6 +20,7 @@ internal sealed class UsbDeviceCandidate
     [JsonPropertyName("device_type")] public string DeviceType { get; init; } = "";
     [JsonPropertyName("host")] public string Host { get; init; } = "";
     [JsonPropertyName("address")] public string Address { get; init; } = "";
+    [JsonPropertyName("usbHost")] public string UsbHost { get; init; } = "";
     [JsonPropertyName("port")] public int Port { get; init; }
     [JsonPropertyName("available")] public bool Available { get; init; }
     [JsonPropertyName("status")] public string Status { get; init; } = "";
@@ -53,16 +54,92 @@ internal sealed class UsbDiscovery
     private readonly AdbVncConnector _connector;
     private readonly Func<IReadOnlyList<NetworkAdapterCandidate>> _adapterEnumerator;
     private readonly Func<string, int, bool> _portProbe;
+    private readonly Func<string, string, string, IReadOnlyList<DeviceLanAddress>> _lanQuery;
     private readonly Action<string> _log;
 
     public UsbDiscovery(AdbVncConnector connector,
         Func<IReadOnlyList<NetworkAdapterCandidate>>? adapterEnumerator = null,
-        Func<string, int, bool>? portProbe = null, Action<string>? log = null)
+        Func<string, int, bool>? portProbe = null, Action<string>? log = null,
+        Func<string, string, string, IReadOnlyList<DeviceLanAddress>>? lanQuery = null)
     {
         _connector = connector;
         _adapterEnumerator = adapterEnumerator ?? EnumerateUsbNetworkAdapters;
         _portProbe = portProbe ?? ProbeRdp;
+        _lanQuery = lanQuery ?? NvidiaUsbLan.Query;
         _log = log ?? (_ => { });
+    }
+
+    /// <summary>
+    /// Explicit, user-triggered read of the board's LAN socket through the currently
+    /// enumerated NVIDIA USB peer. Credentials are used for this lookup only.
+    /// </summary>
+    public UsbDeviceCandidate ResolveLan(string gateway, string username, string password)
+    {
+        gateway = ParseIPv4(gateway);
+        username = (username ?? "").Trim();
+        password ??= "";
+        if (gateway.Length == 0) throw new UsbLanException(400, "INVALID_USB_GATEWAY", "未指定当前 USB 设备，请重新扫描。");
+        if (username.Length == 0 || password.Length == 0) throw new UsbLanException(400, "MISSING_CREDENTIALS", "请输入这台设备的用户名和密码。");
+        if (username.Length > 128 || password.Length > 1024) throw new UsbLanException(400, "INVALID_CREDENTIALS", "用户名或密码过长。");
+        var allowed = new HashSet<string>(StringComparer.Ordinal);
+        var notes = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        try
+        {
+            foreach (NetworkAdapterCandidate adapter in _adapterEnumerator())
+            {
+                var addresses = adapter.Addresses.Select(ParseIPv4).Where(value => value.Length > 0).ToList();
+                string target = ParseIPv4(adapter.Gateway);
+                if (target.Length == 0 && addresses.Any(IsNvidiaSubnet)) target = "192.168.55.1";
+                if (target != gateway) continue;
+                bool nvidia = addresses.Any(IsNvidiaSubnet) || target == "192.168.55.1" ||
+                    (adapter.Description ?? "").Contains("nvidia", StringComparison.OrdinalIgnoreCase) ||
+                    (adapter.Name ?? "").Contains("nvidia", StringComparison.OrdinalIgnoreCase);
+                if (!nvidia || addresses.Contains(target, StringComparer.Ordinal)) continue;
+                allowed.Add(target);
+                if (!notes.TryGetValue(target, out List<string>? names))
+                {
+                    names = new List<string>();
+                    notes[target] = names;
+                }
+                string name = string.IsNullOrWhiteSpace(adapter.Description) ? adapter.Name : adapter.Description;
+                if (!string.IsNullOrWhiteSpace(name) && !names.Contains(name)) names.Add(name);
+            }
+        }
+        catch (UsbLanException) { throw; }
+        catch (Exception ex)
+        {
+            _log("USB-DISCOVERY adapter check failed: " + ex.GetType().Name);
+            throw new UsbLanException(502, "USB_NETWORK_ENUM_FAILED", "无法读取当前 USB 网络接口，请重新连接 USB 后重试。");
+        }
+        if (!allowed.Contains(gateway))
+            throw new UsbLanException(409, "USB_DEVICE_NOT_FOUND", "当前没有可读取地址的 NVIDIA USB 设备，请重新扫描。");
+        IReadOnlyList<DeviceLanAddress> addressesFound;
+        try { addressesFound = _lanQuery(gateway, username, password) ?? Array.Empty<DeviceLanAddress>(); }
+        catch (UsbLanException ex)
+        {
+            _log("USB-LAN lookup failed code=" + ex.Code);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log("USB-LAN lookup failed error=" + ex.GetType().Name);
+            throw new UsbLanException(502, "USB_LAN_UNAVAILABLE", "无法通过 USB 读取设备网络信息，请稍后重试。");
+        }
+        if (addressesFound.Count == 0)
+            throw new UsbLanException(409, "USB_LAN_NOT_CONFIGURED", "已连接 USB，但设备没有可用的局域网 IPv4 地址。请先为设备配置 Wi-Fi 或以太网。");
+        DeviceLanAddress primary = addressesFound[0];
+        bool reachable;
+        try { reachable = _portProbe(primary.Address, 3389); } catch { reachable = false; }
+        string interfaceNote = primary.Interface + (primary.IsDefaultRoute ? " · 默认路由" : "") + " · 局域网 IPv4";
+        string adapterNote = string.Join(" / ", notes.Values.SelectMany(value => value).Distinct(StringComparer.Ordinal));
+        _log("USB-LAN lookup ok gateway=" + gateway + " address=" + primary.Address + " reachable=" + reachable);
+        return new UsbDeviceCandidate
+        {
+            Id = "usb-net:" + gateway, Transport = "usb-network", Kind = Backend.RdpKind, DeviceType = "nvidia-usb",
+            Host = primary.Address, Address = primary.Address, UsbHost = gateway, Port = 3389,
+            Available = true, Status = reachable ? "ready" : "rdp-unreachable", Reachable = reachable,
+            SuggestedAlias = "NVIDIA USB 设备", Note = string.Join(" · ", new[] { adapterNote, interfaceNote }.Where(text => text.Length > 0)),
+        };
     }
 
     public UsbDiscoveryResult Discover()
@@ -246,18 +323,29 @@ internal sealed class UsbDiscovery
             string note = string.Join(" / ", descriptions);
             bool nvidia = descriptions.Any(text => text.Contains("nvidia", StringComparison.OrdinalIgnoreCase)) || target == "192.168.55.1"
                 || group.Any(item => item.Addresses.Select(ParseIPv4).Any(IsNvidiaSubnet));
-            bool reachable;
+            bool reachable = false;
+            if (nvidia)
+            {
+                // RNDIS gateway is the USB peer, not a LAN address of the board.
+                // The UI reads the board's real LAN IPv4 through an explicit SSH lookup.
+                devices.Add(new UsbDeviceCandidate
+                {
+                    Id = "usb-net:" + target, Transport = "usb-network", Kind = Backend.RdpKind, DeviceType = "nvidia-usb",
+                    Host = "", Address = "", UsbHost = target, Port = 3389, Available = false, Status = "lan-address-required",
+                    Reachable = false, SuggestedAlias = "NVIDIA USB 设备", Note = note,
+                });
+                continue;
+            }
             try { reachable = probe(target, 3389); } catch { reachable = false; }
             string role, status;
             bool available;
-            if (reachable) { role = nvidia ? "orin-usb" : "usb-rdp"; available = true; status = "ready"; }
-            else if (nvidia) { role = "orin-usb"; available = true; status = "rdp-unreachable"; }
+            if (reachable) { role = "usb-rdp"; available = true; status = "ready"; }
             else { role = "usb-network"; available = false; status = "unrecognized"; }
             devices.Add(new UsbDeviceCandidate
             {
                 Id = "usb-net:" + target, Transport = "usb-network", Kind = Backend.RdpKind, DeviceType = role,
                 Host = target, Address = target, Port = 3389, Available = available, Status = status,
-                Reachable = reachable, SuggestedAlias = role == "orin-usb" ? "Orin USB" : "", Note = note,
+                Reachable = reachable, SuggestedAlias = "", Note = note,
             });
         }
         return devices;
@@ -313,6 +401,9 @@ internal sealed class UsbDiscovery
                 IPInterfaceProperties properties = nic.GetIPProperties();
                 var addresses = properties.UnicastAddresses.Select(item => ParseIPv4(item.Address.ToString()))
                     .Where(value => value.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+                // NDIS filter/miniport layers can repeat the RNDIS description.
+                // Only the interface owning IPv4 addresses is a usable USB peer.
+                if (addresses.Count == 0) continue;
                 string gateway = properties.GatewayAddresses.Select(item => ParseIPv4(item.Address.ToString()))
                     .FirstOrDefault(value => value.Length > 0) ?? "";
                 found.Add(new NetworkAdapterCandidate

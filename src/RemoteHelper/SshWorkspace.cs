@@ -112,7 +112,7 @@ internal sealed class SshWorkspaceManager
 }
 
 /// <summary>One SSH.NET terminal and SFTP session; no local listening sockets or subprocesses are used.</summary>
-internal sealed class SshWorkspaceSession : ISshWorkspaceSession
+internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
 {
     private readonly SshClient _client;
     private readonly string _host, _username, _password;
@@ -417,7 +417,7 @@ internal sealed class SshWorkspaceSession : ISshWorkspaceSession
     {
         EnsureOpen();
         string source = SshWorkspacePaths.Normalize(_home, remotePath);
-        string name = SshWorkspacePaths.Parent(source) == "/" && source.Length > 1 ? source[1..] : System.IO.Path.GetFileName(source);
+        string name = SshWorkspacePaths.FileName(source);
         await _transferGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {

@@ -7,9 +7,12 @@
 # it only sends keys through the local X11 test extension, the same input path a
 # person at the console would use. Wayland sessions are deliberately unsupported.
 import ctypes
+import datetime
 import os
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -19,6 +22,87 @@ def _command(args, env=None, timeout=2.0):
                               timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+_XSESSION_ARRAY = b'remove_apps=("thunderbird" "rhythmbox" "libreoffice-writer")'
+_XSESSION_LOOP = b'for app in "${remove_apps[@]}"; do'
+_XSESSION_WORDS = b'remove_apps="thunderbird rhythmbox libreoffice-writer"'
+_XSESSION_FOR = b'for app in ${remove_apps}; do'
+_XSESSION_LIMIT = 1024 * 1024
+
+
+def _ensure_xsession_compat():
+    # Repair only NVIDIA's known Bash-array block when xrdp sources it with sh.
+    # The original and rewritten blocks are equivalent under Bash; the rewrite also
+    # parses under POSIX sh. Keep unknown files untouched, require a backup, and
+    # verify the candidate through the same sh syntax check that xrdp's session
+    # wrapper ultimately needs.
+    path = os.path.expanduser("~/.xsessionrc")
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _XSESSION_LIMIT:
+            return "XSESSION_SKIPPED"
+        with open(path, "rb") as stream:
+            original = stream.read(_XSESSION_LIMIT + 1)
+    except OSError:
+        return "XSESSION_SKIPPED"
+    if len(original) > _XSESSION_LIMIT:
+        return "XSESSION_SKIPPED"
+    old_tokens = original.count(_XSESSION_ARRAY) == 1 and original.count(_XSESSION_LOOP) == 1
+    new_tokens = original.count(_XSESSION_WORDS) == 1 and original.count(_XSESSION_FOR) == 1
+    if not old_tokens:
+        return "XSESSION_ALREADY_COMPATIBLE" if new_tokens else "XSESSION_SKIPPED"
+    updated = original.replace(_XSESSION_ARRAY, _XSESSION_WORDS).replace(_XSESSION_LOOP, _XSESSION_FOR)
+    directory = os.path.dirname(path) or "."
+    candidate = None
+    backup = None
+    backup_fd = None
+    replaced = False
+    try:
+        mode = stat.S_IMODE(info.st_mode)
+        backup = path + ".remote-helper-backup-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        try:
+            backup_fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            backup = None
+            return "XSESSION_SKIPPED"
+        with os.fdopen(backup_fd, "wb") as stream:
+            backup_fd = None
+            stream.write(original)
+            stream.flush()
+            os.fsync(stream.fileno())
+        fd, candidate = tempfile.mkstemp(prefix=".xsessionrc.remote-helper-", dir=directory)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(updated)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(candidate, mode)
+        checked = _command(["/bin/sh", "-n", candidate], timeout=2.0)
+        if checked is None or checked.returncode != 0:
+            return "XSESSION_SKIPPED"
+        # Refuse to overwrite a file that changed while the candidate was prepared.
+        with open(path, "rb") as stream:
+            if stream.read(_XSESSION_LIMIT + 1) != original:
+                return "XSESSION_SKIPPED"
+        os.replace(candidate, path)
+        candidate = None
+        replaced = True
+        return "XSESSION_FIXED"
+    except OSError:
+        return "XSESSION_SKIPPED"
+    finally:
+        if candidate is not None:
+            try:
+                os.unlink(candidate)
+            except OSError:
+                pass
+        if backup_fd is not None:
+            os.close(backup_fd)
+        if backup is not None and not replaced:
+            try:
+                os.unlink(backup)
+            except OSError:
+                pass
 
 
 def _session_props(sid, env):
@@ -223,6 +307,10 @@ def main():
 
 
 if __name__ == "__main__":
+    try:
+        print(_ensure_xsession_compat())
+    except Exception:
+        print("XSESSION_SKIPPED")
     try:
         print(main())
     except Exception:

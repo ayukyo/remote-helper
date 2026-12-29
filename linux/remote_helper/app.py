@@ -490,6 +490,7 @@ class DesktopApp:
                     Path(self.backend.data_dir) if self.backend is not None else Path.home() / ".local" / "share" / "remote-helper",
                     lambda event: self._ssh_dispatch(entry, event), log_line,
                     pick_upload=self._choose_ssh_upload, pick_download=self._choose_ssh_download,
+                    pick_folder=self._choose_ssh_folder,
                     key_store=SshKeyStore(self.backend.data_dir) if self.backend is not None else None,
                 )
                 entry["session"] = session
@@ -599,6 +600,36 @@ class DesktopApp:
                                    Gtk.STOCK_SAVE, Gtk.ResponseType.ACCEPT)
                 dialog.set_do_overwrite_confirmation(True)
                 dialog.set_current_name(default_name)
+                if dialog.run() == Gtk.ResponseType.ACCEPT:
+                    filename = dialog.get_filename()
+                    if filename:
+                        chosen.append(filename)
+            except Exception:
+                traceback.print_exc()
+            finally:
+                if dialog is not None:
+                    dialog.destroy()
+                done.set()
+            return False
+
+        GLib.idle_add(pick)
+        done.wait(300.0)
+        return chosen[0] if chosen else None
+
+    def _choose_ssh_folder(self, default_name: str) -> str | None:
+        done = threading.Event()
+        chosen: list[str] = []
+
+        def pick() -> bool:
+            dialog = None
+            try:
+                dialog = Gtk.FileChooserDialog(
+                    title="选择保存文件夹 “%s” 的位置（将在此处创建同名文件夹）" % default_name,
+                    parent=self.window, action=Gtk.FileChooserAction.SELECT_FOLDER)
+                dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                                   Gtk.STOCK_SAVE, Gtk.ResponseType.ACCEPT)
+                dialog.set_create_folders(True)
+                dialog.set_current_folder(str(Path.home()))
                 if dialog.run() == Gtk.ResponseType.ACCEPT:
                     filename = dialog.get_filename()
                     if filename:

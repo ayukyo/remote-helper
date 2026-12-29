@@ -172,6 +172,7 @@
     rescan: $('discover-rescan'), close: $('discover-close'), closeX: $('discover-close-x')
   };
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
+  const lanLookup = { candidate: null, busy: false, error: '', username: '' };
   const report = { open: false, loading: false, record: null, mode: 'inspect', generation: 0, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label') };
   // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
   const STATUS_INTERVAL_MS = 60000;
@@ -560,13 +561,14 @@
   function discoveryTitle(candidate) {
     const titles = {
       'rk3576': 'RK3576 设备', 'rk-other': 'Rockchip 设备', 'adb-pending': 'ADB 设备', 'adb-other': 'ADB 设备',
-      'orin-usb': 'NVIDIA Orin USB 设备', 'usb-rdp': 'USB 网络设备', 'usb-network': 'USB 网络设备'
+      'nvidia-usb': 'NVIDIA USB 设备', 'orin-usb': 'NVIDIA USB 设备', 'usb-rdp': 'USB 网络设备', 'usb-network': 'USB 网络设备'
     };
     return tr(titles[candidate.device_type] || (candidate.kind === 'adb-vnc' ? 'ADB 设备' : 'USB 网络设备'));
   }
 
   function discoveryBadge(candidate, duplicate) {
     if (duplicate) return { label: tr('已有卡片'), cls: 'duplicate' };
+    if (candidate.status === 'lan-address-required') return { label: tr('需读取地址'), cls: 'warn' };
     if (candidate.available) {
       return candidate.status === 'rdp-unreachable'
         ? { label: tr('可先保存'), cls: 'warn' }
@@ -582,6 +584,7 @@
 
   function discoveryHint(candidate, duplicate) {
     if (duplicate) return tr('已保存在卡片「{alias}」中。可直接使用已有卡片，不会重复创建。').replace('{alias}', duplicate.alias);
+    if (candidate.status === 'lan-address-required') return tr('检测到 NVIDIA USB 设备。USB 直连地址不是局域网地址；请读取这台设备的可用局域网 IPv4 后再创建卡片。');
     if (candidate.available) {
       if (candidate.kind === 'adb-vnc') return tr('已识别为 RK3576，可通过 ADB 连接内置 VNC，无需填写 IP。');
       if (candidate.status === 'rdp-unreachable') return tr('已识别为支持远程桌面的 USB 网络设备，但远程桌面端口暂时未响应。可先保存地址，待远程桌面就绪后再连接。');
@@ -637,7 +640,7 @@
     const duplicate = discoveryDuplicate(candidate);
     const badge = discoveryBadge(candidate, duplicate);
     const statusClass = duplicate ? 'duplicate' : candidate.available ? (candidate.status === 'rdp-unreachable' ? 'pending' : 'ready') : 'unavailable';
-    const address = candidate.address || candidate.host || '';
+    const address = candidate.address || candidate.host || (candidate.status === 'lan-address-required' ? tr('读取后显示') : '');
     const addressLabel = candidate.kind === 'adb-vnc' ? tr('ADB 序列号') : tr('设备地址');
     const note = String(candidate.note || '').trim();
     let action = '';
@@ -645,6 +648,8 @@
       action = '<button type="button" class="discover-action existing" data-discovery-action="existing" data-id="' + esc(duplicate.id) + '">' + esc(tr('查看已有卡片')) + '</button>';
     } else if (candidate.available) {
       action = '<button type="button" class="discover-action create" data-discovery-action="create" data-candidate-index="' + index + '">' + esc(tr('预填创建卡片')) + '</button>';
+    } else if (candidate.status === 'lan-address-required') {
+      action = '<button type="button" class="discover-action create" data-discovery-action="lan" data-candidate-index="' + index + '">' + esc(tr('读取局域网地址')) + '</button>';
     }
     return '<li class="discover-item ' + statusClass + '" data-device-type="' + esc(candidate.device_type || '') + '" data-device-status="' + esc(candidate.status || '') + '">' +
       '<span class="discover-item-icon">' + icon(candidate.kind === 'adb-vnc' ? 'usb' : 'monitor', 18, 1.9) + '</span>' +
@@ -672,7 +677,62 @@
       discover.body.innerHTML = warnings + '<div class="discover-state"><div class="discover-state-icon">' + icon('usb', 23, 1.8) + '</div><b>' + esc(tr('没有发现 USB 设备')) + '</b><p>' + esc(tr('请确认设备已通过 USB 连接，并且 USB 网络或 USB 调试已启用。')) + '</p></div>';
       return;
     }
-    discover.body.innerHTML = warnings + '<ul class="discover-list">' + devices.map(discoveryItemHtml).join('') + '</ul>';
+    discover.body.innerHTML = warnings + discoveryLanFormHtml() + '<ul class="discover-list">' + devices.map(discoveryItemHtml).join('') + '</ul>';
+  }
+
+  function discoveryLanFormHtml() {
+    if (!lanLookup.candidate) return '';
+    const busy = lanLookup.busy;
+    return '<form class="discover-lan-form" id="discover-lan-form" autocomplete="off" aria-busy="' + busy + '">' +
+      '<div class="discover-lan-title"><b>' + esc(tr('读取 NVIDIA USB 设备的局域网地址')) + '</b></div>' +
+      '<p>' + esc(tr('请输入这台设备的 SSH 用户名和密码。仅用于本次通过 USB 读取网络接口，不会保存到卡片。')) + '</p>' +
+      '<label>' + esc(tr('SSH 用户名')) + '<input id="discover-lan-user" type="text" autocomplete="off" spellcheck="false" maxlength="128" value="' + esc(lanLookup.username) + '"' + (busy ? ' disabled' : '') + '></label>' +
+      '<label>' + esc(tr('SSH 密码')) + '<input id="discover-lan-pass" type="password" autocomplete="off" maxlength="1024" value=""' + (busy ? ' disabled' : '') + '></label>' +
+      (lanLookup.error ? '<p class="discover-lan-error" role="alert">' + esc(lanLookup.error) + '</p>' : '') +
+      '<div class="discover-lan-actions"><button type="button" class="discover-action" data-discovery-action="lan-cancel"' + (busy ? ' disabled' : '') + '>' + esc(tr('取消')) + '</button>' +
+      '<button type="submit" class="discover-action create"' + (busy ? ' disabled' : '') + '>' + esc(tr(busy ? '正在读取…' : '读取地址')) + '</button></div></form>';
+  }
+
+  async function resolveLanAddress() {
+    if (!lanLookup.candidate || lanLookup.busy || !discovery.open) return;
+    const userInput = $('discover-lan-user');
+    const passInput = $('discover-lan-pass');
+    const username = userInput ? userInput.value.trim() : '';
+    const password = passInput ? passInput.value : '';
+    lanLookup.username = username;
+    if (!username || !password) {
+      lanLookup.error = tr('请输入这台设备的用户名和密码。');
+      renderDiscovery();
+      return;
+    }
+    const generation = discovery.generation;
+    const gateway = lanLookup.candidate.usbHost || '';
+    lanLookup.busy = true;
+    lanLookup.error = '';
+    renderDiscovery();
+    try {
+      const data = await api('POST', '/api/usb-lan-address', { gateway, username, password }, 25000);
+      if (!discovery.open || generation !== discovery.generation) return;
+      const list = discovery.data && Array.isArray(discovery.data.devices) ? discovery.data.devices : [];
+      const found = data && data.device;
+      if (!found || !found.address) throw { code: 'USB_LAN_UNREADABLE', message: tr('设备未返回可用的局域网地址。') };
+      const index = list.findIndex(item => item && item.id === found.id);
+      if (index >= 0) list[index] = found; else list.push(found);
+      lanLookup.candidate = null;
+    } catch (err) {
+      if (!discovery.open || generation !== discovery.generation) return;
+      if (err && (err.code === 'UNAUTHORIZED' || err.code === 'NO_TOKEN')) {
+        closeDiscovery(false);
+        showFatal('连接会话已失效', err.message);
+        return;
+      }
+      lanLookup.error = discoveryErrorMessage(err, '读取失败，请检查设备的用户名、密码和连接状态后重试。');
+    } finally {
+      if (discovery.open && generation === discovery.generation) {
+        lanLookup.busy = false;
+        renderDiscovery();
+      }
+    }
   }
 
   async function scanDiscovery() {
@@ -681,6 +741,10 @@
     discovery.loading = true;
     discovery.data = null;
     discovery.error = null;
+    lanLookup.candidate = null;
+    lanLookup.busy = false;
+    lanLookup.error = '';
+    lanLookup.username = '';
     renderDiscovery();
     try {
       const data = await api('POST', '/api/usb-discovery', {});
@@ -718,6 +782,10 @@
     discovery.loading = false;
     discovery.data = null;
     discovery.error = null;
+    lanLookup.candidate = null;
+    lanLookup.busy = false;
+    lanLookup.error = '';
+    lanLookup.username = '';
     discovery.generation++;
     discover.layer.classList.remove('open');
     discover.layer.setAttribute('aria-hidden', 'true');
@@ -1785,6 +1853,31 @@
     if (action.dataset.discoveryAction === 'create') {
       const devices = discovery.data && Array.isArray(discovery.data.devices) ? discovery.data.devices : [];
       prefillDiscoveryCandidate(devices[Number(action.dataset.candidateIndex)]);
+      return;
+    }
+    if (action.dataset.discoveryAction === 'lan') {
+      const devices = discovery.data && Array.isArray(discovery.data.devices) ? discovery.data.devices : [];
+      const candidate = devices[Number(action.dataset.candidateIndex)];
+      if (!candidate || candidate.status !== 'lan-address-required') return;
+      lanLookup.candidate = candidate;
+      lanLookup.error = '';
+      lanLookup.username = '';
+      renderDiscovery();
+      const input = $('discover-lan-user');
+      if (input) input.focus();
+      return;
+    }
+    if (action.dataset.discoveryAction === 'lan-cancel') {
+      if (lanLookup.busy) return;
+      lanLookup.candidate = null;
+      lanLookup.error = '';
+      renderDiscovery();
+    }
+  });
+  discover.body.addEventListener('submit', e => {
+    if (e.target && e.target.id === 'discover-lan-form') {
+      e.preventDefault();
+      resolveLanAddress();
     }
   });
   els.rebootCancel.addEventListener('click', () => closeReboot(true));

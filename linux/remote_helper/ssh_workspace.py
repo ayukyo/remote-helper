@@ -13,11 +13,17 @@ import json
 import os
 import posixpath
 import secrets
+import shutil
 import socket
 import stat
+import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
+
+from . import ssh_archive
+from .ssh_jobs import ArchiveJobsMixin
 
 
 class SshWorkspaceError(Exception):
@@ -118,13 +124,14 @@ class SshKeyStore:
                     pass
 
 
-class PythonSshWorkspace:
+class PythonSshWorkspace(ArchiveJobsMixin):
     """Own one authenticated transport, shell channel and SFTP client."""
     def __init__(self, host: str, username: str, password: str, data_dir: str | os.PathLike[str],
-                 emit: Callable[[dict[str, Any]], None], log: Callable[[str], None] | None = None,
-                 *, pick_upload: Callable[[], list[str]] | None = None,
-                 pick_download: Callable[[str], str | None] | None = None,
-                 key_store: SshKeyStore | None = None, client_factory: Any = None):
+                  emit: Callable[[dict[str, Any]], None], log: Callable[[str], None] | None = None,
+                  *, pick_upload: Callable[[], list[str]] | None = None,
+                  pick_download: Callable[[str], str | None] | None = None,
+                  pick_folder: Callable[[str], str | None] | None = None,
+                  key_store: SshKeyStore | None = None, client_factory: Any = None):
         self.host = host.strip("[]")
         self.username = username.strip()
         self._password = password
@@ -132,6 +139,7 @@ class PythonSshWorkspace:
         self.log = log or (lambda _message: None)
         self.pick_upload = pick_upload or (lambda: [])
         self.pick_download = pick_download or (lambda _name: None)
+        self.pick_folder = pick_folder or (lambda _name: None)
         self.key_store = key_store or SshKeyStore(data_dir)
         self.host_keys = self.key_store.host_keys
         self.client_factory = client_factory
@@ -656,17 +664,27 @@ class PythonSshWorkspace:
             except Exception as exc:
                 raise self._translate(exc) from exc
             if stat.S_ISDIR(st.st_mode or 0):
-                raise SshWorkspaceError("IS_DIRECTORY", "不能直接下载文件夹，请选择其中的文件。")
-            self._begin_transfer()
+                self._begin_transfer()
+                is_dir = True
+            else:
+                self._begin_transfer()
+                is_dir = False
         name = posixpath.basename(remote) or "download.bin"
         try:
-            destination = self.pick_download(name)
+            destination = self.pick_folder(name) if is_dir else self.pick_download(name)
         except Exception:
-            self._end_transfer()
+            with self._gate:
+                self._end_transfer()
             raise
         if not destination:
-            self._end_transfer()
+            with self._gate:
+                self._end_transfer()
             return {"canceled": True}
+        if is_dir:
+            threading.Thread(target=self._download_directory_worker,
+                             args=(remote, destination, "down-" + secrets.token_hex(6)),
+                             name="rh-sftp-download-folder", daemon=True).start()
+            return {"canceled": False, "name": name, "isDir": True}
         threading.Thread(target=self._download_worker, args=(remote, Path(destination), name, int(st.st_size or 0)),
                          name="rh-sftp-download", daemon=True).start()
         return {"canceled": False}
@@ -715,6 +733,10 @@ class PythonSshWorkspace:
                     result = self._upload(message)
                 elif kind == "download":
                     result = self._download(message)
+                elif kind == "compress":
+                    result = self._compress(message)
+                elif kind == "extract":
+                    result = self._extract(message)
                 else:
                     raise SshWorkspaceError("SSH_OPERATION_FAILED", "不支持的远端操作。")
                 self._send({"t": "reply", "id": request_id, "ok": True, "result": result})

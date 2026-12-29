@@ -60,6 +60,7 @@ internal static class RdpWakeTests
             Assert(RdpDesktopWake.ParseResult("", 127).Outcome == "PYTHON_UNAVAILABLE", "exit 127 signals missing interpreter");
             Assert(RdpDesktopWake.ParseResult(null, 0).Outcome == "WAKE_UNAVAILABLE", "empty output is not success");
             Assert(!RdpDesktopWake.ParseResult("UNLOCKED disguised", 0).Unlocked, "partial line must not unlock");
+            Assert(RdpDesktopWake.ParseResult("XSESSION_FIXED\r\nALREADY_UNLOCKED\r\n", 0).Outcome == "ALREADY_UNLOCKED", "compatibility result cannot mask wake outcome");
         });
 
         run("RDP wake: command carries only base64 script and generated script has required safety gates", () =>
@@ -73,6 +74,8 @@ internal static class RdpWakeTests
             Assert(script.Contains("libXtst.so.6") && script.Contains("XTestFakeKeyEvent"), "uses XTest key events");
             Assert(script.Contains("LOCKED_UNSUPPORTED") && script.Contains("props.get(\"Type\") != \"x11\""), "Wayland/locked session is refused explicitly");
             Assert(script.Contains("ALREADY_UNLOCKED") && script.Contains("UNLOCKED") && script.Contains("LOCKED_UNLOCK_FAILED"), "reports verified outcomes");
+            Assert(script.Contains("_ensure_xsession_compat") && script.Contains("XSESSION_FIXED") && script.Contains("XSESSION_ALREADY_COMPATIBLE"), "repairs NVIDIA xsession shell compatibility");
+            Assert(script.Contains(".remote-helper-backup-") && script.Contains("os.replace(candidate, path)"), "keeps a backup and publishes the repair atomically");
             Assert(script.Contains("gnome-shell") && script.Contains("DISPLAY") && script.Contains("XAUTHORITY"), "discovers display from live GNOME environment");
             Assert(!script.Contains("subprocess.Popen") && !script.Contains("os.system"), "does not launch shells");
         });

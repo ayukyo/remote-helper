@@ -6,8 +6,8 @@
     zh: {
       appTitle: 'SSH 工作台', connecting: '正在连接…', connected: '已连接', closing: '正在断开…', disconnected: '连接已断开', failed: '连接失败',
       terminalTitle: '终端', clearTitle: '清空终端视图', clear: '清屏', filesTitle: '文件互传', refreshTitle: '刷新文件列表',
-      upTitle: '上一级目录', homeTitle: '主目录', goTitle: '转到路径', upload: '上传', download: '下载', newFolder: '新建', rename: '重命名', delete: '删除',
-      uploading: '正在上传', downloading: '正在下载', uploadDone: '上传完成', downloadDone: '下载完成', canceled: '已取消', canceling: '正在取消…', failedShort: '传输失败',
+      upTitle: '上一级目录', homeTitle: '主目录', goTitle: '转到路径', upload: '上传', download: '下载', newFolder: '新建文件夹', rename: '重命名', delete: '删除', compress: '压缩…', extract: '解压到当前目录',
+      uploading: '正在上传', downloading: '正在下载', compressing: '正在压缩', extracting: '正在解压', uploadDone: '上传完成', downloadDone: '下载完成', compressDone: '压缩完成', extractDone: '解压完成', skipped: '已跳过 {n} 个符号链接', canceled: '已取消', canceling: '正在取消…', failedShort: '操作失败',
       cancel: '取消', dismiss: '关闭', colName: '名称', colSize: '大小', colModified: '修改时间', loadingFiles: '正在读取远端目录…', encrypted: 'SFTP 加密传输',
       openingTitle: '正在打开 SSH 会话', openingText: '通过加密通道连接终端…', openingMore: '正在启动交互式 Shell 与 SFTP 服务…',
       emptyTitle: '此文件夹为空', emptyHint: '上传文件，或在左侧终端中创建内容', loadMore: '显示更多项目（还有 {n} 项）',
@@ -19,6 +19,9 @@
       folderCreated: '已创建文件夹', renamed: '已重命名', deleted: '已删除', listFailedTitle: '无法读取此目录', retryHint: '检查路径或连接后重试',
       uploadPickTitle: '选择要上传到的位置', noSelection: '请先选择一个文件或文件夹。', selectFileDownload: '请选择一个文件进行下载。', folderDownloadHint: '文件夹不能直接下载，请进入后选择文件。',
       selectionReleased: '会话已断开，文件操作不可用。', terminalClosed: '远端 Shell 已退出。可以关闭本窗口后重新连接。', terminalFailed: 'SSH 会话遇到错误。',
+      contextMenuLabel: '文件操作', compressTitle: '压缩为归档', compressMsg: '将 “{name}” 打包并上传到当前目录。输入压缩包名称，扩展名将自动补充：', compressLabel: '压缩包名称', compressFormat: '压缩格式', compressPlaceholder: '压缩包名称（不含扩展名）', compressAction: '开始压缩', compressNameRequired: '请输入压缩包名称。',
+      extractTitle: '解压到当前目录？', extractMsg: '将 “{name}” 解压到当前目录下新建的 “{folder}” 文件夹。不会覆盖已有文件或文件夹。', extractAction: '开始解压',
+      errArchiveInvalid: '压缩包已损坏、包含重复条目或格式无效，无法解压。', errArchiveUnsupported: '不支持此类型、符号链接或特殊文件。', errArchiveUnsafe: '归档包含不安全的路径、链接或重复名称，已拒绝处理。', errArchiveUnsafeName: '名称包含当前系统不支持的字符，或存在仅大小写不同的同名项目。', errArchiveTooLarge: '文件数量、总大小或可用空间超出安全限制。', errArchiveFormat: '不支持此压缩格式。支持 ZIP、TAR 与 TAR.GZ。', errLocalIo: '本地暂存或保存失败，请检查磁盘空间、权限或同名已打开文件。', errNotDirectory: '所选项目不是文件夹。', errTransferBusy: '已有文件正在处理，请等待完成或先取消。',
       copyHint: 'SSH 终端', languageTitle: '切换界面语言',
       windowControls: '窗口控制', minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭',
       errCredentials: 'SSH 终端和文件互传需要连接中已保存的用户名和密码。请返回编辑连接后重试。',
@@ -35,8 +38,8 @@
     en: {
       appTitle: 'SSH Workspace', connecting: 'Connecting…', connected: 'Connected', closing: 'Disconnecting…', disconnected: 'Disconnected', failed: 'Connection failed',
       terminalTitle: 'Terminal', clearTitle: 'Clear terminal viewport', clear: 'Clear', filesTitle: 'File Transfer', refreshTitle: 'Refresh file list',
-      upTitle: 'Parent folder', homeTitle: 'Home folder', goTitle: 'Go to path', upload: 'Upload', download: 'Download', newFolder: 'New folder', rename: 'Rename', delete: 'Delete',
-      uploading: 'Uploading', downloading: 'Downloading', uploadDone: 'Upload complete', downloadDone: 'Download complete', canceled: 'Canceled', canceling: 'Canceling…', failedShort: 'Transfer failed',
+      upTitle: 'Parent folder', homeTitle: 'Home folder', goTitle: 'Go to path', upload: 'Upload', download: 'Download', newFolder: 'New folder', rename: 'Rename', delete: 'Delete', compress: 'Compress…', extract: 'Extract to this folder',
+      uploading: 'Uploading', downloading: 'Downloading', compressing: 'Compressing', extracting: 'Extracting', uploadDone: 'Upload complete', downloadDone: 'Download complete', compressDone: 'Compression complete', extractDone: 'Extraction complete', skipped: '{n} symbolic links skipped', canceled: 'Canceled', canceling: 'Canceling…', failedShort: 'Operation failed',
       cancel: 'Cancel', dismiss: 'Dismiss', colName: 'Name', colSize: 'Size', colModified: 'Modified', loadingFiles: 'Reading remote directory…', encrypted: 'Encrypted SFTP',
       openingTitle: 'Opening SSH session', openingText: 'Connecting over an encrypted channel…', openingMore: 'Starting the interactive shell and SFTP service…',
       emptyTitle: 'This folder is empty', emptyHint: 'Upload a file or create content in the terminal', loadMore: 'Show more items ({n} remaining)',
@@ -48,6 +51,9 @@
       folderCreated: 'Folder created', renamed: 'Renamed', deleted: 'Deleted', listFailedTitle: 'Could not read this directory', retryHint: 'Check the path or connection and try again',
       uploadPickTitle: 'Choose a destination', noSelection: 'Select a file or folder first.', selectFileDownload: 'Select a file to download.', folderDownloadHint: 'Folders cannot be downloaded directly. Open it and select a file.',
       selectionReleased: 'The session is disconnected; file operations are unavailable.', terminalClosed: 'The remote shell has exited. Close this window to reconnect.', terminalFailed: 'The SSH session encountered an error.',
+      contextMenuLabel: 'File actions', compressTitle: 'Compress to archive', compressMsg: 'Pack “{name}” and upload it to this folder. Enter a name; the extension is added automatically:', compressLabel: 'Archive name', compressFormat: 'Archive format', compressPlaceholder: 'Archive name (without extension)', compressAction: 'Compress', compressNameRequired: 'Enter an archive name.',
+      extractTitle: 'Extract into this folder?', extractMsg: '“{name}” will be extracted into a new “{folder}” folder here. Existing files and folders will not be overwritten.', extractAction: 'Extract',
+      errArchiveInvalid: 'This archive is damaged, has duplicate entries, or is not a valid archive.', errArchiveUnsupported: 'This type, symbolic link, or special file is not supported.', errArchiveUnsafe: 'The archive contains an unsafe path, link, or duplicate name and was rejected.', errArchiveUnsafeName: 'A name is not supported on this system, or two items differ only by letter case.', errArchiveTooLarge: 'The file count, total size, or free space exceeds the safety limit.', errArchiveFormat: 'Unsupported archive format. Use ZIP, TAR, or TAR.GZ.', errLocalIo: 'Could not write local staging files. Check free space, permissions, or open files.', errNotDirectory: 'The selected item is not a folder.', errTransferBusy: 'Another file operation is in progress. Wait or cancel it first.',
       copyHint: 'SSH Terminal', languageTitle: 'Switch interface language',
       windowControls: 'Window controls', minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close',
       errCredentials: 'SSH terminal and file transfer need a saved username and password. Edit the connection and try again.',
@@ -66,12 +72,13 @@
   let lang = 'zh';
   try { const saved = localStorage.getItem('rh.ssh.lang'); if (saved === 'en' || saved === 'zh') lang = saved; } catch (_) { /* storage may be disabled */ }
 
-  function t(key, arg) {
+  function t(key, arg, arg2) {
     const table = I18N[lang] || I18N.zh;
     let value = table[key];
     if (value === undefined) value = I18N.zh[key];
     if (value === undefined) return key;
     if (arg !== undefined) value = value.replace('{n}', String(arg)).replace('{name}', String(arg));
+    if (arg2 !== undefined) value = value.replace('{folder}', String(arg2));
     return value;
   }
 
@@ -81,7 +88,9 @@
     PROTECTED_PATH: 'errProtected', PATH_NOT_FOUND: 'errNotFound', PATH_EXISTS: 'errExists', REMOTE_EXISTS: 'errRemoteExists',
     PERMISSION_DENIED: 'errPermission', IS_DIRECTORY: 'errIsDirectory', TRANSFER_BUSY: 'errBusy', DIRECTORY_DELETE_CONFIRMATION: 'errRecursive',
     INPUT_TOO_LARGE: 'errTooLarge', SFTP_FAILED: 'errSftpFailed', SSH_OPERATION_FAILED: 'errGeneric', TERMINAL_NOT_READY: 'errGeneric',
-    TRANSFER_FAILED: 'errTransfer', TRANSFER_CANCELED: 'errCanceled'
+    TRANSFER_FAILED: 'errTransfer', TRANSFER_CANCELED: 'errCanceled', ARCHIVE_INVALID: 'errArchiveInvalid', ARCHIVE_UNSUPPORTED: 'errArchiveUnsupported',
+    ARCHIVE_UNSAFE: 'errArchiveUnsafe', ARCHIVE_UNSAFE_NAME: 'errArchiveUnsafeName', ARCHIVE_TOO_LARGE: 'errArchiveTooLarge', UNSUPPORTED_ARCHIVE: 'errArchiveFormat',
+    LOCAL_IO_FAILED: 'errLocalIo', NOT_DIRECTORY: 'errNotDirectory'
   };
 
   function errorText(err) {
@@ -95,10 +104,10 @@
     split: $('split'), filesPane: document.querySelector('.files-pane'), terminalHost: $('terminalHost'), overlay: $('terminalOverlay'), overlayIcon: $('overlayIcon'), overlayTitle: $('overlayTitle'), overlayText: $('overlayText'),
     statusDot: $('statusDot'), targetLabel: $('targetLabel'), headerState: $('headerState'), termFootDot: $('termFootDot'), termFootText: $('termFootText'), dimensions: $('termDimensions'),
     langBtn: $('langBtn'), windowControls: $('windowControls'), clearBtn: $('clearBtn'), refreshBtn: $('refreshBtn'), upBtn: $('upBtn'), homeBtn: $('homeBtn'), pathForm: $('pathForm'), pathInput: $('pathInput'),
-    uploadBtn: $('uploadBtn'), downloadBtn: $('downloadBtn'), mkdirBtn: $('mkdirBtn'), renameBtn: $('renameBtn'), deleteBtn: $('deleteBtn'),
+    uploadBtn: $('uploadBtn'), fileContextMenu: $('fileContextMenu'),
     transferCard: $('transferCard'), transferKind: $('transferKind'), transferPercent: $('transferPercent'), transferName: $('transferName'), transferTrack: $('progressTrack'), transferBar: $('progressBar'), transferBytes: $('transferBytes'), transferSpeed: $('transferSpeed'), transferCancel: $('transferCancel'),
     fileList: $('fileList'), itemCount: $('itemCount'), loadMoreWrap: $('loadMoreWrap'), loadMoreBtn: $('loadMoreBtn'), resizer: $('resizer'),
-    modal: $('modal'), modalTitle: $('modalTitle'), modalMessage: $('modalMessage'), modalInput: $('modalInput'), modalLabel: $('modalLabel'), modalCancel: $('modalCancel'), modalConfirm: $('modalConfirm'), toastRegion: $('toastRegion')
+    modal: $('modal'), modalTitle: $('modalTitle'), modalMessage: $('modalMessage'), modalInput: $('modalInput'), modalLabel: $('modalLabel'), modalSelect: $('modalSelect'), modalSelectLabel: $('modalSelectLabel'), modalCancel: $('modalCancel'), modalConfirm: $('modalConfirm'), toastRegion: $('toastRegion')
   };
 
   let sessionState = 'connecting';
@@ -113,6 +122,7 @@
   const encoder = new TextEncoder();
   const PAGE_SIZE = 300;
   let modalState = null;
+  let contextEntry = null;
   let transfer = null;
   let transferTimer = 0;
   let windowMaximized = false;
@@ -428,6 +438,7 @@
   }
 
   function renderFiles() {
+    hideContextMenu();
     const previousScroll = dom.fileList.scrollTop;
     if (files.loading && !files.loaded) {
       placeholder('<span class="spinner"></span>', t('loadingFiles'));
@@ -523,18 +534,15 @@
     dom.pathInput.disabled = !live;
     dom.pathForm.querySelector('.go-btn').disabled = !live;
     dom.uploadBtn.disabled = !mutable;
-    dom.downloadBtn.disabled = !mutable || !selected || !!selected.isDir;
-    dom.mkdirBtn.disabled = !mutable;
-    dom.renameBtn.disabled = !mutable || !selected;
-    dom.deleteBtn.disabled = !mutable || !selected;
     dom.clearBtn.disabled = !terminal;
+    if (!dom.fileContextMenu.hidden) syncContextMenu();
   }
 
   // ── Dialogs & toasts ───────────────────────────────────
   function openModal(options) {
     if (modalState) closeModal(null);
     return new Promise((resolve) => {
-      modalState = { resolve, input: !!options.input, danger: !!options.danger, title: options.title, message: options.message };
+      modalState = { resolve, input: !!options.input, select: options.select || null, danger: !!options.danger, title: options.title, message: options.message };
       dom.modalTitle.textContent = options.title || '';
       dom.modalMessage.textContent = options.message || '';
       dom.modalInput.hidden = !options.input;
@@ -543,12 +551,26 @@
       dom.modalInput.value = options.value || '';
       dom.modalInput.placeholder = options.placeholder || '';
       dom.modalInput.setAttribute('aria-label', options.label || '');
+      dom.modalSelect.hidden = !options.select;
+      dom.modalSelectLabel.hidden = !options.select;
+      dom.modalSelectLabel.textContent = options.selectLabel || '';
+      dom.modalSelect.replaceChildren();
+      if (options.select) {
+        for (const item of options.select) {
+          const option = document.createElement('option');
+          option.value = item.value;
+          option.textContent = item.label;
+          dom.modalSelect.appendChild(option);
+        }
+        dom.modalSelect.value = options.selectValue || options.select[0].value;
+      }
       dom.modalCancel.textContent = options.cancelText || t('cancelModal');
       dom.modalConfirm.textContent = options.confirmText || t('save');
       dom.modalConfirm.className = 'modal-btn ' + (options.danger ? 'danger' : 'primary');
       dom.modal.hidden = false;
       requestAnimationFrame(() => {
         if (options.input) { dom.modalInput.focus(); dom.modalInput.select(); }
+        else if (options.select) dom.modalSelect.focus();
         else dom.modalConfirm.focus();
       });
     });
@@ -559,12 +581,17 @@
     const resolve = modalState.resolve;
     modalState = null;
     dom.modal.hidden = true;
+    dom.modalSelect.replaceChildren();
     resolve(value);
   }
 
   function submitModal() {
     if (!modalState) return;
-    if (modalState.input) {
+    if (modalState.select) {
+      const name = modalState.input ? dom.modalInput.value.trim() : '';
+      if (modalState.input && !name) { showToast(t('compressNameRequired'), 'error'); dom.modalInput.focus(); return; }
+      closeModal({ name, format: dom.modalSelect.value });
+    } else if (modalState.input) {
       const value = dom.modalInput.value.trim();
       if (!value) { showToast(t('nameRequired'), 'error'); dom.modalInput.focus(); return; }
       closeModal(value);
@@ -577,6 +604,7 @@
   document.addEventListener('keydown', (event) => {
     if (dom.modal.hidden) return;
     if (event.key === 'Escape') { event.preventDefault(); closeModal(null); }
+    else if (event.key === 'Enter' && event.target === dom.modalSelect) { event.preventDefault(); submitModal(); }
     else if (event.key === 'Enter' && !event.isComposing && (modalState && modalState.input || modalState && !modalState.danger)) { event.preventDefault(); submitModal(); }
   });
 
@@ -594,8 +622,52 @@
   }
 
   // ── File operations ────────────────────────────────────
+  const ARCHIVE_PATTERN = /\.(zip|tar|tgz|tar\.gz)$/i;
+  function archiveFolder(name) {
+    return name.replace(/\.(tar\.gz|tgz|zip|tar)$/i, '');
+  }
+
+  function canOperate(entry) {
+    return sessionState === 'connected' && files.loaded && !files.loading && !transferBusy() && !!entry
+      && files.entries.some((item) => item.path === entry.path);
+  }
+
+  function hideContextMenu() {
+    dom.fileContextMenu.hidden = true;
+    contextEntry = null;
+  }
+
+  function syncContextMenu() {
+    if (dom.fileContextMenu.hidden) return;
+    const entry = contextEntry;
+    if (!entry || !canOperate(entry)) { hideContextMenu(); return; }
+    for (const button of dom.fileContextMenu.querySelectorAll('button[data-action]')) {
+      const action = button.dataset.action;
+      button.disabled = action === 'extract' && (entry.isDir || !ARCHIVE_PATTERN.test(entry.name));
+    }
+  }
+
+  function openContextMenu(entry, x, y) {
+    if (!canOperate(entry)) return;
+    hideContextMenu();
+    selectFile(entry.path);
+    contextEntry = entry;
+    dom.fileContextMenu.hidden = false;
+    dom.fileContextMenu.style.left = '0px';
+    dom.fileContextMenu.style.top = '0px';
+    syncContextMenu();
+    const rect = dom.fileContextMenu.getBoundingClientRect();
+    const margin = 8;
+    const left = Math.max(margin, Math.min(x, window.innerWidth - rect.width - margin));
+    const top = Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin));
+    dom.fileContextMenu.style.left = left + 'px';
+    dom.fileContextMenu.style.top = top + 'px';
+    const first = dom.fileContextMenu.querySelector('button:not(:disabled)');
+    if (first) first.focus({ preventScroll: true });
+  }
+
   async function createFolder() {
-    if (dom.mkdirBtn.disabled) return;
+    if (sessionState !== 'connected' || !files.loaded || files.loading || transferBusy()) return;
     const name = await openModal({ title: t('newFolderTitle'), message: files.path, input: true, label: t('newFolderLabel'), placeholder: t('newFolderPlaceholder'), confirmText: t('create') });
     if (!name) return;
     try {
@@ -606,9 +678,8 @@
     } catch (err) { showToast(errorText(err), 'error'); }
   }
 
-  async function renameSelected() {
-    const entry = selectedEntry();
-    if (!entry || dom.renameBtn.disabled) return;
+  async function renameEntry(entry) {
+    if (!canOperate(entry)) return;
     const value = await openModal({ title: t('renameTitle'), message: entry.name, input: true, value: entry.name, label: t('renameLabel'), placeholder: t('renamePlaceholder'), confirmText: t('save') });
     if (!value || value === entry.name) return;
     try {
@@ -619,9 +690,8 @@
     } catch (err) { showToast(errorText(err), 'error'); }
   }
 
-  async function deleteSelected() {
-    const entry = selectedEntry();
-    if (!entry || dom.deleteBtn.disabled) return;
+  async function deleteEntry(entry) {
+    if (!canOperate(entry)) return;
     const title = t(entry.isDir ? 'deleteFolderTitle' : 'deleteFileTitle');
     const message = t(entry.isDir ? 'deleteFolderMsg' : 'deleteFileMsg', entry.name);
     const accepted = await openModal({ title, message, confirmText: t('deleteAction'), danger: true });
@@ -643,26 +713,103 @@
     syncToolbar();
   }
 
-  async function downloadSelected() {
-    const entry = selectedEntry();
-    if (dom.downloadBtn.disabled || !entry) return;
+  async function downloadEntry(entry) {
+    if (!canOperate(entry)) return;
     try {
-      const result = await request('download', { path: entry.path, lang });
+      const result = await request('download', { path: entry.path, lang, isDir: !!entry.isDir });
       if (result && result.canceled === false) dom.transferCancel.focus({ preventScroll: true });
     } catch (err) { showToast(errorText(err), 'error'); }
     syncToolbar();
   }
 
-  dom.mkdirBtn.addEventListener('click', createFolder);
-  dom.renameBtn.addEventListener('click', renameSelected);
-  dom.deleteBtn.addEventListener('click', deleteSelected);
+  async function compressEntry(entry) {
+    if (!canOperate(entry)) return;
+    const choice = await openModal({
+      title: t('compressTitle'), message: t('compressMsg', entry.name), input: true, label: t('compressLabel'),
+      placeholder: t('compressPlaceholder'), value: entry.isDir ? entry.name : archiveFolder(entry.name),
+      confirmText: t('compressAction'), selectLabel: t('compressFormat'), selectValue: 'zip',
+      select: [{ value: 'zip', label: 'ZIP (.zip)' }, { value: 'tar', label: 'TAR (.tar)' }, { value: 'tar.gz', label: 'TAR.GZ (.tar.gz)' }]
+    });
+    if (!choice) return;
+    const extension = choice.format === 'zip' ? '.zip' : choice.format === 'tar' ? '.tar' : '.tar.gz';
+    let archiveName = choice.name;
+    if (!archiveName.toLowerCase().endsWith(extension)) archiveName += extension;
+    if (!entry.isDir && archiveName.toLowerCase() === entry.name.toLowerCase()) {
+      archiveName = choice.name + '-copy';
+      if (!archiveName.toLowerCase().endsWith(extension)) archiveName += extension;
+    }
+    try {
+      const result = await request('compress', { path: entry.path, name: archiveName, format: choice.format });
+      if (result && result.started) dom.transferCancel.focus({ preventScroll: true });
+    } catch (err) { showToast(errorText(err), 'error'); }
+    syncToolbar();
+  }
+
+  async function extractEntry(entry) {
+    if (!canOperate(entry) || entry.isDir || !ARCHIVE_PATTERN.test(entry.name)) return;
+    const folder = archiveFolder(entry.name);
+    const accepted = await openModal({
+      title: t('extractTitle'), message: t('extractMsg', entry.name, folder),
+      confirmText: t('extractAction'), danger: false
+    });
+    if (!accepted) return;
+    try {
+      const result = await request('extract', { path: entry.path, lang });
+      if (result && result.started) dom.transferCancel.focus({ preventScroll: true });
+    } catch (err) { showToast(errorText(err), 'error'); }
+    syncToolbar();
+  }
+
   dom.uploadBtn.addEventListener('click', uploadFiles);
-  dom.downloadBtn.addEventListener('click', downloadSelected);
+
+  dom.fileContextMenu.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-action]');
+    if (!button || button.disabled) return;
+    const entry = contextEntry;
+    const action = button.dataset.action;
+    hideContextMenu();
+    if (action === 'download') downloadEntry(entry);
+    else if (action === 'mkdir') createFolder();
+    else if (action === 'rename') renameEntry(entry);
+    else if (action === 'compress') compressEntry(entry);
+    else if (action === 'extract') extractEntry(entry);
+    else if (action === 'delete') deleteEntry(entry);
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!dom.fileContextMenu.hidden && !dom.fileContextMenu.contains(event.target)) hideContextMenu();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !dom.fileContextMenu.hidden && dom.modal.hidden) {
+      event.preventDefault();
+      hideContextMenu();
+      dom.fileList.focus({ preventScroll: true });
+    }
+  });
+  dom.fileList.addEventListener('scroll', hideContextMenu);
+  dom.fileContextMenu.addEventListener('keydown', (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = [...dom.fileContextMenu.querySelectorAll('button[data-action]:not(:disabled)')];
+    if (!items.length) return;
+    event.preventDefault();
+    let index = items.indexOf(document.activeElement);
+    if (event.key === 'Home') index = 0;
+    else if (event.key === 'End') index = items.length - 1;
+    else index = (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[index].focus();
+  });
 
   dom.fileList.addEventListener('click', (event) => {
     if (event.target.closest('.files-placeholder')) return;
     const row = event.target.closest('.file-row');
     selectFile(row ? (files.entries[Number(row.dataset.index)] || {}).path || '' : '');
+  });
+  dom.fileList.addEventListener('contextmenu', (event) => {
+    const row = event.target.closest('.file-row');
+    if (!row || !dom.fileList.contains(row)) return;
+    const entry = files.entries[Number(row.dataset.index)];
+    if (!entry || !canOperate(entry)) return;
+    event.preventDefault();
+    openContextMenu(entry, event.clientX, event.clientY);
   });
   dom.fileList.addEventListener('dblclick', (event) => {
     const row = event.target.closest('.file-row');
@@ -670,7 +817,7 @@
     const entry = files.entries[Number(row.dataset.index)];
     if (!entry) return;
     if (entry.isDir) navigate(entry.path);
-    else { selectFile(entry.path); downloadSelected(); }
+    else { selectFile(entry.path); downloadEntry(entry); }
   });
   dom.fileList.addEventListener('keydown', (event) => {
     if (!files.loaded || !files.entries.length || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -689,10 +836,18 @@
       const entry = selectedEntry();
       if (!entry) return;
       event.preventDefault();
-      if (entry.isDir) navigate(entry.path); else downloadSelected();
+      if (entry.isDir) navigate(entry.path); else downloadEntry(entry);
     } else if (event.key === 'Backspace') { event.preventDefault(); if (!dom.upBtn.disabled) navigate(files.parent); }
-    else if (event.key === 'F2') { event.preventDefault(); renameSelected(); }
-    else if (event.key === 'Delete') { event.preventDefault(); deleteSelected(); }
+    else if (event.key === 'F2') { event.preventDefault(); renameEntry(selectedEntry()); }
+    else if (event.key === 'Delete') { event.preventDefault(); deleteEntry(selectedEntry()); }
+    else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      const entry = selectedEntry();
+      const row = dom.fileList.querySelector('.file-row.selected');
+      if (!entry || !row) return;
+      event.preventDefault();
+      const rect = row.getBoundingClientRect();
+      openContextMenu(entry, rect.left + 24, rect.bottom);
+    }
     else if (event.key === 'F5') { event.preventDefault(); refreshFiles(); }
   });
 
@@ -709,6 +864,14 @@
   dom.pathInput.addEventListener('keydown', (event) => { if (event.key === 'Escape') { dom.pathInput.value = files.path; dom.pathInput.blur(); } });
 
   // ── Transfers ──────────────────────────────────────────
+  function transferDoneKey(direction) {
+    return direction === 'upload' ? 'uploadDone' : direction === 'compress' ? 'compressDone' : direction === 'extract' ? 'extractDone' : 'downloadDone';
+  }
+
+  function transferActiveKey(direction) {
+    return direction === 'upload' ? 'uploading' : direction === 'compress' ? 'compressing' : direction === 'extract' ? 'extracting' : 'downloading';
+  }
+
   function handleTransfer(message) {
     const id = message.id || '';
     if (!id || finishedTransfers.has(id)) return;
@@ -716,12 +879,13 @@
     const now = performance.now();
     if (!transfer || transfer.id !== id) {
       clearTimeout(transferTimer);
-      transfer = { id, direction: message.direction || 'upload', state: message.state || 'started', name: message.name || '', total: Number(message.total) || 0, done: Number(message.done) || 0, message: message.message || '', percent: 0, speed: 0, sampleDone: Number(message.done) || 0, sampleAt: now, canceling: false };
+      transfer = { id, direction: message.direction || 'upload', state: message.state || 'started', name: message.name || '', total: Number(message.total) || 0, done: Number(message.done) || 0, skipped: Number(message.skipped) || 0, message: message.message || '', percent: 0, speed: 0, sampleDone: Number(message.done) || 0, sampleAt: now, canceling: false };
     } else {
       transfer.state = message.state || transfer.state;
       transfer.name = message.name || transfer.name;
       transfer.total = Math.max(Number(message.total) || 0, Number(message.done) || 0, transfer.total);
       transfer.done = Number(message.done) || 0;
+      transfer.skipped = Math.max(transfer.skipped, Number(message.skipped) || 0);
       if (message.message) transfer.message = message.message;
     }
     if (transfer.state === 'completed') { transfer.done = transfer.total || transfer.done; transfer.percent = 100; }
@@ -735,12 +899,12 @@
     if (terminal) {
       finishedTransfers.add(id);
       transfer.canceling = false;
-      if (transfer.state === 'completed') showToast((transfer.direction === 'upload' ? t('uploadDone') : t('downloadDone')) + ' · ' + transfer.name, 'success');
-      else if (transfer.state === 'failed') showToast((lang === 'en' ? '' : '') + (transfer.message || t('errTransfer')), 'error');
+      if (transfer.state === 'completed') showToast(t(transferDoneKey(transfer.direction)) + ' · ' + transfer.name + (transfer.skipped > 0 ? ' · ' + t('skipped', transfer.skipped) : ''), 'success');
+      else if (transfer.state === 'failed') showToast(transfer.message || t('errTransfer'), 'error');
       else showToast(t('canceled'), 'info');
       clearTimeout(transferTimer);
       transferTimer = setTimeout(() => { if (transfer && transfer.id === id) { transfer = null; renderTransfer(); syncToolbar(); } }, transfer.state === 'failed' ? 5200 : 3600);
-      if (transfer.state === 'completed' && transfer.direction === 'upload') refreshAfterTransfer();
+      if (transfer.state === 'completed' && ['upload', 'compress', 'extract'].includes(transfer.direction)) refreshAfterTransfer();
     }
     renderTransfer();
     syncToolbar();
@@ -764,12 +928,14 @@
   function renderTransfer() {
     if (!transfer) { dom.transferCard.hidden = true; return; }
     dom.transferCard.hidden = false;
-    const upload = transfer.direction === 'upload';
+    const direction = transfer.direction;
+    const upload = direction === 'upload';
+    const archive = direction === 'compress' || direction === 'extract';
     const busy = ['started', 'progress', 'running'].includes(transfer.state);
     const stateClass = busy ? '' : (transfer.state === 'completed' ? 'completed' : transfer.state === 'canceled' ? '' : 'failed');
     dom.transferCard.className = 'transfer-card ' + stateClass;
-    dom.transferKind.innerHTML = '<span class="transfer-arrow">' + (upload ? '↑' : '↓') + '</span><span></span>';
-    dom.transferKind.lastElementChild.textContent = transfer.state === 'completed' ? t(upload ? 'uploadDone' : 'downloadDone') : transfer.state === 'failed' ? t('failedShort') : transfer.state === 'canceled' ? t('canceled') : transfer.canceling ? t('canceling') : t(upload ? 'uploading' : 'downloading');
+    dom.transferKind.innerHTML = '<span class="transfer-arrow">' + (archive ? '◇' : upload ? '↑' : '↓') + '</span><span></span>';
+    dom.transferKind.lastElementChild.textContent = transfer.state === 'completed' ? t(transferDoneKey(direction)) : transfer.state === 'failed' ? t('failedShort') : transfer.state === 'canceled' ? t('canceled') : transfer.canceling ? t('canceling') : t(transferActiveKey(direction));
     dom.transferName.textContent = transfer.name || transfer.remotePath || '';
     dom.transferName.title = dom.transferName.textContent;
     dom.transferPercent.textContent = busy && transfer.total <= 0 ? '—' : transfer.percent + '%';
@@ -800,6 +966,7 @@
 
   // ── Language, controls & split layout ──────────────────
   function applyLanguage() {
+    hideContextMenu();
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     for (const element of document.querySelectorAll('[data-i18n]')) {
       const key = element.getAttribute('data-i18n');
@@ -815,6 +982,7 @@
     updateWindowLabels();
     dom.pathInput.setAttribute('aria-label', t('pathLabel'));
     dom.fileList.setAttribute('aria-label', t('filesLabel'));
+    dom.fileContextMenu.setAttribute('aria-label', t('contextMenuLabel'));
     dom.terminalHost.setAttribute('aria-label', t('copyHint'));
     dom.itemCount.title = files.path;
     updateTarget();
@@ -871,6 +1039,7 @@
   });
 
   function updateCompact() {
+    hideContextMenu();
     dom.filesPane.classList.toggle('compact', dom.filesPane.getBoundingClientRect().width < 455);
   }
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateCompact).observe(dom.filesPane);

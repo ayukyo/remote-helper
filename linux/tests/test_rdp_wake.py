@@ -3,6 +3,9 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import os
+import stat
+import subprocess
 import sys
 import tempfile
 import types
@@ -65,10 +68,103 @@ class RdpWakeScriptTests(unittest.TestCase):
     def test_parse_result_is_fail_closed(self):
         self.assertEqual(parse_result("banner\nUNLOCKED\n", 0), "UNLOCKED")
         self.assertEqual(parse_result("ALREADY_UNLOCKED\r\n", 0), "ALREADY_UNLOCKED")
+        self.assertEqual(parse_result("XSESSION_FIXED\nALREADY_UNLOCKED\n", 0), "ALREADY_UNLOCKED")
         self.assertEqual(parse_result("UNKNOWN\n", 0), "WAKE_UNAVAILABLE")
         self.assertEqual(parse_result("", 127), "PYTHON_UNAVAILABLE")
         self.assertEqual(parse_result(None, 0), "WAKE_UNAVAILABLE")
         self.assertEqual(parse_result("UNLOCKED trailing words\n", 0), "WAKE_UNAVAILABLE")
+
+
+class RdpXsessionCompatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.path = self.home / ".xsessionrc"
+        self.module = _load_script(ROOT / "shared" / "rdp-wake" / "unlock.py")
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _stock():
+        return (b"# NVIDIA desktop defaults\n"
+                b'remove_apps=("thunderbird" "rhythmbox" "libreoffice-writer")\n'
+                b'for app in "${remove_apps[@]}"; do\n'
+                b'    rm -f "/usr/share/applications/${app}.desktop"\n'
+                b"done\n")
+
+    def _backups(self):
+        return sorted(self.home.glob(".xsessionrc.remote-helper-backup-*"))
+
+    def test_repairs_known_nvidia_block_with_backup_and_idempotence(self):
+        original = self._stock()
+        self.path.write_bytes(original)
+        os.chmod(self.path, 0o640)
+        self.assertNotEqual(subprocess.run(["sh", "-n", str(self.path)]).returncode, 0)
+        self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_FIXED")
+        patched = self.path.read_bytes()
+        self.assertIn(b'remove_apps="thunderbird rhythmbox libreoffice-writer"', patched)
+        self.assertIn(b"for app in ${remove_apps}; do", patched)
+        self.assertNotIn(b"remove_apps[@]", patched)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
+        backups = self._backups()
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
+        for shell in ("sh", "bash"):
+            self.assertEqual(subprocess.run([shell, "-n", str(self.path)]).returncode, 0)
+        self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_ALREADY_COMPATIBLE")
+        self.assertEqual(self.path.read_bytes(), patched)
+        self.assertEqual(len(self._backups()), 1)
+
+    def test_unknown_or_partial_pattern_is_never_rewritten(self):
+        cases = [
+            b'remove_apps=("only-one" "second")\nfor app in "${remove_apps[@]}"; do :; done\n',
+            b'remove_apps=("thunderbird" "rhythmbox" "libreoffice-writer")\necho keep-me\n',
+            b"# Stock block already changed by the user\nremove_apps=(\"thunderbird\" \"rhythmbox\" \"libreoffice-writer\")\n"
+            b'for app in "${remove_apps[@]}"; do :; done\n# again\n'
+            b'remove_apps=("thunderbird" "rhythmbox" "libreoffice-writer")\n',
+        ]
+        for original in cases:
+            self.path.write_bytes(original)
+            self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_SKIPPED")
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertEqual(self._backups(), [])
+
+    def test_failed_validation_leaves_original_and_no_backup_or_temp(self):
+        original = self._stock()
+        self.path.write_bytes(original)
+        rejected = subprocess.CompletedProcess([], 1)
+        with mock.patch.object(self.module, "_command", return_value=rejected):
+            self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_SKIPPED")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self._backups(), [])
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".xsessionrc"])
+
+    def test_missing_and_already_portable_files_are_untouched_without_backup(self):
+        self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_SKIPPED")
+        self.assertFalse(self.path.exists())
+        portable = self._stock().replace(
+            b'remove_apps=("thunderbird" "rhythmbox" "libreoffice-writer")',
+            b'remove_apps="thunderbird rhythmbox libreoffice-writer"').replace(
+            b'for app in "${remove_apps[@]}"; do', b"for app in ${remove_apps}; do")
+        self.path.write_bytes(portable)
+        self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_ALREADY_COMPATIBLE")
+        self.assertEqual(self.path.read_bytes(), portable)
+        self.assertEqual(self._backups(), [])
+
+    def test_symlink_is_not_followed_or_modified(self):
+        target = self.home / "target"
+        original = self._stock()
+        target.write_bytes(original)
+        try:
+            os.symlink(target, self.path)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unsupported on this host")
+        self.assertEqual(self.module._ensure_xsession_compat(), "XSESSION_SKIPPED")
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(self._backups(), [])
 
 
 class RdpWakeExecutorTests(unittest.TestCase):

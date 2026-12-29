@@ -438,6 +438,8 @@
     .update-reminder { width: 100%; padding: 7px 10px; }
     .update-reminder-copy { flex-direction: row; align-items: baseline; gap: 5px; flex-wrap: wrap; }
     .main { padding: 22px 18px 18px; }
+    /* 原生无框窗口在紧凑宽度下把整条顶部留给窗控，避免语言/主题和按钮被透明拖动层遮挡。 */
+    html[data-frameless="1"] .shell .side { padding-top: 64px; }
     .hero { margin-bottom: 16px; }
     .toolbar { flex-wrap: wrap; }
     .toast-layer { right: 12px; left: 12px; bottom: 12px; align-items: stretch; }
@@ -511,6 +513,16 @@
   .discover-action.existing { color: #8a560c; border-color: #ecd7ae; background: #fff9ed; }
   .discover-action.existing:hover { background: #fff1d8; border-color: #e4c78e; }
   .discover-action:focus-visible, .usb-discover-btn:focus-visible { outline: 3px solid rgba(36,86,240,.25); outline-offset: 2px; }
+  .discover-lan-form { margin: 0 0 11px; padding: 12px; border: 1.5px solid #cbdafb; border-radius: 14px; background: #f8fbff; display: grid; gap: 8px; }
+  .discover-lan-title { color: #1c3d78; font-size: 12.5px; }
+  .discover-lan-form p { margin: 0; color: #5f6c79; font-size: 11px; line-height: 1.6; }
+  .discover-lan-form label { display: grid; gap: 4px; color: #44546a; font-size: 11px; font-weight: 650; }
+  .discover-lan-form input { width: 100%; box-sizing: border-box; min-height: 34px; padding: 6px 8px; border: 1.5px solid #cfd9e8; border-radius: 9px; background: #fff; color: #1c2835; font: 12px var(--sans); outline: none; }
+  .discover-lan-form input:focus { border-color: #6c96f5; box-shadow: 0 0 0 3px rgba(36,86,240,.12); }
+  .discover-lan-form input:disabled { opacity: .6; }
+  .discover-lan-form .discover-lan-error { color: #b3382c; font-weight: 600; }
+  .discover-lan-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .discover-action:disabled { cursor: default; opacity: .55; }
   #discover-rescan { display: inline-flex; align-items: center; gap: 5px; }
   @media (max-width: 520px) { .kind-switch { grid-template-columns: 1fr; } }
   @media (max-width: 520px) {

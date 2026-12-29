@@ -69,6 +69,33 @@ function mockSshHost() {
         // No native window is involved in the headless capture.
       } else if (m.t === 'input') {
         // Echo nothing: this capture is read-only.
+      } else if (m.t === 'compress' || m.t === 'extract') {
+        const entryPath = m.t === 'compress' ? '/home/demo/' + m.name : m.path;
+        const entryName = entryPath.split('/').pop();
+        const direction = m.t;
+        const heldForCancel = m.t === 'compress' && m.name === 'slow.zip';
+        setTimeout(() => {
+          send({ t: 'reply', id: m.id, ok: true, result: { started: true } });
+          const transfer = { t: 'transfer', id: m.id, direction, name: entryName, remotePath: entryPath, total: 4096, skipped: 0, message: '' };
+          if (heldForCancel) { send({ ...transfer, state: 'started', done: 0 }); return; }
+          if (!entries.some(entry => entry.path === entryPath)) entries.push({ path: entryPath, name: entryName, isDir: direction === 'extract', size: 4096, modified: 1798432000 });
+          setTimeout(() => send({ ...transfer, state: 'started', done: 0 }), 40);
+          setTimeout(() => send({ ...transfer, state: 'progress', done: 2048 }), 100);
+          setTimeout(() => send({ ...transfer, state: 'completed', done: 4096 }), 180);
+        }, 20);
+      } else if (m.t === 'download') {
+        const entryName = m.path.split('/').pop();
+        setTimeout(() => {
+          send({ t: 'reply', id: m.id, ok: true, result: { canceled: false } });
+          if (m.isDir) {
+            const transfer = { t: 'transfer', id: m.id, direction: 'download', name: entryName, remotePath: m.path, total: 4096, done: 0, skipped: 0, message: '' };
+            setTimeout(() => send({ ...transfer, state: 'started' }), 40);
+            setTimeout(() => send({ ...transfer, state: 'progress', done: 2048 }), 100);
+            setTimeout(() => send({ ...transfer, state: 'completed', done: 4096 }), 180);
+          }
+        }, 20);
+      } else if (m.t === 'cancel-transfer') {
+        setTimeout(() => send({ t: 'reply', id: m.id, ok: true, result: { canceled: true } }), 20);
       } else if (m.id) {
         setTimeout(() => send({ t: 'reply', id: m.id, ok: false, error: { code: 'SSH_OPERATION_FAILED', message: 'Screenshot harness is read-only (mock host).' } }), 20);
       }
@@ -146,14 +173,21 @@ try {
   await waitFor(sessionId, `document.querySelector('#headerState')?.textContent.includes('已连接')`, 'connected state');
   await waitFor(sessionId, `document.querySelector('#terminalHost')?.innerText.includes('upload complete')`, 'terminal output rendered');
   await waitFor(sessionId, `document.querySelectorAll('#terminalHost .xterm-rows > div').length >= 8`, 'xterm rows rendered');
-  // Select a demo file row to show the real selection styling.
-  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="2"]').click()`);
+  // Right-click an archive row: the menu must belong to that row, not the directory.
+  await ev(sessionId, `(() => {
+    const row = document.querySelector('#fileList .file-row[data-index="5"]');
+    const rect = row.getBoundingClientRect();
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.right - 190, clientY: rect.top + 16 }));
+  })()`);
+  await waitFor(sessionId, `!document.querySelector('#fileContextMenu').hidden`, 'archive context menu');
   await ev(sessionId, `document.fonts && document.fonts.ready`);
   await sleep(450);
   const facts = await ev(sessionId, `({ width: document.documentElement.clientWidth, height: document.documentElement.clientHeight,
     rows: document.querySelectorAll('#fileList .file-row').length, state: document.querySelector('#headerState').textContent.trim(),
     target: document.querySelector('#targetLabel').textContent.trim(), itemCount: document.querySelector('#itemCount').textContent.trim(),
     selected: document.querySelector('#fileList .file-row.selected .entry-name')?.textContent || '',
+    menu: [...document.querySelectorAll('#fileContextMenu button[data-action]')].map(button => ({ action: button.dataset.action, label: button.textContent.trim(), disabled: button.disabled })),
+    menuRect: (() => { const r = document.querySelector('#fileContextMenu').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })(),
     terminalHasPrompt: document.querySelector('#terminalHost').innerText.includes('demo@orin-nx'),
     overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
     overflowY: document.documentElement.scrollHeight > document.documentElement.clientHeight })`);
@@ -161,7 +195,11 @@ try {
   assert.equal(facts.state, '已连接', 'header shows connected');
   assert.match(facts.target, /demo@192\.0\.2\.47/, 'target shows demo user/host');
   assert.match(facts.itemCount, /8 个项目/, 'footer count comes from host data');
-  assert.equal(facts.selected, 'deploy.sh', 'selected row is deploy.sh');
+  assert.equal(facts.selected, 'demo-bundle.tar.gz', 'right-click selects its own row');
+  assert.deepEqual(facts.menu.map(item => item.action), ['download', 'mkdir', 'rename', 'compress', 'extract', 'delete'], 'context menu contains file operations only');
+  assert.deepEqual(facts.menu.filter(item => item.disabled).map(item => item.action), [], 'archive file allows every entry action');
+  assert.ok(facts.menuRect.left >= 8 && facts.menuRect.top >= 8 && facts.menuRect.right <= facts.width - 8 && facts.menuRect.bottom <= facts.height - 8, 'context menu stays within viewport');
+  assert.equal(facts.menu.find(item => item.action === 'extract').label, '解压到当前目录');
   assert.equal(facts.terminalHasPrompt, true, 'xterm rendered the transcript');
   assert.equal(facts.overflowX, false, 'no horizontal page overflow');
   assert.equal(facts.overflowY, false, 'no vertical page overflow');
@@ -174,7 +212,73 @@ try {
   assert.ok(width >= 1000 && height >= 700, 'captured viewport dimensions sensible: ' + width + 'x' + height);
   mkdirSync(path.dirname(output), { recursive: true });
   writeFileSync(output, png);
-  console.log(`PASS SSH workspace screenshot ${path.relative(root, output)} ${width}x${height} ${png.length} bytes; ${facts.state}; ${facts.itemCount}; target=${facts.target}`);
+  // Exercise the actual production UI handlers through the documented host messages.
+  // 1. Folder rows cannot be extracted and keep recursive download available.
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="0"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 265 }))`);
+  assert.deepEqual(await ev(sessionId, `[...document.querySelectorAll('#fileContextMenu button:disabled')].map(button => button.dataset.action)`), ['extract'], 'folder only disables extract');
+  assert.equal(await ev(sessionId, `document.querySelector('#fileList .file-row.selected .entry-name').textContent`), 'config');
+  await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="extract"]').click()`);
+  assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'extract').length`), 0, 'disabled extract sends nothing');
+  // 2. Escape closes the menu without clearing the selected row.
+  await ev(sessionId, `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  assert.equal(await ev(sessionId, `document.querySelector('#fileContextMenu').hidden`), true, 'Escape closes menu');
+  assert.equal(await ev(sessionId, `document.querySelector('#fileList .file-row.selected .entry-name').textContent`), 'config');
+  // 3. Blank table space and the directory path itself never open a file menu.
+  await ev(sessionId, `document.querySelector('#fileList').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 700 }))`);
+  assert.equal(await ev(sessionId, `document.querySelector('#fileContextMenu').hidden`), true, 'blank file-list space has no menu');
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="0"]').click({ bubbles: true }), document.querySelector('#fileList').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))`);
+  await ev(sessionId, `document.querySelector('#modalCancel').click()`);
+  // 4. A directory download asks the backend to recurse (isDir), not to download a file stream.
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="0"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 265 }))`);
+  await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="download"]').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'download' && message.path === '/home/demo/config' && message.isDir === true)`, 'directory download request');
+  await waitFor(sessionId, `document.querySelector('#transferCard').hidden === false && document.querySelector('#transferKind').textContent.includes('正在下载')`, 'directory download progress card');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('下载完成')`, 'directory download completion');
+  await waitFor(sessionId, `[...document.querySelectorAll('#toastRegion .toast')].some(toast => toast.textContent.includes('下载完成') && toast.textContent.includes('config'))`, 'directory download toast');
+  // 5. Compress shows format + name, posts the explicit payload, and refreshes the SFTP list on success.
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="5"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 440 }))`);
+  await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="compress"]').click()`);
+  await waitFor(sessionId, `!document.querySelector('#modal').hidden && document.querySelector('#modalSelect').value === 'zip'`, 'compress dialog');
+  assert.equal(await ev(sessionId, `[...document.querySelector('#modalSelect').options].map(option => option.value).join(',')`), 'zip,tar,tar.gz');
+  assert.equal(await ev(sessionId, `document.querySelector('#modalInput').value`), 'demo-bundle', 'archive name derived from file');
+  await ev(sessionId, `document.querySelector('#modalConfirm').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'compress' && message.path === '/home/demo/demo-bundle.tar.gz' && message.name === 'demo-bundle.zip' && message.format === 'zip')`, 'compress request payload');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('压缩完成')`, 'compress completion');
+  await waitFor(sessionId, `document.querySelectorAll('#fileList .file-row').length === 9`, 'refreshed list includes archive');
+  assert.equal(await ev(sessionId, `[...document.querySelectorAll('#fileList .entry-name')].some(node => node.textContent === 'demo-bundle.zip')`), true, 'new archive is listed after refresh');
+  // 6. Extract confirms the target folder then posts the archive path; no local filesystem path is sent by the renderer.
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="5"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 440 }))`);
+  await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="extract"]').click()`);
+  await waitFor(sessionId, `!document.querySelector('#modal').hidden && document.querySelector('#modalTitle').textContent.includes('解压')`, 'extract confirmation');
+  assert.match(await ev(sessionId, `document.querySelector('#modalMessage').textContent`), /demo-bundle/);
+  await ev(sessionId, `document.querySelector('#modalConfirm').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'extract' && message.path === '/home/demo/demo-bundle.tar.gz' && Object.keys(message).sort().join(',') === 'id,lang,path,t')`, 'extract request payload');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('解压完成')`, 'extract completion');
+  // 7. Right-click/keyboard context menu both select the row they target; language switch relabels.
+  await ev(sessionId, `document.querySelector('#fileList').focus(), document.querySelector('#fileList').dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true }))`);
+  assert.equal(await ev(sessionId, `document.querySelector('#fileContextMenu').hidden`), false, 'keyboard opens context menu');
+  await ev(sessionId, `document.querySelector('#langBtn').click()`);
+  await waitFor(sessionId, `document.querySelector('#fileContextMenu').hidden`, 'menu closes on language switch');
+  assert.equal(await ev(sessionId, `document.querySelector('#langBtn').textContent`), '中文');
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="5"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 440 }))`);
+  assert.deepEqual(await ev(sessionId, `[...document.querySelectorAll('#fileContextMenu button[data-action]')].map(button => button.textContent.trim())`), ['Download', 'New folder', 'Rename', 'Compress…', 'Extract to this folder', 'Delete']);
+  await ev(sessionId, `document.querySelector('#langBtn').click()`);
+  await waitFor(sessionId, `document.querySelector('#langBtn').textContent === 'EN'`, 'language restored');
+  // 8. Cancel on a running archive action sends the job id and keeps the card visible until a terminal event.
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="5"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 440 }))`);
+  await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="compress"]').click()`);
+  await ev(sessionId, `document.querySelector('#modalInput').value = 'slow', document.querySelector('#modalInput').dispatchEvent(new Event('input', { bubbles: true })), document.querySelector('#modalConfirm').click()`);
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('正在压缩')`, 'compress in progress');
+  assert.equal(await ev(sessionId, `document.querySelector('#transferCancel').textContent`), '取消');
+  await ev(sessionId, `document.querySelector('#transferCancel').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'cancel-transfer')`, 'cancel request');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('正在取消…') && document.querySelector('#transferCancel').disabled`, 'cancel pending state');
+  const lastCompress = await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'compress').at(-1).id`);
+  await ev(sessionId, `window.__rhSshInject({ t: 'transfer', id: ${JSON.stringify(lastCompress)}, direction: 'compress', state: 'canceled', name: 'slow.zip' })`);
+  await waitFor(sessionId, `[...document.querySelectorAll('#toastRegion .toast')].some(toast => toast.textContent.includes('已取消'))`, 'cancel confirmation');
+  assert.deepEqual(pipe.problems, [], 'no uncaught errors or console errors after interactions');
+  assert.deepEqual(await ev(sessionId, `window.__rhSshPosted.filter(message => !['resize', 'window', 'input', 'list'].includes(message.t) && message.id).filter(message => Object.keys(message).some(key => ['localPath', 'file', 'files', 'destination'].includes(key))).map(message => message.t)`), [], 'no local paths sent for remote file operations');
+  console.log(`PASS SSH workspace screenshot + context-menu interactions ${path.relative(root, output)} ${width}x${height} ${png.length} bytes; ${facts.state}; ${facts.itemCount}; target=${facts.target}`);
   await sendPipe('Target.closeTarget', { targetId }).catch(() => {});
 } catch (err) {
   code = 1;

@@ -102,10 +102,11 @@ internal static class UsbDiscoveryTests
                 return host is "192.168.55.1" or "192.168.77.1";
             }, warnings);
             if (devices.Count != 3) throw new Exception("duplicate NICs should collapse to three targets, got " + devices.Count);
-            var orin = devices.Single(d => d.Address == "192.168.55.1");
-            if (orin.Id != "usb-net:192.168.55.1" || orin.DeviceType != "orin-usb" || orin.Kind != Backend.RdpKind ||
-                !orin.Available || orin.Status != "ready" || !orin.Reachable || orin.Note.Split(" / ").Length != 2)
-                throw new Exception("NVIDIA grouping classification mismatch: " + JsonSerializer.Serialize(orin));
+            var orin = devices.Single(d => d.UsbHost == "192.168.55.1");
+            if (orin.Id != "usb-net:192.168.55.1" || orin.DeviceType != "nvidia-usb" || orin.Kind != Backend.RdpKind ||
+                orin.Available || orin.Reachable || orin.Host != "" || orin.Address != "" ||
+                orin.Status != "lan-address-required" || orin.Note.Split(" / ").Length != 2)
+                throw new Exception("NVIDIA USB peer must not be presented as a ready LAN address: " + JsonSerializer.Serialize(orin));
             var generic = devices.Single(d => d.Address == "192.168.77.1");
             if (generic.DeviceType != "usb-rdp" || generic.Status != "ready" || generic.SuggestedAlias != "")
                 throw new Exception("reachable generic USB RDP link should be available without asserting its hardware");
@@ -118,7 +119,7 @@ internal static class UsbDiscoveryTests
             if (probedHost != "10.20.30.1") throw new Exception("expected RDP probe of final grouped target");
         });
 
-        run("USB discovery: NVIDIA subnet fallback works without gateway; ADB and network failures remain independent", () =>
+        run("USB discovery: NVIDIA subnet identifies an unresolved USB peer; ADB and network failures remain independent", () =>
         {
             var warnings = new List<UsbDiscoveryWarning>();
             string? probedHost = null;
@@ -126,9 +127,10 @@ internal static class UsbDiscoveryTests
             {
                 new NetworkAdapterCandidate { Id = "orn", Name = "Orin", Description = "Remote USB RNDIS", Addresses = new() { "192.168.55.200" }, Gateway = "" },
             }, (host, _) => { probedHost = host; return false; }, warnings);
-            if (probedHost != "192.168.55.1" || devices.Single().DeviceType != "orin-usb" ||
-                devices.Single().Status != "rdp-unreachable" || !devices.Single().Available)
-                throw new Exception("known NVIDIA USB subnet should still be discoverable when RDP is not ready");
+            var device = devices.Single();
+            if (probedHost is not null || device.DeviceType != "nvidia-usb" || device.UsbHost != "192.168.55.1" ||
+                device.Status != "lan-address-required" || device.Available || device.Host != "")
+                throw new Exception("known NVIDIA USB subnet should identify the peer without claiming a LAN endpoint");
             if (warnings.Count != 0) throw new Exception("gateway fallback should not generate a warning");
 
             using var adb = new AdbVncConnector(Dir(), adbPathOverride: "fake-adb.exe", runner: (_, _, _) => throw new FileNotFoundException("package adb missing"));
@@ -189,7 +191,13 @@ internal static class UsbDiscoveryTests
             using var connector = new AdbVncConnector(dir, adbPathOverride: "fake-adb.exe",
                 runner: (_, _, _) => new AdbCommandResult(0, adbListing, ""));
             var adapter = new NetworkAdapterCandidate { Id = "n1", Name = "Orin", Description = "NVIDIA USB NCM", Addresses = new() { "192.168.55.100" }, Gateway = "192.168.55.1" };
-            var discovery = new UsbDiscovery(connector, () => new[] { adapter }, (_, _) => true);
+            var discovery = new UsbDiscovery(connector, () => new[] { adapter }, (_, _) => true,
+                lanQuery: (gateway, user, password) =>
+                {
+                    if (gateway != "192.168.55.1" || user != "nano" || password != "not-logged-secret")
+                        throw new UsbLanException(422, "USB_LOGIN_FAILED", "bad test credentials");
+                    return new[] { new DeviceLanAddress("10.9.150.50", "wlan0", true), new DeviceLanAddress("10.20.0.5", "eth0", false) };
+                });
             var backend = new Backend(dir, "native-test-token", Path.Combine(dir, "missing.json"),
                 credentialWriter: (_, _, _) => credentialWrites++, launcher: _ => { launches++; return 1; },
                 credentialCleaner: _ => { }, tcpProbe: (_, _, _) => Task.FromResult(false),
@@ -204,19 +212,45 @@ internal static class UsbDiscoveryTests
             if (launches != 0 || credentialWrites != 0 || Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records").GetArrayLength() != 0)
                 throw new Exception("discovery must not launch sessions, write credentials or create records");
 
-            ApiResponse created = Req(backend, "POST", "/api/records", "{\"alias\":\"Orin NX USB\",\"host\":\"192.168.55.1\"}");
+            ApiResponse created = Req(backend, "POST", "/api/records", "{\"alias\":\"Nano over USB\",\"host\":\"10.9.150.50\"}");
             if (created.Status != 201) throw new Exception("could not create RDP record: " + created.Body);
             string id = Body(created).GetProperty("record").GetProperty("id").GetString()!;
-            found = Body(Req(backend, "POST", "/api/usb-discovery", "{}"));
-            var hint = found.GetProperty("devices").EnumerateArray().Single(d => d.GetProperty("id").GetString() == "usb-net:192.168.55.1")
-                .GetProperty("duplicateOf");
-            if (hint.GetProperty("id").GetString() != id || hint.GetProperty("alias").GetString() != "Orin NX USB")
-                throw new Exception("configured USB network should point to the saved card");
+            ApiResponse resolved = Req(backend, "POST", "/api/usb-lan-address",
+                "{\"gateway\":\"192.168.55.1\",\"username\":\"nano\",\"password\":\"not-logged-secret\"}");
+            if (resolved.Status != 200) throw new Exception("could not resolve LAN address: " + resolved.Body);
+            var lan = Body(resolved).GetProperty("device");
+            if (lan.GetProperty("host").GetString() != "10.9.150.50" || lan.GetProperty("address").GetString() != "10.9.150.50" ||
+                lan.GetProperty("usbHost").GetString() != "192.168.55.1" || lan.GetProperty("device_type").GetString() != "nvidia-usb" ||
+                !lan.GetProperty("available").GetBoolean() || !lan.GetProperty("reachable").GetBoolean() ||
+                lan.GetProperty("status").GetString() != "ready" || lan.GetProperty("suggested_alias").GetString() != "NVIDIA USB 设备" ||
+                !lan.GetProperty("note").GetString()!.Contains("wlan0") || !lan.GetProperty("note").GetString()!.Contains("默认路由"))
+                throw new Exception("LAN result should use the board's routed address, not the USB gateway: " + resolved.Body);
+            var hint = lan.GetProperty("duplicateOf");
+            if (hint.GetProperty("id").GetString() != id || hint.GetProperty("alias").GetString() != "Nano over USB")
+                throw new Exception("resolved LAN address should point to the saved card");
+            if (credentialWrites != 0 || launches != 0 || backend.Handle("GET", "/api/bootstrap", Backend.ApiHost, null, "native-test-token", null).Body.Contains("not-logged-secret"))
+                throw new Exception("USB lookup credentials must not be saved, logged or launch anything");
+            foreach (string path in new[] { "POST /api/usb-lan-address" })
+            {
+                foreach (string payload in new[] { "{\"gateway\":\"192.168.55.1\",\"username\":\"nano\",\"password\":\"wrong\"}",
+                    "{\"gateway\":\"192.0.2.99\",\"username\":\"nano\",\"password\":\"not-logged-secret\"}",
+                    "{\"gateway\":\"192.168.55.1\",\"username\":\"\",\"password\":\"not-logged-secret\"}",
+                    "{\"gateway\":\"192.168.55.1\",\"username\":\"nano\"}" })
+                {
+                    ApiResponse rejected = Req(backend, "POST", path.Replace("POST ", ""), payload);
+                    if (rejected.Status != 400 && rejected.Status != 409 && rejected.Status != 422)
+                        throw new Exception("malformed or unauthorized USB lookup was not rejected: " + rejected.Status + " " + rejected.Body);
+                }
+            }
+            if (Req(backend, "POST", "/api/usb-lan-address", "{\"gateway\":\"192.168.55.1\"}").Body.Contains("not-logged-secret") ||
+                backend.Handle("POST", "/api/usb-lan-address", Backend.ApiHost, null, "wrong-token",
+                    "{\"gateway\":\"192.168.55.1\",\"username\":\"nano\",\"password\":\"not-logged-secret\"}").Status != 401)
+                throw new Exception("LAN lookup must require the session and never echo a password");
 
-            ApiResponse duplicate = Req(backend, "POST", "/api/records", "{\"alias\":\"Duplicate\",\"host\":\"192.168.55.1.\"}");
+            ApiResponse duplicate = Req(backend, "POST", "/api/records", "{\"alias\":\"Duplicate\",\"host\":\"10.9.150.50.\"}");
             if (duplicate.Status != 409 || Body(duplicate).GetProperty("error").GetProperty("code").GetString() != "DUPLICATE_CONNECTION")
                 throw new Exception("equivalent RDP endpoint should be rejected: " + duplicate.Body);
-            ApiResponse otherPort = Req(backend, "POST", "/api/records", "{\"alias\":\"Other port\",\"host\":\"192.168.55.1\",\"port\":3390}");
+            ApiResponse otherPort = Req(backend, "POST", "/api/records", "{\"alias\":\"Other port\",\"host\":\"10.9.150.50\",\"port\":3390}");
             if (otherPort.Status != 201) throw new Exception("RDP endpoint on another port should remain distinct: " + otherPort.Body);
 
             ApiResponse adb = Req(backend, "POST", "/api/records", "{\"kind\":\"adb-vnc\",\"alias\":\"RK A\",\"host\":\"7998RKUSBGEN\"}");

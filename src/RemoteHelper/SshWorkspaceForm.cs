@@ -220,7 +220,19 @@ internal sealed class SshWorkspaceForm : Form
                     if (live) PickUploads(id, ReadText(root, "path"), ReadText(root, "lang"));
                     return;
                 case "download":
-                    if (live) PickDownload(id, ReadText(root, "path"), ReadText(root, "lang"));
+                    if (live) PickDownload(id, ReadText(root, "path"), ReadText(root, "lang"), ReadFlag(root, "isDir"));
+                    return;
+                case "compress":
+                    if (!live) return;
+                    if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在处理，请等待完成或先取消。"), true); return; }
+                    Reply(id, new { started = true });
+                    _ = RunCompressAsync(ReadText(root, "path"), ReadText(root, "name"), ReadText(root, "format"));
+                    return;
+                case "extract":
+                    if (!live) return;
+                    if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在处理，请等待完成或先取消。"), true); return; }
+                    Reply(id, new { started = true });
+                    _ = RunExtractAsync(ReadText(root, "path"));
                     return;
                 case "cancel-transfer":
                     _session.CancelTransfer();
@@ -274,7 +286,7 @@ internal sealed class SshWorkspaceForm : Form
             WindowState = FormWindowState.Normal;
             return;
         }
-        MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
+        MaximizedBounds = WindowMaximizer.BoundsFor(Screen.FromHandle(Handle).WorkingArea);
         WindowState = FormWindowState.Maximized;
     }
 
@@ -401,12 +413,32 @@ internal sealed class SshWorkspaceForm : Form
         _ = RunUploadsAsync(dialog.FileNames, remoteDirectory);
     }
 
-    private void PickDownload(string id, string remotePath, string lang)
+    private void PickDownload(string id, string remotePath, string lang, bool isDir)
     {
         if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在传输，请等待完成或先取消。"), true); return; }
+        bool english = lang.StartsWith("en", StringComparison.OrdinalIgnoreCase);
         string name = remotePath.TrimEnd('/');
         int slash = name.LastIndexOf('/');
         if (slash >= 0) name = name[(slash + 1)..];
+        if (isDir)
+        {
+            using var folder = new FolderBrowserDialog
+            {
+                UseDescriptionForTitle = true,
+                Description = english ? "Choose where to save the folder “" + name + "”" : "选择保存文件夹 “" + name + "” 的位置（将在此处创建同名文件夹）",
+                ShowNewFolderButton = true,
+                SelectedPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            };
+            if (folder.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(folder.SelectedPath))
+            {
+                Reply(id, new { canceled = true });
+                return;
+            }
+            string parent = folder.SelectedPath;
+            Reply(id, new { canceled = false, name, isDir = true });
+            _ = RunDownloadDirectoryAsync(remotePath, parent);
+            return;
+        }
         foreach (char bad in Path.GetInvalidFileNameChars()) name = name.Replace(bad, '_');
         if (name.Length == 0 || name == "." || name == "..") name = "download";
         using var dialog = new SaveFileDialog
@@ -414,7 +446,7 @@ internal sealed class SshWorkspaceForm : Form
             OverwritePrompt = true,
             AddExtension = false,
             FileName = name,
-            Title = lang.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "Save remote file as" : "选择远端文件的保存位置"
+            Title = english ? "Save remote file as" : "选择远端文件的保存位置"
         };
         if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
         {
@@ -428,7 +460,7 @@ internal sealed class SshWorkspaceForm : Form
 
     private void EmitTransfer(SshTransferProgress p)
     {
-        Dispatch(() => Post(new { t = "transfer", p.Id, p.Direction, p.State, p.Name, p.RemotePath, p.Total, p.Done, p.Message }));
+        Dispatch(() => Post(new { t = "transfer", p.Id, p.Direction, p.State, p.Name, p.RemotePath, p.Total, p.Done, p.Skipped, p.Message }));
     }
 
     private async Task RunUploadsAsync(string[] localPaths, string remoteDirectory)
@@ -480,6 +512,90 @@ internal sealed class SshWorkspaceForm : Form
             string message = ErrorMessage(ex, "下载");
             _log("SSH download failed type=" + ex.GetType().Name + " code=" + (ex as SshWorkspaceException)?.Code);
             EmitTransfer(new SshTransferProgress { Id = tid, Direction = "download", State = "failed", Name = Path.GetFileName(localPath), RemotePath = remotePath, Message = message });
+        }
+        finally
+        {
+            _session.EndTransfer();
+            _transferBusy = false;
+        }
+    }
+
+    private async Task RunDownloadDirectoryAsync(string remotePath, string localParent)
+    {
+        _transferBusy = true;
+        CancellationToken token = _session.BeginTransfer();
+        string tid = Guid.NewGuid().ToString("N");
+        string name = remotePath.TrimEnd('/');
+        int slash = name.LastIndexOf('/');
+        if (slash >= 0) name = name[(slash + 1)..];
+        try
+        {
+            await Task.Run(() => _session.DownloadDirectoryAsync(remotePath, localParent, tid, EmitTransfer, token));
+        }
+        catch (OperationCanceledException)
+        {
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "download", State = "canceled", Name = name, RemotePath = remotePath });
+        }
+        catch (Exception ex)
+        {
+            string message = ErrorMessage(ex, "文件夹下载");
+            _log("SSH folder download failed type=" + ex.GetType().Name + " code=" + (ex as SshWorkspaceException)?.Code);
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "download", State = "failed", Name = name, RemotePath = remotePath, Message = message });
+        }
+        finally
+        {
+            _session.EndTransfer();
+            _transferBusy = false;
+        }
+    }
+
+    private async Task RunCompressAsync(string remotePath, string archiveName, string format)
+    {
+        _transferBusy = true;
+        CancellationToken token = _session.BeginTransfer();
+        string tid = Guid.NewGuid().ToString("N");
+        try
+        {
+            await Task.Run(() => _session.CompressAsync(remotePath, archiveName, format, tid, EmitTransfer, token));
+        }
+        catch (OperationCanceledException)
+        {
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "compress", State = "canceled", Name = archiveName, RemotePath = remotePath });
+        }
+        catch (Exception ex)
+        {
+            string message = ErrorMessage(ex, "压缩");
+            _log("SSH compress failed type=" + ex.GetType().Name + " code=" + (ex as SshWorkspaceException)?.Code);
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "compress", State = "failed", Name = archiveName, RemotePath = remotePath, Message = message });
+        }
+        finally
+        {
+            _session.EndTransfer();
+            _transferBusy = false;
+        }
+    }
+
+    private async Task RunExtractAsync(string archivePath)
+    {
+        _transferBusy = true;
+        CancellationToken token = _session.BeginTransfer();
+        string tid = Guid.NewGuid().ToString("N");
+        string name = archivePath.TrimEnd('/');
+        int slash = name.LastIndexOf('/');
+        if (slash >= 0) name = name[(slash + 1)..];
+        try
+        {
+            await Task.Run(() => _session.ExtractAsync(archivePath, tid, EmitTransfer, token));
+        }
+        catch (OperationCanceledException)
+        {
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "extract", State = "canceled", Name = name, RemotePath = archivePath });
+        }
+        catch (Exception ex)
+        {
+            string message = ErrorMessage(ex, "解压");
+            _log("SSH extract failed type=" + ex.GetType().Name + " code=" + (ex as SshWorkspaceException)?.Code);
+            EmitTransfer(new SshTransferProgress { Id = tid, Direction = "extract", State = "failed", Name = name, RemotePath = archivePath, Message = message });
         }
         finally
         {

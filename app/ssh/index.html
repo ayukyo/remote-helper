@@ -98,11 +98,6 @@
 
         <div class="file-toolbar" role="toolbar" aria-label="文件操作">
           <button type="button" class="tool-btn primary" id="uploadBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg><span data-i18n="upload">上传</span></button>
-          <button type="button" class="tool-btn" id="downloadBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg><span data-i18n="download">下载</span></button>
-          <span class="tool-divider" aria-hidden="true"></span>
-          <button type="button" class="tool-btn" id="mkdirBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v6M9 14h6"/></svg><span data-i18n="newFolder">新建</span></button>
-          <button type="button" class="tool-btn" id="renameBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5.5 4 4M4 20l1-5L16.5 3.5a1.4 1.4 0 0 1 2 0l2 2a1.4 1.4 0 0 1 0 2L9 19Z"/></svg><span data-i18n="rename">重命名</span></button>
-          <button type="button" class="tool-btn danger" id="deleteBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg><span data-i18n="delete">删除</span></button>
         </div>
 
         <div class="transfer-card" id="transferCard" hidden aria-live="polite">
@@ -137,11 +132,23 @@
       <p id="modalMessage"></p>
       <input id="modalInput" type="text" hidden spellcheck="false" autocomplete="off" aria-labelledby="modalLabel">
       <label id="modalLabel" class="sr-only" hidden for="modalInput"></label>
+      <select id="modalSelect" hidden aria-labelledby="modalSelectLabel" spellcheck="false"></select>
+      <label id="modalSelectLabel" class="sr-only" hidden for="modalSelect"></label>
       <div class="modal-actions">
         <button type="button" class="modal-btn secondary" id="modalCancel"></button>
         <button type="button" class="modal-btn primary" id="modalConfirm"></button>
       </div>
     </div>
+  </div>
+  <div class="context-menu" id="fileContextMenu" role="menu" hidden aria-label="文件操作">
+    <button type="button" role="menuitem" data-action="download" data-i18n="download" aria-keyshortcuts="Enter"></button>
+    <div class="context-separator" role="separator"></div>
+    <button type="button" role="menuitem" data-action="mkdir" data-i18n="newFolder"></button>
+    <button type="button" role="menuitem" data-action="rename" data-i18n="rename" aria-keyshortcuts="F2"></button>
+    <button type="button" role="menuitem" data-action="compress" data-i18n="compress"></button>
+    <button type="button" role="menuitem" data-action="extract" data-i18n="extract"></button>
+    <div class="context-separator" role="separator"></div>
+    <button type="button" role="menuitem" class="danger" data-action="delete" data-i18n="delete" aria-keyshortcuts="Delete"></button>
   </div>
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   <script src="vendor/xterm/xterm.js"></script>

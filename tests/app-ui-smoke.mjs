@@ -2323,6 +2323,45 @@ async function main() {
     c.close();
   });
 
+  await scenario('native compact window keeps interactive controls clear of the caption rail', async open => {
+    const c = await open({ nativeHost: true });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'compact native cards ready');
+    for (const [width, height] of [[800, 500], [700, 500], [480, 420]]) {
+      await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await waitMs(c, 140);
+      const layout = await ev(c, `(() => {
+        const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+        const interactive = ['#new-btn', '#usb-discover-btn', '.lang-switch button', '.theme-switch button'];
+        const boxes = Array.from(document.querySelectorAll(interactive.join(','))).map(el => {
+          const r = rect(el), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { id: el.id || el.dataset.language || el.dataset.themeChoice || el.textContent.trim(), ...r, hit: !!hit && (hit === el || el.contains(hit)), visible: r.width > 0 && r.height > 0 };
+        });
+        const railButtons = Array.from(document.querySelectorAll('.window-rail .window-btn')).map(rect);
+        const sideBlocks = Array.from(document.querySelectorAll('.brand, .side-actions, .platform-box')).map(rect);
+        return { frameless: document.documentElement.dataset.frameless, viewport: [innerWidth, innerHeight], boxes, railButtons, sideBlocks,
+          rail: rect(document.querySelector('.window-rail')),
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          shellColumns: getComputedStyle(document.querySelector('.shell')).gridTemplateColumns };
+      })()`);
+      assert.equal(layout.frameless, '1');
+      assert.deepEqual(layout.viewport, [width, height]);
+      assert.ok(layout.boxes.length >= 6, 'new, USB, language and theme controls are present');
+      assert.ok(layout.railButtons.length === 3 && layout.railButtons.every(r => r.width === 30 && r.height === 30), 'window caption buttons stay full size');
+      for (const b of layout.boxes) {
+        assert.ok(b.visible, width + 'px: ' + b.id + ' stays visible');
+        assert.ok(b.left >= 0 && b.right <= width + 0.5, width + 'px: ' + b.id + ' stays inside the viewport');
+        assert.ok(b.bottom <= height + 0.5, width + 'px: ' + b.id + ' stays above the window bottom');
+        assert.equal(b.hit, true, width + 'px: ' + b.id + ' receives hits at its centre: ' + JSON.stringify(b));
+      }
+      for (const b of layout.sideBlocks) {
+        assert.ok(b.top >= layout.rail.bottom - 0.5, width + 'px: sidebar controls start below the full caption rail');
+        assert.ok(b.left >= 0 && b.right <= width + 0.5, width + 'px: sidebar block stays inside the viewport');
+      }
+      assert.ok(layout.overflowX <= 0, width + 'px: compact native layout does not scroll horizontally, overflow=' + layout.overflowX);
+    }
+    c.close();
+  });
+
   await scenario('SSH 无边框窗口：边缘和四角由页面交给原生缩放，标题栏拖动不受影响', async () => {
     const c = await openWorkspacePage();
     const { width, height } = await ev(c, '({ width: document.documentElement.clientWidth, height: document.documentElement.clientHeight })');

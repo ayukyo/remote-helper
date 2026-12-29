@@ -38,6 +38,7 @@ internal sealed class SshTransferProgress
     public string RemotePath { get; set; } = "";
     public long Total { get; set; }
     public long Done { get; set; }
+    public int Skipped { get; set; }
     public string Message { get; set; } = "";
 }
 
@@ -96,6 +97,14 @@ internal static class SshWorkspacePaths
         return slash <= 0 ? "/" : path[..slash];
     }
 
+    /// <summary>Return the literal POSIX basename; backslash is an ordinary filename character on remote Linux hosts.</summary>
+    public static string FileName(string path)
+    {
+        path = Collapse(path);
+        if (path == "/") return "";
+        return path[(path.LastIndexOf('/') + 1)..];
+    }
+
     public static bool IsAtOrInside(string path, string directory)
     {
         path = Collapse(path);
@@ -140,6 +149,9 @@ internal interface ISshWorkspaceSession : IDisposable
     Task DeleteAsync(string path, bool recursive, CancellationToken cancellationToken);
     Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
     Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
+    Task DownloadDirectoryAsync(string remotePath, string localParentDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
+    Task CompressAsync(string remotePath, string archiveName, string format, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
+    Task ExtractAsync(string archivePath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
     CancellationToken BeginTransfer();
     void EndTransfer();
     void CancelTransfer();

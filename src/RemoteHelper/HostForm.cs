@@ -35,6 +35,8 @@ public sealed class HostForm : Form
     private bool _firstPaintLogged;
     private float _spinnerAngle;
     private bool? _lastMaximizedSent;
+    private readonly HashSet<int> _rdpProcessIds = new();
+    private bool _rdpMinimizeOwned;
 
     public HostForm(Backend backend, string token)
     {
@@ -45,6 +47,7 @@ public sealed class HostForm : Form
             Icon = (Icon)source.Clone();
         _backend.AdbVnc.ViewerOpener = OpenVncViewer;
         _backend.SshWorkspaceOpener = OpenSshWorkspace;
+        _backend.UseRdpLauncher(LaunchRdpOnUiThread);
         Text = "Remote Helper · 远程桌面工作台";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
@@ -95,6 +98,69 @@ public sealed class HostForm : Form
         session.CloseViewer = form.RequestClose;
         form.Show(this);
         _backend.Log("VNC WINDOW opened serial=" + session.Serial + " size=" + form.Width + "x" + form.Height);
+    }
+
+    /// <summary>
+    /// RDP 请求来自后台工作线程，而 mstsc 需要由拥有前台窗口的 UI 线程启动。
+    /// 启动前先让开工作台，避免已连接的远程桌面被仍在前台的工作台遮住；
+    /// mstsc 退出后仅还原由本次连接最小化的工作台。
+    /// </summary>
+    private int LaunchRdpOnUiThread(string remote)
+    {
+        if (_closed || IsDisposed || Disposing) throw new InvalidOperationException("工作台已经关闭。");
+        if (InvokeRequired) return (int)Invoke(new Func<int>(() => LaunchRdpOnUiThread(remote)));
+        if (!IsHandleCreated) throw new InvalidOperationException("工作台尚未就绪。");
+        if (WindowState != FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Minimized;
+            _rdpMinimizeOwned = true;
+        }
+        Process process;
+        try
+        {
+            process = Backend.StartMstscProcess(remote);
+        }
+        catch
+        {
+            RestoreAfterRdp();
+            throw;
+        }
+        _rdpProcessIds.Add(process.Id);
+        _backend.Log("RDP LAUNCH pid=" + process.Id + " target=" + remote);
+        _ = WatchRdpProcessAsync(process);
+        return process.Id;
+    }
+
+    private async Task WatchRdpProcessAsync(Process process)
+    {
+        try
+        {
+            await Task.Run(() => process.WaitForExit()).ConfigureAwait(false);
+            if (_closed || IsDisposed || Disposing) return;
+            BeginInvoke(new Action(() =>
+            {
+                _rdpProcessIds.Remove(process.Id);
+                process.Dispose();
+                if (!_closed && !IsDisposed && !Disposing) RestoreAfterRdp();
+            }));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception)
+        {
+            if (!_closed) _backend.Log("RDP WATCH ended: " + ex.GetType().Name);
+            try { process.Dispose(); } catch { }
+        }
+    }
+
+    private void RestoreAfterRdp()
+    {
+        if (!_rdpMinimizeOwned || _rdpProcessIds.Count != 0 || _closed || IsDisposed) return;
+        _rdpMinimizeOwned = false;
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+            Activate();
+            _backend.Log("RDP EXIT restored workspace");
+        }
     }
 
     private void OpenSshWorkspace(ISshWorkspaceSession session)
@@ -170,7 +236,7 @@ public sealed class HostForm : Form
             WindowState = FormWindowState.Normal;
             return;
         }
-        MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
+        MaximizedBounds = WindowMaximizer.BoundsFor(Screen.FromHandle(Handle).WorkingArea);
         WindowState = FormWindowState.Maximized;
     }
 

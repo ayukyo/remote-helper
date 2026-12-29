@@ -25,6 +25,9 @@ internal static class SshWorkspaceTests
         public Task DeleteAsync(string path, bool recursive, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task DownloadDirectoryAsync(string remotePath, string localParentDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task CompressAsync(string remotePath, string archiveName, string format, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task ExtractAsync(string archivePath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
         public CancellationToken BeginTransfer() => CancellationToken.None;
         public void EndTransfer() { }
         public void CancelTransfer() { }
@@ -118,6 +121,98 @@ internal static class SshWorkspaceTests
             finally { SynchronizationContext.SetSynchronizationContext(previous); }
         });
 
+        run("SSH 归档：ZIP、TAR、TAR.GZ 往返保真，文件名与嵌套目录保持", () =>
+        {
+            string root = Path.Combine(Path.GetTempPath(), "remote-helper-archive-unit-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string content = Path.Combine(root, "payload");
+                Directory.CreateDirectory(Path.Combine(content, "docs", "nested"));
+                File.WriteAllBytes(Path.Combine(content, "hello.txt"), Encoding.UTF8.GetBytes("hello archive"));
+                File.WriteAllBytes(Path.Combine(content, "docs", "空文件.bin"), Array.Empty<byte>());
+                byte[] binary = new byte[140000];
+                new Random(7411).NextBytes(binary);
+                File.WriteAllBytes(Path.Combine(content, "docs", "nested", "data.bin"), binary);
+                var expected = SshArchiveCodec.Scan(content, CancellationToken.None)
+                    .Where(n => !n.IsDirectory).ToDictionary(n => n.Relative, n => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(n.FullPath))));
+                foreach (string format in new[] { "zip", "tar", "tar.gz" })
+                {
+                    try
+                    {
+                    string name = SshArchiveCodec.ArchiveName("示例归档", format);
+                    if (SshArchiveCodec.FormatOf(name) != format) throw new Exception("archive format not detected: " + format);
+                    if (SshArchiveCodec.Stem(name) != "示例归档") throw new Exception("archive stem mismatch: " + format);
+                    string archive = Path.Combine(root, name);
+                    string extracted = Path.Combine(root, "out-" + format.Replace('.', '-'));
+                    SshArchiveCodec.CreateArchive(content, archive, format, CancellationToken.None);
+                    SshArchiveCodec.ExtractArchive(archive, format, extracted, CancellationToken.None);
+                    var actual = SshArchiveCodec.Scan(extracted, CancellationToken.None)
+                        .Where(n => !n.IsDirectory).ToDictionary(n => n.Relative, n => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(n.FullPath))));
+                    if (actual.Count != expected.Count || expected.Any(pair => !actual.TryGetValue(pair.Key, out string? hash) || hash != pair.Value))
+                        throw new Exception("archive roundtrip mismatch: " + format);
+                    if (Code(() => SshArchiveCodec.ExtractArchive(Path.Combine(root, "missing.zip"), "zip", Path.Combine(root, "missing-out"), CancellationToken.None)) != "ARCHIVE_INVALID")
+                        throw new Exception("missing archive did not fail closed");
+                    }
+                    catch (SshWorkspaceException ex) { throw new Exception("format " + format + ": " + ex.Code + " " + ex.Message); }
+                }
+                if (SshArchiveCodec.ArchiveName("demo", "zip") != "demo.zip" || Code(() => SshArchiveCodec.ArchiveName("demo", "rar")) != "UNSUPPORTED_ARCHIVE")
+                    throw new Exception("archive naming contract mismatch");
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        });
+
+        run("SSH 归档：拒绝路径穿越、链接条目、重复名称与不安全工作区名称", () =>
+        {
+            string root = Path.Combine(Path.GetTempPath(), "remote-helper-archive-safety-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                string evil = Path.Combine(root, "evil.zip");
+                using (var zip = System.IO.Compression.ZipFile.Open(evil, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    var entry = zip.CreateEntry("../escaped.txt");
+                    using var writer = new StreamWriter(entry.Open());
+                    writer.Write("must not escape");
+                }
+                string evilOut = Path.Combine(root, "evil-out");
+                if (Code(() => SshArchiveCodec.ExtractArchive(evil, "zip", evilOut, CancellationToken.None)) != "ARCHIVE_UNSAFE")
+                    throw new Exception("zip traversal accepted");
+                if (File.Exists(Path.Combine(root, "escaped.txt")) || File.Exists(Path.Combine(root, "evil-out", "escaped.txt")))
+                    throw new Exception("traversal wrote outside destination");
+
+                string link = Path.Combine(root, "link.zip");
+                using (var zip = System.IO.Compression.ZipFile.Open(link, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    var entry = zip.CreateEntry("link");
+                    entry.ExternalAttributes = unchecked(unchecked((int)0xA1FF) << 16);
+                    using var writer = new StreamWriter(entry.Open());
+                    writer.Write("target");
+                }
+                if (Code(() => SshArchiveCodec.ExtractArchive(link, "zip", Path.Combine(root, "link-out"), CancellationToken.None)) != "ARCHIVE_UNSUPPORTED")
+                    throw new Exception("zip symlink accepted");
+
+                string duplicate = Path.Combine(root, "duplicate.zip");
+                using (var zip = System.IO.Compression.ZipFile.Open(duplicate, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    using (var writer = new StreamWriter(zip.CreateEntry("a.txt").Open())) writer.Write("1");
+                    using (var writer = new StreamWriter(zip.CreateEntry("A.TXT").Open())) writer.Write("2");
+                }
+                if (Code(() => SshArchiveCodec.ExtractArchive(duplicate, "zip", Path.Combine(root, "duplicate-out"), CancellationToken.None)) != "ARCHIVE_INVALID")
+                    throw new Exception("case-colliding entries accepted");
+
+                foreach (string bad in new[] { "a/b.zip", "CON.zip", "bad:name.zip", "../x.zip", "CON .zip" })
+                {
+                    if (Code(() => SshArchiveCodec.ArchiveName(bad, "zip")) == "NO_ERROR") throw new Exception("unsafe archive name accepted: " + bad);
+                }
+                foreach (string bad in new[] { "../", "/abs", "a\\b", "CON", "a:b" })
+                {
+                    bool isDir;
+                    if (Code(() => SshArchiveCodec.NormalizeRelative(bad, out isDir)) == "NO_ERROR") throw new Exception("unsafe relative path accepted: " + bad);
+                }
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        });
+
         if (!string.Equals(Environment.GetEnvironmentVariable("REMOTE_HELPER_SSH_E2E"), "1", StringComparison.Ordinal)) return;
         run("SSH 实机：真实 SSH 终端、SFTP 保真传输、重命名与递归清理", () =>
         {
@@ -191,6 +286,83 @@ internal static class SshWorkspaceTests
                     Thread.Sleep(100);
                 }
                 if (!screen.Contains("2491", StringComparison.Ordinal)) throw new Exception("terminal did not return computed output");
+
+                // Live archive scenarios deliberately use only this run's random /tmp directory.
+                string folder = "数据-for-archive";
+                string sourceDir = SshWorkspacePaths.Combine(remoteDir, folder);
+                session.MakeDirectoryAsync(remoteDir, folder, CancellationToken.None).GetAwaiter().GetResult();
+                session.MakeDirectoryAsync(sourceDir, "子目录", CancellationToken.None).GetAwaiter().GetResult();
+                string nestedDir = SshWorkspacePaths.Combine(sourceDir, "子目录");
+                session.MakeDirectoryAsync(nestedDir, "空目录", CancellationToken.None).GetAwaiter().GetResult();
+                byte[] nestedBytes = Encoding.UTF8.GetBytes("中文内容与line endings\nsecond line\r\n");
+                string nestedLocal = Path.Combine(localDir, "文本 输入.txt");
+                File.WriteAllBytes(nestedLocal, nestedBytes);
+                session.UploadAsync(nestedLocal, nestedDir, "up-nested", _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                string nestedRemote = SshWorkspacePaths.Combine(nestedDir, "文本 输入.txt");
+                string emptyLocal = Path.Combine(localDir, "zero.bin");
+                File.WriteAllBytes(emptyLocal, Array.Empty<byte>());
+                session.UploadAsync(emptyLocal, sourceDir, "up-empty", _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                session.UploadAsync(upload, sourceDir, "up-payload-copy", _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+
+                string folderDownloadParent = Path.Combine(localDir, "folder-downloads");
+                Directory.CreateDirectory(folderDownloadParent);
+                var folderEvents = new List<SshTransferProgress>();
+                session.DownloadDirectoryAsync(sourceDir, folderDownloadParent, "dir-download", folderEvents.Add, CancellationToken.None).GetAwaiter().GetResult();
+                string savedFolder = Path.Combine(folderDownloadParent, folder);
+                if (!Directory.Exists(Path.Combine(savedFolder, "子目录", "空目录"))) throw new Exception("directory download lost an empty directory");
+                if (Text(File.ReadAllBytes(Path.Combine(savedFolder, "子目录", "文本 输入.txt"))) != Text(nestedBytes)) throw new Exception("directory download changed nested content");
+                string savedRootFile = Path.Combine(savedFolder, "sample data.bin");
+                if (!File.Exists(savedRootFile)) throw new Exception("directory download omitted root file; local=" + string.Join("|", Directory.GetFileSystemEntries(savedFolder, "*", SearchOption.AllDirectories)) + "; remote=" + string.Join("|", session.ListAsync(remoteDir, CancellationToken.None).GetAwaiter().GetResult().Entries.Select(e => e.Name)));
+                if (Text(File.ReadAllBytes(savedRootFile)) != Text(payload)) throw new Exception("directory download changed binary content");
+                if (!folderEvents.Any(e => e.State == "completed")) throw new Exception("directory download completion missing");
+                if (Code(() => session.DownloadDirectoryAsync(sourceDir, folderDownloadParent, "dir-download-2", _ => { }, CancellationToken.None).GetAwaiter().GetResult()) != "PATH_EXISTS")
+                    throw new Exception("directory download overwrote local folder");
+                if (Directory.GetFileSystemEntries(folderDownloadParent).Length != 1) throw new Exception("directory download left staging files");
+
+                foreach (string format in new[] { "zip", "tar", "tar.gz" })
+                {
+                    string stem = "包-" + format.Replace(".", "-");
+                    string expectedName = stem + "." + format;
+                    var archiveEvents = new List<SshTransferProgress>();
+                    session.CompressAsync(sourceDir, stem, format, "compress-" + format, archiveEvents.Add, CancellationToken.None).GetAwaiter().GetResult();
+                    string archiveRemote = SshWorkspacePaths.Combine(remoteDir, expectedName);
+                    var archiveEntries = session.ListAsync(remoteDir, CancellationToken.None).GetAwaiter().GetResult().Entries;
+                    if (!archiveEntries.Any(e => e.Name == expectedName && e.IsFile && e.Size > 0)) throw new Exception("compressed archive missing: " + format);
+                    if (!archiveEvents.Any(e => e.State == "completed")) throw new Exception("compress completion missing: " + format);
+                    string localArchive = Path.Combine(localDir, expectedName);
+                    session.DownloadAsync(archiveRemote, localArchive, "download-archive-" + format, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                    if (Code(() => session.CompressAsync(sourceDir, stem, format, "compress-duplicate-" + format, _ => { }, CancellationToken.None).GetAwaiter().GetResult()) != "REMOTE_EXISTS")
+                        throw new Exception("compress overwrote existing archive: " + format);
+                    var duplicateDownload = Path.Combine(localDir, "duplicate-" + expectedName);
+                    session.DownloadAsync(archiveRemote, duplicateDownload, "download-duplicate-" + format, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                    if (Text(File.ReadAllBytes(localArchive)) != Text(File.ReadAllBytes(duplicateDownload))) throw new Exception("refused compress changed existing archive: " + format);
+                    if (session.ListAsync(remoteDir, CancellationToken.None).GetAwaiter().GetResult().Entries.Any(e => e.Name.StartsWith(".remote-helper-", StringComparison.Ordinal)))
+                        throw new Exception("failed compress left remote temporary entry: " + format);
+
+                    var extractEvents = new List<SshTransferProgress>();
+                    session.ExtractAsync(archiveRemote, "extract-" + format, extractEvents.Add, CancellationToken.None).GetAwaiter().GetResult();
+                    string extractedRemote = SshWorkspacePaths.Combine(remoteDir, stem);
+                    if (session.ListAsync(SshWorkspacePaths.Combine(SshWorkspacePaths.Combine(extractedRemote, folder), "子目录"), CancellationToken.None).GetAwaiter().GetResult().Entries.All(e => e.Name != "空目录"))
+                        throw new Exception("extract lost an empty directory: " + format);
+                    foreach (var pair in new[] { (nestedRemote, nestedBytes), (SshWorkspacePaths.Combine(sourceDir, "sample data.bin"), payload), (SshWorkspacePaths.Combine(sourceDir, "zero.bin"), Array.Empty<byte>()) })
+                    {
+                        string relative = pair.Item1[(sourceDir.Length + 1)..];
+                        string localCheck = Path.Combine(localDir, format + "-check-" + Guid.NewGuid().ToString("N"));
+                        session.DownloadAsync(SshWorkspacePaths.Combine(extractedRemote, folder) + "/" + relative, localCheck, "extract-check-" + format, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                        if (Text(File.ReadAllBytes(localCheck)) != Text(pair.Item2)) throw new Exception("archive round-trip changed content: " + format + "/" + relative);
+                    }
+                    if (!extractEvents.Any(e => e.State == "completed")) throw new Exception("extract completion missing: " + format);
+                    if (Code(() => session.ExtractAsync(archiveRemote, "extract-duplicate-" + format, _ => { }, CancellationToken.None).GetAwaiter().GetResult()) != "PATH_EXISTS")
+                        throw new Exception("extract overwrote existing folder: " + format);
+                }
+                string singleRemote = SshWorkspacePaths.Combine(remoteDir, "renamed.bin");
+                session.CompressAsync(singleRemote, "single-file", "tar.gz", "compress-single", _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                string singleArchive = SshWorkspacePaths.Combine(remoteDir, "single-file.tar.gz");
+                session.ExtractAsync(singleArchive, "extract-single", _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                string singleCheck = Path.Combine(localDir, "single-check.bin");
+                session.DownloadAsync(SshWorkspacePaths.Combine(SshWorkspacePaths.Combine(remoteDir, "single-file"), "renamed.bin"), singleCheck, "download-single", _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+                if (Text(File.ReadAllBytes(singleCheck)) != Text(payload)) throw new Exception("single-file archive round-trip changed content");
+                Console.WriteLine("  INFO  SSH live archives passed; directory download, zip/tar/tar.gz round-trips and overwrite guards verified");
 
                 session.DeleteAsync(remoteDir, true, CancellationToken.None).GetAwaiter().GetResult();
                 created = false;

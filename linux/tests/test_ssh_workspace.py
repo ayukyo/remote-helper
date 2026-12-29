@@ -61,6 +61,9 @@ class LocalSftp:
     def rename(self, old: str, new: str):
         os.rename(self.local(old), self.local(new))
 
+    def posix_rename(self, old: str, new: str):
+        os.replace(self.local(old), self.local(new))
+
     def remove(self, remote: str):
         os.remove(self.local(remote))
 
@@ -470,14 +473,74 @@ class SshWorkspaceTests(unittest.TestCase):
         self.assertEqual(failed["error"]["code"], "SFTP_CONNECT_FAILED")
         session.close()
 
-    def test_download_directory_is_rejected_without_picker(self):
-        called = []
-        session = self.make(pick_download=lambda name: called.append(name))
+    def test_download_directory_uses_folder_picker_and_publishes_tree(self):
+        picked = []
+        session = self.make(pick_folder=lambda name: picked.append(name) or str(self.local),
+                            pick_download=lambda _name: self.fail("file picker must not be used for a folder"))
         session._connect()
-        with self.assertRaises(SshWorkspaceError) as caught:
-            session._download({"path": "~/Docs"})
-        self.assertEqual(caught.exception.code, "IS_DIRECTORY")
-        self.assertEqual(called, [])
+        self.assertEqual(session._download({"path": "~/Docs"}), {"canceled": False, "name": "Docs", "isDir": True})
+        self.wait(lambda es: any(e.get("t") == "transfer" and e.get("direction") == "download"
+                                 and e.get("state") == "completed" for e in es))
+        completed = next(e for e in self.events if e.get("state") == "completed")
+        self.assertEqual(completed["name"], "Docs")
+        self.assertEqual(picked, ["Docs"])
+        self.assertEqual((self.local / "Docs/notes.txt").read_bytes(), b"notes")
+        self.assertFalse(session._transfer_busy)
+        self.assertEqual([p.name for p in self.local.iterdir()], ["Docs"])
+        session.close()
+
+    def test_compress_and_extract_zip_round_trip(self):
+        session = self.make()
+        session._connect()
+        session._compress({"path": "~/Docs", "name": "备份", "format": "zip"})
+        self.wait(lambda es: any(e.get("direction") == "compress" and e.get("state") == "completed" for e in es), 6)
+        deadline = time.monotonic() + 2
+        while session._transfer_busy and time.monotonic() < deadline:
+            time.sleep(0.005)
+        archive = self.root / "home/demo/备份.zip"
+        self.assertTrue(archive.is_file())
+        session._extract({"path": "~/备份.zip"})
+        self.wait(lambda es: any(e.get("direction") == "extract" and e.get("state") == "completed" for e in es), 6)
+        deadline = time.monotonic() + 2
+        while session._transfer_busy and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual((self.root / "home/demo/备份/Docs/notes.txt").read_bytes(), b"notes")
+        self.assertFalse(session._transfer_busy)
+        self.assertEqual([p.name for p in (self.root / "home/demo").iterdir()
+                          if p.name.startswith(".remote-helper-")], [])
+        session.close()
+
+    def test_compress_tar_gz_skips_symlinks(self):
+        try:
+            os.symlink(self.root / "home/demo/welcome.txt", self.root / "home/demo/Docs/link.txt")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks require permission from this Windows test host")
+        session = self.make()
+        session._connect()
+        session._compress({"path": "~/Docs", "name": "归档", "format": "tar.gz"})
+        self.wait(lambda es: any(e.get("direction") == "compress" and e.get("state") == "completed"
+                                 and e.get("skipped") == 1 for e in es), 6)
+        self.assertTrue((self.root / "home/demo/归档.tar.gz").is_file())
+        session.close()
+
+    def test_extract_rejects_traversal_without_publishing(self):
+        import io
+        import zipfile
+        bad = io.BytesIO()
+        with zipfile.ZipFile(bad, "w") as archive:
+            archive.writestr("../escaped.txt", b"no")
+        (self.root / "home/demo/bad.zip").write_bytes(bad.getvalue())
+        session = self.make()
+        session._connect()
+        session._extract({"path": "~/bad.zip"})
+        self.wait(lambda es: any(e.get("direction") == "extract" and e.get("state") == "failed" for e in es), 6)
+        failure = next(e for e in self.events if e.get("direction") == "extract" and e.get("state") == "failed")
+        self.assertIn("不安全的相对路径", failure["message"])
+        deadline = time.monotonic() + 2
+        while session._transfer_busy and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertFalse((self.root / "home/demo/bad").exists())
+        self.assertFalse((self.root / "home/escaped.txt").exists())
         self.assertFalse(session._transfer_busy)
         session.close()
 
