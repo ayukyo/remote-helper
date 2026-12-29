@@ -328,7 +328,7 @@
     return '<article role="listitem" tabindex="-1" class="card' + (active ? ' active' : '') + (r.pinned ? ' pinned' : '') + (entering ? ' entering' : '') + '" data-id="' + esc(r.id) + '" aria-label="' + esc(r.alias) + (I18n.language === 'en' ? ', ' : '，') + esc(r.host) + '">' +
       '<div class="card-top">' +
         '<div class="tile c' + c + '" aria-hidden="true" data-no-translate>' + esc(RH.monogram(r)) + '</div>' +
-        '<div class="card-id"><div class="card-alias" data-no-translate>' + esc(r.alias) + '</div>' + tagRow + '</div>' +
+        '<div class="card-id"><div class="card-alias" data-no-translate>' + esc(r.alias) + '</div>' + tagRow +
         '<div class="card-actions">' +
           '<button type="button" class="icon-btn" data-action="info" data-id="' + esc(r.id) + '" title="设备信息" aria-label="设备信息 ' + esc(r.alias) + '"' + (r.id === state.infoId ? ' disabled' : '') + '>' + (r.id === state.infoId ? '<span class="spin"></span>' : icon('info', 14)) + '</button>' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
@@ -336,6 +336,7 @@
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(r.id) + '" title="编辑" aria-label="编辑 ' + esc(r.alias) + '">' + icon('edit', 14) + '</button>' +
           '<button type="button" class="icon-btn danger" data-action="delete" data-id="' + esc(r.id) + '" title="删除" aria-label="删除 ' + esc(r.alias) + '">' + icon('trash', 14) + '</button>' +
+        '</div>' +
         '</div>' +
       '</div>' +
       '<div class="card-addr">' + icon('globe', 14) + '<span class="card-host">' + esc(r.host) + '<span class="port">' + esc(port) + '</span></span>' + presenceHtml(r) + '</div>' +

@@ -530,6 +530,61 @@ async function main() {
     assert.equal(await ev(c, "document.querySelector('.platform-box').scrollWidth <= document.querySelector('.platform-box').clientWidth"), true, '窄桌面侧栏卡片无横向溢出');
   });
 
+  await scenario('卡片名称：中英文短长别名完整显示，工具条不遮挡名称、标签或卡片操作', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'alias cards');
+    const aliases = {
+      'seed-orin-nx': 'Nano-顺德',
+      'seed-perception': '研发中心 Orin NX · 感知算法验证机',
+      'seed-win-build': 'this-is-a-very-long-unbroken-device-name-that-must-wrap-without-being-cut-off',
+      'seed-agx-eval': 'Jetson AGX Orin / Perception Lab',
+      'seed-usb-direct': 'USB 直连备份机（二楼实验室）'
+    };
+    const applyAliases = () => ev(c, `(() => {
+      const names = ${JSON.stringify(aliases)};
+      for (const [id, name] of Object.entries(names)) document.querySelector('.card[data-id="' + id + '"] .card-alias').textContent = name;
+      return true;
+    })()`);
+    for (const width of [1406, 760, 720]) {
+      await c.send('Emulation.setDeviceMetricsOverride', { width, height: 903, deviceScaleFactor: 1, mobile: false });
+      await waitMs(c, 100);
+      for (const lang of ['zh', 'en']) {
+        await switchLanguage(c, lang);
+        await applyAliases();
+        await waitMs(c, 40);
+        const layout = await ev(c, `(() => {
+          const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+          const apart = (a, b) => a.right <= b.left + 0.6 || b.right <= a.left + 0.6 || a.bottom <= b.top + 0.6 || b.bottom <= a.top + 0.6;
+          return { noX: document.documentElement.scrollWidth <= document.documentElement.clientWidth, cards: Array.from(document.querySelectorAll('#grid .card')).map(card => {
+            const alias = card.querySelector('.card-alias'), actions = card.querySelector('.card-actions'), tagRow = card.querySelector('.tag-row');
+            const range = document.createRange(); range.selectNodeContents(alias);
+            const textRects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0).map(r => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
+            const a = rect(alias), act = rect(actions), tag = tagRow ? rect(tagRow) : null, addr = rect(card.querySelector('.card-addr')), box = rect(card);
+            return { id: card.dataset.id, alias: alias.textContent, textRects, aliasBox: a, aliasActionsApart: apart(a, act), tagActionsApart: !tag || apart(tag, act),
+              aliasInsideCard: a.left >= box.left - 0.6 && a.right <= box.right + 0.6 && a.top >= box.top - 0.6 && a.bottom <= box.bottom + 0.6,
+              actionsInsideCard: act.left >= box.left - 0.6 && act.right <= box.right + 0.6 && act.bottom <= box.bottom + 0.6,
+              headerAboveAddress: a.bottom <= addr.top + 0.6 && act.bottom <= addr.top + 0.6,
+              buttons: Array.from(actions.querySelectorAll('button')).map(btn => { const r = rect(btn); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }) };
+          }) };
+        })()`);
+        assert.equal(layout.noX, true, `${width} ${lang}: 工作台无横向滚动`);
+        assert.deepEqual(layout.cards.map(card => card.id), Object.keys(aliases), '设备卡片全部可见');
+        for (const card of layout.cards) {
+          const where = `${width} ${lang} ${card.id}`;
+          assert.equal(card.alias, aliases[card.id], where + ': 别名原样完整保留');
+          assert.ok(card.textRects.length > 0, where + ': 别名实际渲染');
+          assert.ok(card.textRects.every(r => r.left >= card.aliasBox.left - 0.6 && r.right <= card.aliasBox.right + 0.6 && r.top >= card.aliasBox.top - 0.6 && r.bottom <= card.aliasBox.bottom + 0.6), where + ': 别名换行而非截断');
+          assert.equal(card.aliasActionsApart, true, where + ': 工具条不遮挡别名');
+          assert.equal(card.tagActionsApart, true, where + ': 工具条不遮挡分组标签');
+          assert.equal(card.aliasInsideCard && card.actionsInsideCard, true, where + ': 名称与工具条保持在卡片内');
+          assert.equal(card.headerAboveAddress, true, where + ': 标题工具条不压住地址行');
+          assert.ok(card.buttons.length >= 5 && card.buttons.every(btn => btn.width >= 28 && btn.height >= 28), where + ': 每个卡片操作按钮保持可点击尺寸');
+        }
+      }
+    }
+    await switchLanguage(c, 'zh');
+  });
+
   await scenario('设备入口：新建连接下方是连接 USB 设备，右上角不再重复添加或探索', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'entry cards');
