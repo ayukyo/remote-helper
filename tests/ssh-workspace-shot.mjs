@@ -94,6 +94,12 @@ function mockSshHost() {
             setTimeout(() => send({ ...transfer, state: 'completed', done: 4096 }), 180);
           }
         }, 20);
+      } else if (m.t === 'mkdir') {
+        const entryPath = (m.path === '/' ? '' : m.path) + '/' + m.name;
+        setTimeout(() => {
+          if (!entries.some(entry => entry.path === entryPath)) entries.push({ path: entryPath, name: m.name, isDir: true, size: 0, modified: 1798432000 });
+          send({ t: 'reply', id: m.id, ok: true, result: {} });
+        }, 20);
       } else if (m.t === 'cancel-transfer') {
         setTimeout(() => send({ t: 'reply', id: m.id, ok: true, result: { canceled: true } }), 20);
       } else if (m.id) {
@@ -186,6 +192,14 @@ try {
     rows: document.querySelectorAll('#fileList .file-row').length, state: document.querySelector('#headerState').textContent.trim(),
     target: document.querySelector('#targetLabel').textContent.trim(), itemCount: document.querySelector('#itemCount').textContent.trim(),
     selected: document.querySelector('#fileList .file-row.selected .entry-name')?.textContent || '',
+    toolbar: [...document.querySelectorAll('.file-toolbar button')].map(button => ({ id: button.id, label: button.textContent.trim(), title: button.title, disabled: button.disabled })),
+    layout: (() => {
+      const bar = document.querySelector('.file-toolbar').getBoundingClientRect();
+      const upload = document.querySelector('#uploadBtn').getBoundingClientRect();
+      const folder = document.querySelector('#newFolderBtn').getBoundingClientRect();
+      const pane = document.querySelector('.files-pane').getBoundingClientRect();
+      return { barRight: bar.right, paneRight: pane.right, uploadLeft: upload.left, uploadTop: upload.top, uploadRight: upload.right, folderLeft: folder.left, folderRight: folder.right, folderTop: folder.top };
+    })(),
     menu: [...document.querySelectorAll('#fileContextMenu button[data-action]')].map(button => ({ action: button.dataset.action, label: button.textContent.trim(), disabled: button.disabled })),
     menuRect: (() => { const r = document.querySelector('#fileContextMenu').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })(),
     terminalHasPrompt: document.querySelector('#terminalHost').innerText.includes('demo@orin-nx'),
@@ -196,7 +210,14 @@ try {
   assert.match(facts.target, /demo@192\.0\.2\.47/, 'target shows demo user/host');
   assert.match(facts.itemCount, /8 个项目/, 'footer count comes from host data');
   assert.equal(facts.selected, 'demo-bundle.tar.gz', 'right-click selects its own row');
-  assert.deepEqual(facts.menu.map(item => item.action), ['download', 'mkdir', 'rename', 'compress', 'extract', 'delete'], 'context menu contains file operations only');
+  assert.deepEqual(facts.toolbar.map(item => item.id), ['uploadBtn', 'newFolderBtn'], 'file toolbar keeps upload on the left and new folder on the right');
+  assert.deepEqual(facts.toolbar.map(item => item.label), ['上传', '新建文件夹']);
+  assert.equal(facts.toolbar[1].title, '新建文件夹', 'new-folder tooltip is localized');
+  assert.deepEqual(facts.toolbar.filter(item => item.disabled), [], 'directory-independent creation is enabled while browsing');
+  assert.ok(facts.layout.uploadLeft < facts.layout.folderLeft && Math.abs(facts.layout.uploadTop - facts.layout.folderTop) < 1, 'new folder sits on the same toolbar row to the right of upload');
+  assert.ok(facts.layout.folderLeft - facts.layout.uploadRight > 80, 'new folder is separated from upload by flexible space');
+  assert.ok(Math.abs(facts.layout.barRight - facts.layout.folderRight - 12) < 1 && Math.abs(facts.layout.paneRight - facts.layout.folderRight - 12) < 1, 'new folder is right-aligned with the file toolbar padding');
+  assert.deepEqual(facts.menu.map(item => item.action), ['download', 'rename', 'compress', 'extract', 'delete'], 'context menu contains per-entry actions only, without new folder');
   assert.deepEqual(facts.menu.filter(item => item.disabled).map(item => item.action), [], 'archive file allows every entry action');
   assert.ok(facts.menuRect.left >= 8 && facts.menuRect.top >= 8 && facts.menuRect.right <= facts.width - 8 && facts.menuRect.bottom <= facts.height - 8, 'context menu stays within viewport');
   assert.equal(facts.menu.find(item => item.action === 'extract').label, '解压到当前目录');
@@ -261,7 +282,8 @@ try {
   await waitFor(sessionId, `document.querySelector('#fileContextMenu').hidden`, 'menu closes on language switch');
   assert.equal(await ev(sessionId, `document.querySelector('#langBtn').textContent`), '中文');
   await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="5"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 440 }))`);
-  assert.deepEqual(await ev(sessionId, `[...document.querySelectorAll('#fileContextMenu button[data-action]')].map(button => button.textContent.trim())`), ['Download', 'New folder', 'Rename', 'Compress…', 'Extract to this folder', 'Delete']);
+  assert.deepEqual(await ev(sessionId, `[...document.querySelectorAll('#fileContextMenu button[data-action]')].map(button => button.textContent.trim())`), ['Download', 'Rename', 'Compress…', 'Extract to this folder', 'Delete']);
+  assert.deepEqual(await ev(sessionId, `[document.querySelector('#newFolderBtn').textContent.trim(), document.querySelector('#newFolderBtn').title, document.querySelector('#uploadBtn').textContent.trim()]`), ['New folder', 'New folder', 'Upload'], 'toolbar labels follow the selected language');
   await ev(sessionId, `document.querySelector('#langBtn').click()`);
   await waitFor(sessionId, `document.querySelector('#langBtn').textContent === 'EN'`, 'language restored');
   // 8. Cancel on a running archive action sends the job id and keeps the card visible until a terminal event.
@@ -269,6 +291,7 @@ try {
   await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="compress"]').click()`);
   await ev(sessionId, `document.querySelector('#modalInput').value = 'slow', document.querySelector('#modalInput').dispatchEvent(new Event('input', { bubbles: true })), document.querySelector('#modalConfirm').click()`);
   await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('正在压缩')`, 'compress in progress');
+  assert.deepEqual(await ev(sessionId, `[document.querySelector('#uploadBtn').disabled, document.querySelector('#newFolderBtn').disabled]`), [true, true], 'both toolbar creation actions are disabled while a transfer is active');
   assert.equal(await ev(sessionId, `document.querySelector('#transferCancel').textContent`), '取消');
   await ev(sessionId, `document.querySelector('#transferCancel').click()`);
   await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'cancel-transfer')`, 'cancel request');
@@ -276,9 +299,29 @@ try {
   const lastCompress = await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'compress').at(-1).id`);
   await ev(sessionId, `window.__rhSshInject({ t: 'transfer', id: ${JSON.stringify(lastCompress)}, direction: 'compress', state: 'canceled', name: 'slow.zip' })`);
   await waitFor(sessionId, `[...document.querySelectorAll('#toastRegion .toast')].some(toast => toast.textContent.includes('已取消'))`, 'cancel confirmation');
+  assert.deepEqual(await ev(sessionId, `[document.querySelector('#uploadBtn').disabled, document.querySelector('#newFolderBtn').disabled]`), [false, false], 'toolbar creation actions recover after cancellation');
+  // 9. New folder is a standalone toolbar action for the current directory, not a context-menu action.
+  assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'mkdir').length`), 0, 'no folder creation request before invoking the toolbar action');
+  await ev(sessionId, `document.querySelector('#newFolderBtn').click()`);
+  await waitFor(sessionId, `!document.querySelector('#modal').hidden && document.querySelector('#modalTitle').textContent === '新建文件夹'`, 'new-folder dialog from toolbar');
+  assert.equal(await ev(sessionId, `document.querySelector('#modalMessage').textContent`), '/home/demo', 'dialog targets the current directory without requiring a selected row');
+  await ev(sessionId, `document.querySelector('#modalCancel').click()`);
+  await waitFor(sessionId, `document.querySelector('#modal').hidden`, 'new-folder dialog canceled');
+  assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'mkdir').length`), 0, 'canceling creates no remote folder');
+  await ev(sessionId, `document.querySelector('#uploadBtn').click()`);
+  // The mock opens no native chooser; only confirm the dialog-free invocation does not create a folder.
+  await sleep(60);
+  assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'mkdir').length`), 0, 'upload never impersonates folder creation');
+  await ev(sessionId, `document.querySelector('#newFolderBtn').click()`);
+  await waitFor(sessionId, `!document.querySelector('#modal').hidden && document.querySelector('#modalInput').value === ''`, 'new-folder dialog reopened');
+  await ev(sessionId, `document.querySelector('#modalInput').value = 'reports', document.querySelector('#modalInput').dispatchEvent(new Event('input', { bubbles: true })), document.querySelector('#modalConfirm').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'mkdir' && message.path === '/home/demo' && message.name === 'reports')`, 'mkdir request from toolbar');
+  await waitFor(sessionId, `document.querySelector('#fileList .file-row.selected .entry-name')?.textContent === 'reports'`, 'created folder listed and selected');
+  assert.equal(await ev(sessionId, `document.querySelector('#modal').hidden`), true, 'dialog closes after creation');
+  assert.equal(await ev(sessionId, `document.querySelector('#newFolderBtn').textContent.trim()`), '新建文件夹', 'toolbar label restored to Chinese');
   assert.deepEqual(pipe.problems, [], 'no uncaught errors or console errors after interactions');
   assert.deepEqual(await ev(sessionId, `window.__rhSshPosted.filter(message => !['resize', 'window', 'input', 'list'].includes(message.t) && message.id).filter(message => Object.keys(message).some(key => ['localPath', 'file', 'files', 'destination'].includes(key))).map(message => message.t)`), [], 'no local paths sent for remote file operations');
-  console.log(`PASS SSH workspace screenshot + context-menu interactions ${path.relative(root, output)} ${width}x${height} ${png.length} bytes; ${facts.state}; ${facts.itemCount}; target=${facts.target}`);
+  console.log(`PASS SSH workspace screenshot + toolbar/context-menu interactions ${path.relative(root, output)} ${width}x${height} ${png.length} bytes; ${facts.state}; ${facts.itemCount}; target=${facts.target}`);
   await sendPipe('Target.closeTarget', { targetId }).catch(() => {});
 } catch (err) {
   code = 1;

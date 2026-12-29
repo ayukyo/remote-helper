@@ -1,1 +1,1 @@
-Remote Helper v1.15.0 — Windows/Linux remote desktop workbench: standard RDP, SSH/SFTP with file/folder transfer and ZIP/TAR archives, read-only device info, screenshots, and RK3576 USB ADB/VNC preview without admin.
+Remote Helper v1.15.1 — Windows/Linux remote desktop workbench: standard RDP, SSH/SFTP with file/folder transfer and ZIP/TAR archives, toolbar folder creation, read-only device info, screenshots, and RK3576 USB ADB/VNC preview without admin.

@@ -104,7 +104,7 @@
     split: $('split'), filesPane: document.querySelector('.files-pane'), terminalHost: $('terminalHost'), overlay: $('terminalOverlay'), overlayIcon: $('overlayIcon'), overlayTitle: $('overlayTitle'), overlayText: $('overlayText'),
     statusDot: $('statusDot'), targetLabel: $('targetLabel'), headerState: $('headerState'), termFootDot: $('termFootDot'), termFootText: $('termFootText'), dimensions: $('termDimensions'),
     langBtn: $('langBtn'), windowControls: $('windowControls'), clearBtn: $('clearBtn'), refreshBtn: $('refreshBtn'), upBtn: $('upBtn'), homeBtn: $('homeBtn'), pathForm: $('pathForm'), pathInput: $('pathInput'),
-    uploadBtn: $('uploadBtn'), fileContextMenu: $('fileContextMenu'),
+    uploadBtn: $('uploadBtn'), newFolderBtn: $('newFolderBtn'), fileContextMenu: $('fileContextMenu'),
     transferCard: $('transferCard'), transferKind: $('transferKind'), transferPercent: $('transferPercent'), transferName: $('transferName'), transferTrack: $('progressTrack'), transferBar: $('progressBar'), transferBytes: $('transferBytes'), transferSpeed: $('transferSpeed'), transferCancel: $('transferCancel'),
     fileList: $('fileList'), itemCount: $('itemCount'), loadMoreWrap: $('loadMoreWrap'), loadMoreBtn: $('loadMoreBtn'), resizer: $('resizer'),
     modal: $('modal'), modalTitle: $('modalTitle'), modalMessage: $('modalMessage'), modalInput: $('modalInput'), modalLabel: $('modalLabel'), modalSelect: $('modalSelect'), modalSelectLabel: $('modalSelectLabel'), modalCancel: $('modalCancel'), modalConfirm: $('modalConfirm'), toastRegion: $('toastRegion')
@@ -534,6 +534,7 @@
     dom.pathInput.disabled = !live;
     dom.pathForm.querySelector('.go-btn').disabled = !live;
     dom.uploadBtn.disabled = !mutable;
+    dom.newFolderBtn.disabled = !mutable;
     dom.clearBtn.disabled = !terminal;
     if (!dom.fileContextMenu.hidden) syncContextMenu();
   }
@@ -761,6 +762,7 @@
   }
 
   dom.uploadBtn.addEventListener('click', uploadFiles);
+  dom.newFolderBtn.addEventListener('click', createFolder);
 
   dom.fileContextMenu.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-action]');
@@ -769,7 +771,6 @@
     const action = button.dataset.action;
     hideContextMenu();
     if (action === 'download') downloadEntry(entry);
-    else if (action === 'mkdir') createFolder();
     else if (action === 'rename') renameEntry(entry);
     else if (action === 'compress') compressEntry(entry);
     else if (action === 'extract') extractEntry(entry);

@@ -98,6 +98,7 @@
 
         <div class="file-toolbar" role="toolbar" aria-label="文件操作">
           <button type="button" class="tool-btn primary" id="uploadBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg><span data-i18n="upload">上传</span></button>
+          <button type="button" class="tool-btn new-folder" id="newFolderBtn" title="新建文件夹" data-i18n-title="newFolderTitle"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/></svg><span data-i18n="newFolder">新建文件夹</span></button>
         </div>
 
         <div class="transfer-card" id="transferCard" hidden aria-live="polite">
@@ -143,7 +144,6 @@
   <div class="context-menu" id="fileContextMenu" role="menu" hidden aria-label="文件操作">
     <button type="button" role="menuitem" data-action="download" data-i18n="download" aria-keyshortcuts="Enter"></button>
     <div class="context-separator" role="separator"></div>
-    <button type="button" role="menuitem" data-action="mkdir" data-i18n="newFolder"></button>
     <button type="button" role="menuitem" data-action="rename" data-i18n="rename" aria-keyshortcuts="F2"></button>
     <button type="button" role="menuitem" data-action="compress" data-i18n="compress"></button>
     <button type="button" role="menuitem" data-action="extract" data-i18n="extract"></button>
