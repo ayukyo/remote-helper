@@ -7,7 +7,7 @@
 - **新建文件夹入口**：Windows 与 Linux 共用的 SSH 工作台把「新建文件夹」从右键菜单移到文件区工具栏最右，与左侧「上传」同一行；按钮直接为当前目录创建，不依赖选中文件。无头 Edge 驱动真实生产前端 `tests/ssh-workspace-shot.mjs` 通过：核对按钮顺序和同行右对齐、中英文标签与提示、列表加载后可用、传输中禁用并在取消后恢复、上传不误建目录、取消创建不发送请求，以及点击工具栏后仅向当前目录发出 `mkdir` 并选中刷新后的新目录。右键菜单显式校验不含新建文件夹，原有下载/压缩/解压等交互断言保留。目视检查后更新截图与清单。
 - **自动化回归**：本地通过共享核心 8 项、正式生产前端 `Production UI smoke: 50/50 checks passed`、SSH 工作台截图与工具栏/右键交互脚本、早期原型 3 项、Windows 原生默认 `91 passed, 0 failed`；WSL Ubuntu 中 Linux 后端 `Ran 144 tests ... OK (skipped=1)`，跳过的是需显式目标的可选真机会话。后端代码未改动，本轮重跑用于确认回归与版本一致；测试替身与无头浏览器结果不等同于真机手工验收。
 - **范围**：补丁只修改共享前端（`app/ssh/index.html`、`workspace.css`、`workspace.js`）、SSH 工作台回归/截图和版本/文档，不改变 Windows/Linux 后端、文件协议、凭据或远程设备配置；本轮未操作远程设备，无头浏览器验证不替代原生窗口中的逐控件手工验收。
-- **发布验证**：将在正式发布并核对产物后补入。
+- **发布验证**：提交 `b35c82e542004075e55c57fc378256a1541daed5` 的 [build 流水线 52463663608](https://github.com/ayukyo/remote-helper/actions/runs/52463663608) 中 Linux 与 Windows 作业均通过；正式 [Release v1.15.1](https://github.com/ayukyo/remote-helper/releases/tag/v1.15.1) 已发布（非草稿）并指向该提交，正文与受控发布说明一致，GitHub 仓库描述已同步，远端发布门禁 49 项通过。首次发布资产已下载并核对 SHA-256 与 GitHub 记录一致：`RemoteHelper.exe` 57,374,462 字节，SHA-256 `a0f05c50efe986e64dfd98c248a46ac0f8cf3394103dd3f75f392b81a56d9483`；`RemoteHelper-linux-x64.tar.gz` 5,239,054 字节，SHA-256 `8abc201f97e60e4a320e0f19ffdfe4182e3bae699f8183e4405cd0ca8714e85f`。归档本发布记录会再次触发同版本构建，重新生成的产物摘要以 Release 页面为准。
 
 ## 1.15.0 验证与边界（2026-12-29）
 
