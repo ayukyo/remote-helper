@@ -9,7 +9,7 @@
 - **自动化回归**：Windows 原生默认 `93 passed, 0 failed`。新增用例让注入的启动器在其回调中经 `Task.Run` 请求同一准备任务的状态，要求 3 秒内收到成功响应与 `launch.target=ready.example:3389`，并核对只写入和启动一次；修复前此查询等待记录锁而失败。正式生产前端 `50/50 checks passed`、共享核心 8 项、早期原型 3 项、SSH 工作台截图及交互脚本通过；WSL Ubuntu 22.04 的 Linux 后端 `Ran 145 tests ... OK (skipped=1)`，跳过的是需显式目标的可选真机会话。Linux 后端本次未改，仅随统一版本重跑，不以这些结果宣称 Linux GTK 界面在真机验收。
 - **候选 EXE 真机实测**：只操作本轮授权的 `10.9.150.50`。把已有连接记录复制到隔离数据目录，启动本地构建的 1.15.3 单文件 `RemoteHelper.exe`，用真实生产工作台搜索并触发该设备连接；没有改远端配置、凭据或自签名证书。隔离日志显示连接请求 `202`、准备状态查询多次成功保活、`RDP_WAKE ... ALREADY_UNLOCKED`、`RDP LAUNCH ... target=10.9.150.50:3389`、`PREPARE succeeded ... alreadyReady=True changed=False`。原生 `mstsc.exe` 随后建立 TCP 连接，窗口标题为该地址和端口，桌面截图可见 GNOME 壁纸与程序坞，完成从生产工作台到真实桌面的验证。此结果证明本次死锁已解除；未据此宣称每次冷启动、所有连接组合或其它设备均验收。
 - **首次证书确认**：目标沿用自签名 RDP 证书，原生 Windows 客户端首次显示「无法确认此远程连接的身份」，需用户确认一次。本次实测人工点击「是」完成连接，没有勾选永久信任，也没有向本机信任库添加证书或关闭 TLS 校验。工具不自动绕过此提示；若证书确认被取消，不会建立远程会话。这是原生 RDP 的安全确认，与自动准备查询界面卡住是两个独立阶段。
-- **发布验证**：将在本轮正式发布并核对产物后补入。
+- **发布验证**：提交 `b51263e8317915e6ad61527b3c3f05706b2d7b03` 的 [build 流水线 52522368976](https://github.com/ayukyo/remote-helper/actions/runs/52522368976) 中 Linux 与 Windows 作业均通过；正式 [Release v1.15.3](https://github.com/ayukyo/remote-helper/releases/tag/v1.15.3) 已发布（非草稿）并指向该提交，正文与受控发布说明一致，GitHub 仓库描述已同步，远端发布门禁 49 项通过。首次发布资产已下载并核对 SHA-256 与 GitHub 记录一致：`RemoteHelper.exe` 57,375,300 字节，SHA-256 `f8ca560fda35e6e3bf2029ceb69127f7040596638fd50761ab4f8438afb45137`；`RemoteHelper-linux-x64.tar.gz` 5,240,918 字节，SHA-256 `ae2f90f66930ff2c591bd4803c888ad452bc4a87f55371e7b6658447e101b847`。归档本发布记录会再次触发同版本构建，重新生成的产物摘要以 Release 页面为准。
 
 ## 1.15.2 验证与边界（2026-12-29）
 
