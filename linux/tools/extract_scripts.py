@@ -51,7 +51,7 @@ for name, filename in (
 headless_names = (
     "XorgConfig", "MonitorsConfig", "KeyringHelper", "KeyringUnitTemplate",
     "InstallKeyringTemplate", "RestoreKeyringScript", "ConfigureDisplayTemplate",
-    "ConfigureMonitorsTemplate", "WaitForDisplayScript",
+    "ConfigureMonitorsTemplate", "WaitForDisplayScript", "RestoreDisplayTemplate",
 )
 headless_values = {}
 for name in headless_names:
@@ -112,6 +112,14 @@ generated_lines.extend([
     "            .replace(\"@HELPER@\", _normalize_lf(KeyringHelper))",
     "            .replace(\"@LEGACY_HELPER_SHA@\", LEGACY_KEYRING_HELPER_SHA256)",
     "            .replace(\"@LEGACY_UNIT_SHA@\", LEGACY_KEYRING_UNIT_SHA256))",
+    "",
+    "",
+    "def build_restore_display(uid):",
+    "    return (_normalize_lf(RestoreDisplayTemplate)",
+    "            .replace(\"@UID@\", _uid_text(uid))",
+    "            .replace(\"@STOCK_XORG_SHA@\", STOCK_XORG_SHA256)",
+    "            .replace(\"@XORG_SHA@\", MANAGED_XORG_SHA256)",
+    "            .replace(\"@MONITORS_SHA@\", MANAGED_MONITORS_SHA256))",
     "",
 ])
 generated_module = "\n".join(generated_lines)

@@ -183,6 +183,53 @@ internal static class ProvisioningTests
             CheckPlan(Build(managed), true, "display,configure,credentials,start", false, false, "受管 baseline 仍可幂等配置");
         });
 
+        run("能力体检：物理显示器接入时恢复受管显示基线，不把虚拟输出当成唯一显示器", () =>
+        {
+            Dictionary<string, string> Display(string physical, string xorg, string monitors, string count)
+            {
+                var found = Baseline("22.04");
+                found["jetson"] = "1"; found["thor"] = "0"; found["grd_major"] = "42"; found["xorg_running"] = "1"; found["uid"] = "1000";
+                found["gdm_ready"] = "1"; found["keyring_locked"] = "0"; found["unlock_present"] = "1";
+                found["physical_display"] = physical; found["xorg_state"] = xorg; found["monitors_xml"] = monitors; found["monitor_count"] = count;
+                return found;
+            }
+
+            // 无屏准备留下的虚拟输出仍在工作时，内核依旧能报告已接入的 HDMI 连接器。
+            // 此时 xrandr 的 1 是已知虚拟显示器，不能据此跳过恢复。
+            ProvisionReport restore = Build(Display("1", "managed", "managed", "1"));
+            CheckPlan(restore, true, "display,configure,credentials,start", false, false, "实体显示器 + 受管虚拟基线");
+            CapabilityStatus restoreCap = restore.Capabilities.Single(c => c.Id == "display");
+            Check(restoreCap.Status == "missing" && restoreCap.Detail.Contains("物理显示器接入", StringComparison.Ordinal), "实体接入的受管基线需要还原");
+            Check(restore.Actions.Single(a => a.Id == "display").Reason.Contains("原厂显示配置", StringComparison.Ordinal), "显示动作明确说明回退原厂");
+            Check(!restore.CanPrepare || restore.IsSelected("display") && !restore.IsSelected("keyring"), "只恢复显示，不重复安装缺失组件");
+
+            ProvisionReport virtualOnly = Build(Display("0", "managed", "managed", "1"));
+            CheckPlan(virtualOnly, false, "", true, true, "确实无实体显示器时沿用虚拟输出");
+            Check(virtualOnly.Capabilities.Single(c => c.Id == "display").Status == "ok", "无实体接入时虚拟输出仍可用");
+
+            ProvisionReport stock = Build(Display("1", "stock", "absent", "1"));
+            CheckPlan(stock, false, "", true, true, "原厂基线 + 物理显示器");
+            Check(stock.Capabilities.Single(c => c.Id == "display").Status == "ok" && stock.Capabilities.Single(c => c.Id == "display").Value == "1", "原厂基线保留真实输出数");
+
+            ProvisionReport stale = Build(Display("1", "stock", "managed", "1"));
+            CheckPlan(stale, true, "display,configure,credentials,start", false, false, "仅残留受管显示布局");
+            ProvisionReport staleRoot = Build(Display("1", "managed", "absent", "1"));
+            CheckPlan(staleRoot, true, "display,configure,credentials,start", false, false, "仅残留受管 Xorg");
+
+            // 实体线在线但未得到 Xorg 输出时不允许用虚拟配置覆盖实体输出。
+            ProvisionReport noOutput = Build(Display("1", "stock", "absent", "0"));
+            CheckPlan(noOutput, false, "", false, false, "实体连接但未显示");
+            Check(noOutput.Capabilities.Single(c => c.Id == "display").Status == "blocked" && noOutput.Warnings.Any(w => w.Contains("物理显示器", StringComparison.Ordinal)), "未显示的实体输出不启用强制虚拟配置");
+
+            ProvisionReport custom = Build(Display("1", "other", "managed", "1"));
+            CheckPlan(custom, false, "", false, false, "未知 Xorg 不恢复");
+            Check(custom.Capabilities.Single(c => c.Id == "display").Status == "blocked" && custom.Warnings.Any(w => w.Contains("不会覆盖", StringComparison.Ordinal)), "未知配置保持阻断");
+            ProvisionReport customLayout = Build(Display("1", "managed", "other", "1"));
+            CheckPlan(customLayout, false, "", false, false, "未知 monitors 不恢复");
+            ProvisionReport unknownLinear = Build(Display("unknown", "managed", "managed", "1"));
+            CheckPlan(unknownLinear, false, "", true, true, "旧检测缺失实体信息时不禁用虚拟输出");
+        });
+
         run("能力体检：Orin GNOME 42 密钥环仅在缺失时动作，未知锁定状态不绕过", () =>
         {
             Dictionary<string, string> Orin(params (string key, string? value)[] changes)

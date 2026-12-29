@@ -119,6 +119,14 @@ internal static class ProvisioningPlanner
         bool gnome42 = RemoteProvisioner.IsGnome42HeadlessCandidate(found);
         int monitors = -1;
         bool monitorKnown = int.TryParse(found.GetValueOrDefault("monitor_count"), out monitors);
+        bool physical = found.GetValueOrDefault("physical_display") == "1";
+        string xorgState = found.GetValueOrDefault("xorg_state", "");
+        string monitorsState = found.GetValueOrDefault("monitors_xml", "");
+        bool managedDisplay = xorgState == "managed" || monitorsState == "managed";
+        bool knownDisplay = xorgState is "stock" or "managed" && monitorsState is "absent" or "managed";
+        // 物理显示器可能被旧的强制虚拟输出遮住；先按内核 DRM 连接状态识别，
+        // 只还原本程序写入且哈希确知的配置，不把实体显示器误改成无屏设备。
+        bool restoreDisplay = supported && gnome42 && physical && managedDisplay && knownDisplay;
         string displayStatus;
         string displayDetail;
         if (!supported)
@@ -131,6 +139,13 @@ internal static class ProvisioningPlanner
             displayStatus = "ok";
             displayDetail = "使用系统现有桌面显示；不应用 Jetson GNOME 42 专用显示变更。";
         }
+        else if (physical && managedDisplay)
+        {
+            displayStatus = restoreDisplay ? "missing" : "blocked";
+            displayDetail = restoreDisplay
+                ? "检测到物理显示器接入，当前仍使用本程序写入的虚拟显示配置；需要恢复原厂 Xorg 与显示布局。"
+                : "检测到物理显示器接入，但 Xorg 或 monitors.xml 不是已知基线；不会覆盖。";
+        }
         else if (!monitorKnown)
         {
             displayStatus = "unknown";
@@ -141,13 +156,15 @@ internal static class ProvisioningPlanner
             displayStatus = "ok";
             displayDetail = "检测到有效显示输出，无需配置虚拟显示。";
         }
+        else if (physical)
+        {
+            displayStatus = "blocked";
+            displayDetail = "检测到物理显示器已接入，但 Xorg 未报告可用显示输出；不会启用虚拟显示或覆盖现有配置。";
+        }
         else
         {
-            string xorg = found.GetValueOrDefault("xorg_state", "");
-            string monitorsXml = found.GetValueOrDefault("monitors_xml", "");
-            bool known = xorg is "stock" or "managed" && monitorsXml is "absent" or "managed";
-            displayStatus = known ? "missing" : "blocked";
-            displayDetail = known ? "无物理显示输出，需要配置已管理的虚拟显示。" : "无显示输出且 Xorg 或 monitors.xml 不是已知基线；不会覆盖。";
+            displayStatus = knownDisplay ? "missing" : "blocked";
+            displayDetail = knownDisplay ? "无物理显示输出，需要配置已管理的虚拟显示。" : "无显示输出且 Xorg 或 monitors.xml 不是已知基线；不会覆盖。";
         }
         caps.Add(Cap("display", "桌面显示输出", displayStatus, monitorKnown && gnome42 ? monitors.ToString() : "", displayDetail));
 
@@ -190,7 +207,9 @@ internal static class ProvisioningPlanner
         bool needsKeyring = canPrepare && gnome42 && keyringStatus == "missing";
         bool needsDisplay = canPrepare && gnome42 && displayStatus == "missing";
         bool needsActions = canPrepare;
-        if (supported && gnome42 && monitorKnown && monitors == 0 && displayStatus == "blocked")
+        if (supported && gnome42 && physical && displayStatus == "blocked")
+            warnings.Add("检测到物理显示器接入，但显示输出未正常显示或配置不在受管基线；自动准备会停止，不会覆盖显示配置。");
+        else if (supported && gnome42 && displayStatus == "blocked")
             warnings.Add("显示配置不在已知基线，自动准备会停止且不会重启图形会话。");
         if (supported && gnome42 && !monitorKnown)
             warnings.Add("无法读取显示输出数，自动准备会停止且不会修改显示配置。");
@@ -205,7 +224,7 @@ internal static class ProvisioningPlanner
         {
             Meta("install", needsInstall, installed ? "软件包已安装，无需操作。" : !supported ? "系统不受当前策略支持。" : "缺少远程桌面软件包。"),
             Meta("keyring", needsKeyring, !gnome42 ? "不适用：不是 Jetson GNOME 42 Xorg 适配基线。" : keyringStatus == "ok" ? "解锁组件存在且密钥环已解锁。" : keyringStatus == "unknown" ? "状态未知，需要重新体检。" : "需要启用密钥环开机恢复。"),
-            Meta("display", needsDisplay, !gnome42 ? "不适用：不是 Jetson GNOME 42 Xorg 适配基线。" : displayStatus == "ok" ? "已有显示输出，无需配置。" : displayStatus == "blocked" ? "未知基线，不会执行。" : displayStatus == "unknown" ? "状态未知，需要重新体检。" : "无显示输出且属于已知可恢复基线。"),
+            Meta("display", needsDisplay, !gnome42 ? "不适用：不是 Jetson GNOME 42 Xorg 适配基线。" : displayStatus == "ok" ? "已有显示输出，无需配置。" : displayStatus == "blocked" ? "显示基线未知或未就绪，不会执行。" : displayStatus == "unknown" ? "状态未知，需要重新体检。" : restoreDisplay ? "检测到物理显示器接入，恢复本程序写入前的原厂显示配置。" : "无显示输出且属于已知可恢复基线。"),
             Meta("configure", needsActions, !supported ? "系统不受当前策略支持。" : remoteReady ? "远端远程桌面能力已满足。" : needsActions ? "有未满足的能力，确保 TLS、非仅查看和远程桌面启用。" : "存在阻断项，不会修改配置。"),
             Meta("credentials", needsActions, !supported ? "系统不受当前策略支持。" : remoteReady ? "无需更改凭据；连接时仍由 RDP 客户端验证密码。" : needsActions ? "为本次会话更新远程桌面凭据。" : "存在阻断项，不会更新凭据。"),
             Meta("start", needsActions, !supported ? "系统不受当前策略支持。" : remoteReady ? "服务已运行且监听正常。" : needsActions ? "使配置生效并重启用户级服务。" : "存在阻断项，不会重启服务。"),

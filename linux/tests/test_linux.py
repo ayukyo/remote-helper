@@ -433,6 +433,20 @@ class HeadlessProvisionerTests(unittest.TestCase):
         self.assertIn('mv -f -- "$tmp" "$monitors"', layout)
         self.assertNotIn("sudo", layout)
         self.assertNotIn("systemctl", layout)
+        restore = headless.build_restore_display(1000)
+        self.assertIn(headless.STOCK_XORG_SHA256, restore)
+        self.assertIn(headless.MANAGED_XORG_SHA256, restore)
+        self.assertIn(headless.MANAGED_MONITORS_SHA256, restore)
+        self.assertIn('hash_of "$backup/xorg.conf.orig"', restore)
+        self.assertIn('mktemp /etc/X11/.xorg.conf.rh-restore.XXXXXX', restore)
+        self.assertIn('rm -f -- "$monitors"', restore)
+        self.assertIn('*) exit 72 ;;', restore)
+        self.assertNotIn("@", restore)
+        self.assertNotIn("\r", restore)
+        self.assertNotIn("systemctl", restore)
+        for invalid in (0, -1, True, 2147483648):
+            with self.assertRaises(ValueError):
+                headless.build_restore_display(invalid)
         install = headless.build_install_keyring(1000)
         self.assertIn("User=1000", install)
         self.assertIn('os.environ["CREDENTIALS_DIRECTORY"]', install)
@@ -675,6 +689,61 @@ class HeadlessProvisionerTests(unittest.TestCase):
         contents = [content for _path, content in calls["uploads"]]
         self.assertTrue(all(b"RH_HEADLESS" not in content and b"LoadCredential=" not in content for content in contents))
 
+    def test_physical_display_restores_stock_instead_of_reapplying_virtual_output(self):
+        detection = self._detect(
+            installed="1", grdctl="1", keyring_locked="0", unlock_present="1",
+            rdp_port="0", tls_configured="1", service_enabled="1", service_active="1",
+            physical_display="1", xorg_state="managed", monitors_xml="managed", monitor_count="1",
+        )
+        prov, job, result, error, calls, client = self._run(detection, [0] * 9)
+        self.assertIsNone(error)
+        self.assertIn("显示与登录环境", result)
+        uploads = calls["uploads"]
+        contents = [item[1] for item in uploads]
+        self.assertEqual(len(uploads), 7)
+        self.assertTrue(contents[1].endswith(headless.build_restore_display(1000)))
+        self.assertNotIn(headless.build_configure_display(1000), contents)
+        self.assertNotIn(headless.build_configure_monitors(1000), contents)
+        self.assertTrue(contents[2].endswith(headless.WaitForDisplayScript))
+        self.assertTrue(contents[3].endswith(headless.RestoreKeyringScript))
+        shells = calls["shell"]
+        self.assertEqual(shells[0], ("stty -echo", 10, None))
+        self.assertEqual(shells[1], ("sudo -S -p '' -v", 10, "test-only-s3cret"))
+        self.assertEqual(shells[2], ("sudo -n bash " + prov._quote(uploads[1][0]), 60, None))
+        self.assertEqual(shells[3], ("sudo -n systemctl restart gdm3", 60, None))
+        self.assertEqual(shells[4], ("bash " + prov._quote(uploads[2][0]), 65, None))
+        self.assertEqual(shells[5], ("sudo -n bash " + prov._quote(uploads[3][0]), 110, None))
+        self.assertEqual(shells[6][0], "bash " + prov._quote(uploads[4][0]))
+        self.assertEqual(shells[8][0], "bash " + prov._quote(uploads[6][0]))
+        self.assertNotIn("configure_display", str(contents))
+        self.assertTrue(client.closed and client.channel.closed)
+
+    def test_restore_failure_does_not_restart_or_reconfigure(self):
+        detection = self._detect(
+            installed="1", grdctl="1", keyring_locked="0", unlock_present="1",
+            physical_display="1", xorg_state="managed", monitors_xml="managed", monitor_count="1",
+        )
+        _prov, _job, result, error, calls, client = self._run(detection, [0, 0, 72])
+        self.assertIsNone(result)
+        self.assertEqual(error.code, "DISPLAY_RESTORE_FAILED")
+        self.assertIn("校验码 72", str(error))
+        self.assertEqual(len(calls["uploads"]), 2)
+        self.assertEqual(len(calls["shell"]), 3)
+        self.assertTrue(client.closed and client.channel.closed)
+
+    def test_physical_display_with_stock_output_avoids_all_display_changes(self):
+        detection = self._detect(
+            installed="1", grdctl="1", keyring_locked="0", unlock_present="1",
+            physical_display="1", xorg_state="stock", monitors_xml="absent", monitor_count="1",
+            rdp_port="0", tls_configured="1", service_enabled="1", service_active="1",
+        )
+        _prov, _job, result, error, calls, _client = self._run(detection, [0, 0, 0, 0])
+        self.assertIsNone(error)
+        contents = [content for _path, content in calls["uploads"]]
+        self.assertEqual(len(contents), 4)
+        self.assertTrue(all(b"RH_HEADLESS" not in content and b"LoadCredential=" not in content for content in contents))
+        self.assertFalse(any("restart gdm3" in command for command, _timeout, _secret in calls["shell"]))
+
     def test_headless_revalidation_errors_happen_before_shell_or_changes(self):
         cases = [
             ({"installed": "1", "grdctl": "0"}, "RDP_CONFIGURE_FAILED"),
@@ -763,6 +832,9 @@ class HeadlessProvisionerTests(unittest.TestCase):
         script = (ROOT / "remote_helper" / "scripts" / "detect.sh").read_text(encoding="utf-8")
         self.assertIn("grep -qaE 'Jetson( AGX)? Thor' /sys/firmware/devicetree/base/model; then thor=1", script)
         self.assertIn("printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s", script)
+        self.assertIn("for status in /sys/class/drm/card*-*/status", script)
+        self.assertIn("*-Writeback-*) continue ;;", script)
+        self.assertIn('echo "DETECT physical_display=$physical_display"', script)
         self.assertNotIn("Jetson Thor", script.split("thor=0", 1)[0])
         self.assertIn("grep -qaE 'Jetson Orin (NX|Nano)' /sys/firmware/devicetree/base/model; then jetson=1", script)
         model = re.compile(r"Jetson Orin (NX|Nano)")

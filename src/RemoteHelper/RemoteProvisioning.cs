@@ -158,6 +158,7 @@ internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePrepar
             int monitorCount = -1;
             bool needsHeadlessDisplay = false;
             bool needsKeyring = false;
+            bool restoreDisplay = false;
             if (gnome42OnJetson)
             {
                 if (!found.TryGetValue("uid", out string? uidValue) || !int.TryParse(uidValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uid) || uid <= 0)
@@ -166,14 +167,16 @@ internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePrepar
                     throw Fail("HEADLESS_GDM_UNSUPPORTED", "这台 Jetson 未处于自动登录的 Xorg 基线，未做任何修改。请先按设备基线配置该用户的 GDM 自动登录和 Xorg 会话，再重试。");
                 if (!found.TryGetValue("keyring_locked", out string? locked) || (locked != "0" && locked != "1"))
                     throw Fail("KEYRING_UNAVAILABLE", "无法读取 Jetson 的登录密钥环状态，未做任何修改。请确认桌面已登录且用户会话总线可用后重试。");
-                if (!found.TryGetValue("monitor_count", out string? countValue) || !int.TryParse(countValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out monitorCount))
+                bool physicalDisplay = found.GetValueOrDefault("physical_display") == "1";
+                string xorgState = found.GetValueOrDefault("xorg_state", "");
+                string monitorsState = found.GetValueOrDefault("monitors_xml", "");
+                bool knownDisplay = xorgState is "stock" or "managed" && monitorsState is "absent" or "managed";
+                restoreDisplay = physicalDisplay && (xorgState == "managed" || monitorsState == "managed") && knownDisplay;
+                if (!restoreDisplay && (!found.TryGetValue("monitor_count", out string? countValue) || !int.TryParse(countValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out monitorCount)))
                     throw Fail("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。");
-                if (monitorCount == 0)
+                if (!physicalDisplay && monitorCount == 0 && !knownDisplay)
                 {
-                    string xorgState = found.TryGetValue("xorg_state", out string? xs) ? xs : "";
-                    string monitorsState = found.TryGetValue("monitors_xml", out string? ms) ? ms : "";
-                    if (xorgState is not ("stock" or "managed") || monitorsState is not ("absent" or "managed"))
-                        throw Fail("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。");
+                    throw Fail("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。");
                 }
                 needsHeadlessDisplay = report.IsSelected("display");
                 needsKeyring = report.IsSelected("keyring");
@@ -223,29 +226,40 @@ internal sealed partial class RemoteProvisioner : IRemotePreparer, IRemotePrepar
 
                 if (needsHeadlessDisplay)
                 {
-                    progress("display", "正在配置 Jetson 虚拟显示，准备重启图形会话…");
-                    string displayPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildConfigureDisplay(uid));
-                    ShellResult display = RunInShell(shell, "sudo -n bash " + Quote(displayPath), 60000);
-                    if (display.ExitCode != 0)
-                        throw Fail("HEADLESS_DISPLAY_CONFIG_FAILED", "未能安全写入 Jetson 无屏显示基线，未重启图形会话（校验码 " + display.ExitCode + "）。请检查设备基线或已有自定义显示配置；本程序不会覆盖未知配置。");
-                    string monitorsPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildConfigureMonitors(uid));
-                    ShellResult monitors = RunInShell(shell, "bash " + Quote(monitorsPath), 20000);
-                    if (monitors.ExitCode != 0)
-                        throw Fail("HEADLESS_MONITORS_CONFIG_FAILED", "未能写入 Jetson 虚拟显示的桌面布局，未重启图形会话（校验码 " + monitors.ExitCode + "）。请检查用户配置目录权限或已有的自定义显示布局；本程序不会覆盖未知配置。");
+                    if (restoreDisplay)
+                    {
+                        progress("display", "检测到实体显示器，正在恢复原厂 Xorg 与桌面显示布局…");
+                        string restoreDisplayPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildRestoreDisplay(uid));
+                        ShellResult restored = RunInShell(shell, "sudo -n bash " + Quote(restoreDisplayPath), 60000);
+                        if (restored.ExitCode != 0)
+                            throw Fail("DISPLAY_RESTORE_FAILED", "未能恢复 Jetson 的原厂显示配置，未重启图形会话（校验码 " + restored.ExitCode + "）。请检查设备是否仍为本程序写入的已知基线，且原厂备份完好。");
+                    }
+                    else
+                    {
+                        progress("display", "正在配置 Jetson 虚拟显示，准备重启图形会话…");
+                        string displayPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildConfigureDisplay(uid));
+                        ShellResult display = RunInShell(shell, "sudo -n bash " + Quote(displayPath), 60000);
+                        if (display.ExitCode != 0)
+                            throw Fail("HEADLESS_DISPLAY_CONFIG_FAILED", "未能安全写入 Jetson 无屏显示基线，未重启图形会话（校验码 " + display.ExitCode + "）。请检查设备基线或已有自定义显示配置；本程序不会覆盖未知配置。");
+                        string monitorsPath = UploadScript(client, temporary, HeadlessGnome42Scripts.BuildConfigureMonitors(uid));
+                        ShellResult monitors = RunInShell(shell, "bash " + Quote(monitorsPath), 20000);
+                        if (monitors.ExitCode != 0)
+                            throw Fail("HEADLESS_MONITORS_CONFIG_FAILED", "未能写入 Jetson 虚拟显示的桌面布局，未重启图形会话（校验码 " + monitors.ExitCode + "）。请检查用户配置目录权限或已有的自定义显示布局；本程序不会覆盖未知配置。");
+                    }
                     ct.ThrowIfCancellationRequested();
-                    progress("display", "无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…");
+                    progress("display", restoreDisplay ? "原厂显示配置已恢复，正在重启图形会话并等待实体显示器输出就绪…" : "无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…");
                     ShellResult restart = RunInShell(shell, "sudo -n systemctl restart gdm3", 60000);
                     if (restart.ExitCode != 0)
-                        throw Fail("DISPLAY_RESTART_FAILED", "无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。");
+                        throw Fail("DISPLAY_RESTART_FAILED", restoreDisplay ? "原厂显示配置已恢复，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。" : "无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。");
                     string waitPath = UploadScript(client, temporary, HeadlessGnome42Scripts.WaitForDisplayScript);
                     ShellResult ready = RunInShell(shell, "bash " + Quote(waitPath), 65000);
                     if (ready.ExitCode != 0)
-                        throw Fail("DISPLAY_NOT_READY", "无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。");
+                        throw Fail("DISPLAY_NOT_READY", restoreDisplay ? "原厂显示配置已恢复，但自动登录后的图形会话或实体显示器输出未就绪。请检查 HDMI 线缆与显示器，并等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。" : "无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。");
                     progress("keyring", "正在为新图形会话恢复登录密钥环…");
                     string restorePath = UploadScript(client, temporary, HeadlessGnome42Scripts.RestoreKeyringScript);
                     ShellResult restore = RunInShell(shell, "sudo -n bash " + Quote(restorePath), 110000);
                     if (restore.ExitCode != 0)
-                        throw Fail("KEYRING_RESTORE_FAILED", "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。");
+                        throw Fail("KEYRING_RESTORE_FAILED", restoreDisplay ? "原厂显示配置已恢复，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。" : "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。");
                 }
             }
             ct.ThrowIfCancellationRequested();
@@ -528,6 +542,16 @@ if command -v xrandr >/dev/null 2>&1 && [ -r "$runtime/gdm/Xauthority" ]; then
     *) monitor_count="$count" ;;
   esac
 fi
+physical_display=0
+for status in /sys/class/drm/card*-*/status; do
+  [ -r "$status" ] || continue
+  connector="${status%/status}"
+  connector="${connector##*/}"
+  case "$connector" in
+    *-Writeback-*) continue ;;
+  esac
+  if [ "$(cat "$status" 2>/dev/null)" = "connected" ]; then physical_display=1; fi
+done
 keyring_locked=-1
 if command -v busctl >/dev/null 2>&1; then
   # 先确认 Secret Service 已有所有者，避免体检本身提前激活一个空密钥环实例。
@@ -548,6 +572,7 @@ if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/syst
    [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
 printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
   "${ID:-unknown}" "${VERSION_ID:-unknown}" "$desktop_checked" "$installed" "$grdctl" "$tls_configured" "$service_enabled" "$service_active" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
+echo "DETECT physical_display=$physical_display"
 exit 0
 """;
 

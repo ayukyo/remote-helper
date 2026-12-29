@@ -25,7 +25,7 @@
 
 ## 快速开始
 
-当前版本 **1.15.3**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版修复自动准备成功后启动远程桌面时，后台连接与界面状态查询互等的问题。
+当前版本 **1.15.4**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版修复 Orin NX / Nano 接入实体显示器后仍停留在虚拟输出的问题：自动准备会恢复先前由本工具写入的原厂 Xorg 与显示布局，并重新确认实际桌面输出。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。
@@ -100,7 +100,7 @@ tar -xzf RemoteHelper-linux-x64.tar.gz && cd RemoteHelper-linux
 | 目标 | 支持与行为 |
 | --- | --- |
 | 常规 Ubuntu GNOME | Ubuntu 22.04/24.04，活跃登录的 GNOME 会话与 SSH 密码入口；按需安装 `gnome-remote-desktop`、配置 RDP/TLS/凭据并启用服务。Jetson AGX Thor 走此常规路径，不触发无屏改造。 |
-| Jetson Orin NX / Nano 无屏基线 | 仅限受管或已识别的原厂 Ubuntu 22.04、GNOME Remote Desktop 42、Xorg/GDM 自动登录且无显示输出环境；配置虚拟显示、备份并重启图形会话，安装开机密钥环解锁组件。受保护或未知基线停止，不擅自修复。 |
+| Jetson Orin NX / Nano 无屏基线 | 仅限受管或已识别的原厂 Ubuntu 22.04、GNOME Remote Desktop 42、Xorg/GDM 自动登录环境；无物理连接时配置并备份虚拟显示，检测到实体显示器接入且当前仍是本程序写入的受管配置时，恢复原厂 Xorg 与显示布局。两种情况都会重启图形会话并确认真实桌面输出，按需安装开机密钥环解锁组件。受保护、未知或自定义基线停止，不擅自覆盖。 |
 | 就绪与启动 | 能力已就绪时不重复修改；确认本机 RDP 端口可达才启动客户端。远程可达不代表凭据或桌面会话正确。 |
 
 > **安全提示**：自动准备会修改目标软件、远程登录配置或图形会话，Orin NX / Nano 无屏分支还会保存仅 root 可读的登录密钥环密码副本。它可能部分完成后失败，没有自动卸载或跨阶段事务回滚。仅在已授权且可恢复的设备上使用，先阅读 [配置边界与恢复说明](docs/verification.md#自动准备的边界与恢复)。

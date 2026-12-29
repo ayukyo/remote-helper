@@ -62,18 +62,30 @@ def build_report(found: Mapping[str, str], port_reachable: bool | None = None,
 
     gnome42 = is_gnome42_candidate(found)
     monitor_count = _integer(found.get("monitor_count"))
+    physical = found.get("physical_display") == "1"
+    xorg_state, monitors_state = found.get("xorg_state"), found.get("monitors_xml")
+    managed_display = xorg_state == "managed" or monitors_state == "managed"
+    known_display = xorg_state in ("stock", "managed") and monitors_state in ("absent", "managed")
+    # HDMI 等实体输出不受强制虚拟 Xorg 的 RandR 结果保护，单独读取内核连接状态。
+    restore_display = bool(supported and gnome42 and physical and managed_display and known_display)
     if not supported:
         display_status, display_detail = "unknown", "系统或桌面不受策略支持，未确认桌面显示输出。"
     elif not gnome42:
         display_status, display_detail = "ok", "使用系统现有桌面显示；不应用 Jetson GNOME 42 专用显示变更。"
+    elif physical and managed_display:
+        if restore_display:
+            display_status, display_detail = "missing", "检测到物理显示器接入，当前仍使用本程序写入的虚拟显示配置；需要恢复原厂 Xorg 与显示布局。"
+        else:
+            display_status, display_detail = "blocked", "检测到物理显示器接入，但 Xorg 或 monitors.xml 不是已知基线；不会覆盖。"
     elif monitor_count is None:
         display_status, display_detail = "unknown", "未能读取 xrandr 输出数；显示动作不会在状态未知时执行。"
     elif monitor_count > 0:
         display_status, display_detail = "ok", "检测到有效显示输出，无需配置虚拟显示。"
+    elif physical:
+        display_status, display_detail = "blocked", "检测到物理显示器已接入，但 Xorg 未报告可用显示输出；不会启用虚拟显示或覆盖现有配置。"
     else:
-        known = found.get("xorg_state") in ("stock", "managed") and found.get("monitors_xml") in ("absent", "managed")
-        display_status = "missing" if known else "blocked"
-        display_detail = ("无物理显示输出，需要配置已管理的虚拟显示。" if known else
+        display_status = "missing" if known_display else "blocked"
+        display_detail = ("无物理显示输出，需要配置已管理的虚拟显示。" if known_display else
                           "无显示输出且 Xorg 或 monitors.xml 不是已知基线；不会覆盖。")
     cap("display", "桌面显示输出", display_status, str(monitor_count) if monitor_count is not None and gnome42 else "", display_detail)
 
@@ -103,9 +115,11 @@ def build_report(found: Mapping[str, str], port_reachable: bool | None = None,
     remote_known = all(item["status"] in ("ok", "missing") for item in remote_caps)
     local_known = display_status in ("ok", "missing") and keyring_status in ("ok", "missing")
     can_prepare = bool(supported and not remote_ready and not broken_component and remote_known and local_known)
-    display_blocked = gnome42 and monitor_count == 0 and display_status == "blocked"
+    display_blocked = gnome42 and display_status == "blocked"
     keyring_blocked = gnome42 and keyring_status == "unknown"
-    if supported and display_blocked:
+    if supported and display_blocked and physical:
+        warnings.append("检测到物理显示器接入，但显示输出未正常显示或配置不在受管基线；自动准备会停止，不会覆盖显示配置。")
+    elif supported and display_blocked:
         warnings.append("显示配置不在已知基线，自动准备会停止且不会重启图形会话。")
     if supported and gnome42 and monitor_count is None:
         warnings.append("无法读取显示输出数，自动准备会停止且不会修改显示配置。")
@@ -119,7 +133,7 @@ def build_report(found: Mapping[str, str], port_reachable: bool | None = None,
     reasons = {
         "install": "软件包已安装，无需操作。" if installed else "缺少远程桌面软件包。" if supported else "系统不受当前策略支持。",
         "keyring": ("不适用：不是 Jetson GNOME 42 Xorg 适配基线。" if not gnome42 else "解锁组件存在且密钥环已解锁。" if keyring_status == "ok" else "状态未知，需要重新体检。" if keyring_status == "unknown" else "需要启用密钥环开机恢复。"),
-        "display": ("不适用：不是 Jetson GNOME 42 Xorg 适配基线。" if not gnome42 else "已有显示输出，无需配置。" if display_status == "ok" else "未知基线，不会执行。" if display_status == "blocked" else "状态未知，需要重新体检。" if display_status == "unknown" else "无显示输出且属于已知可恢复基线。"),
+        "display": ("不适用：不是 Jetson GNOME 42 Xorg 适配基线。" if not gnome42 else "已有显示输出，无需配置。" if display_status == "ok" else "显示基线未知或未就绪，不会执行。" if display_status == "blocked" else "状态未知，需要重新体检。" if display_status == "unknown" else "检测到物理显示器接入，恢复本程序写入前的原厂显示配置。" if restore_display else "无显示输出且属于已知可恢复基线。"),
         "configure": "系统不受当前策略支持。" if not supported else "远端远程桌面能力已满足。" if remote_ready else "有未满足的能力，确保 TLS、非仅查看和远程桌面启用。" if selected else "存在阻断项，不会修改配置。",
         "credentials": "系统不受当前策略支持。" if not supported else "无需更改凭据；连接时仍由 RDP 客户端验证密码。" if remote_ready else "为本次会话更新远程桌面凭据。" if selected else "存在阻断项，不会更新凭据。",
         "start": "系统不受当前策略支持。" if not supported else "服务已运行且监听正常。" if remote_ready else "使配置生效并重启用户级服务。" if selected else "存在阻断项，不会重启服务。",

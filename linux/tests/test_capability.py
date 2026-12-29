@@ -107,6 +107,49 @@ class ProvisioningPolicyTests(unittest.TestCase):
         self.assertIn("无需配置", desc["display"])
         self.assertIn("已解锁", desc["keyring"])
 
+    def test_physical_display_restores_only_known_managed_baseline(self):
+        def display(physical, xorg, monitors, count):
+            return dict(BASE, jetson="1", thor="0", grd_major="42", xorg_running="1",
+                        monitor_count=count, keyring_locked="0", unlock_present="1",
+                        physical_display=physical, xorg_state=xorg, monitors_xml=monitors)
+
+        # 即使受管虚拟输出依然出现在 RandR 中，实体接入后也应自动还原本工具写入的配置。
+        restore = build_report(display("1", "managed", "managed", "1"), True)
+        self.assertTrue(restore["canPrepare"] and not restore["remoteReady"])
+        self.assertEqual(chosen(restore), ["display", "configure", "credentials", "start"])
+        capability = {c["id"]: c for c in restore["capabilities"]}["display"]
+        self.assertEqual(capability["status"], "missing")
+        self.assertIn("检测到物理显示器接入", capability["detail"])
+        reason = {a["id"]: a["reason"] for a in restore["actions"]}["display"]
+        self.assertIn("原厂显示配置", reason)
+
+        virtual_only = build_report(display("0", "managed", "managed", "1"), True)
+        self.assertTrue(virtual_only["ready"] and chosen(virtual_only) == [])
+        stock = build_report(display("1", "stock", "absent", "1"), True)
+        self.assertTrue(stock["ready"] and chosen(stock) == [])
+        for xorg, monitors in (("stock", "managed"), ("managed", "absent")):
+            with self.subTest(xorg=xorg, monitors=monitors):
+                stale = build_report(display("1", xorg, monitors, "1"), True)
+                self.assertTrue(stale["canPrepare"])
+                self.assertEqual(chosen(stale), ["display", "configure", "credentials", "start"])
+
+        no_output = build_report(display("1", "stock", "absent", "0"), True)
+        self.assertFalse(no_output["canPrepare"] and no_output["remoteReady"])
+        self.assertEqual(chosen(no_output), [])
+        self.assertEqual({c["id"]: c for c in no_output["capabilities"]}["display"]["status"], "blocked")
+        self.assertTrue(any("物理显示器接入" in w for w in no_output["warnings"]))
+
+        for xorg, monitors in (("other", "managed"), ("managed", "other")):
+            with self.subTest(xorg=xorg, monitors=monitors):
+                unknown = build_report(display("1", xorg, monitors, "1"), True)
+                self.assertFalse(unknown["canPrepare"] or unknown["remoteReady"])
+                self.assertEqual(chosen(unknown), [])
+                self.assertEqual({c["id"]: c for c in unknown["capabilities"]}["display"]["status"], "blocked")
+
+        # 旧设备检测没有该字段时保持既有决策，不改变普通 GNOME 或无屏路径。
+        linear = build_report(display("unknown", "managed", "managed", "1"), True)
+        self.assertTrue(linear["ready"] and chosen(linear) == [])
+
     def test_supported_false_and_desktop_unconfirmed_keep_fixed_shape(self):
         for found in (dict(BASE, os_version="20.04"), dict(BASE, desktop_checked="0")):
             with self.subTest(found=found):

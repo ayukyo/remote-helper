@@ -608,6 +608,21 @@ internal static class Program
             Check(detect.Contains("GetConnectionUnixProcessID s org.freedesktop.secrets") && detect.IndexOf("GetConnectionUnixProcessID", StringComparison.Ordinal) < detect.IndexOf("get-property org.freedesktop.secrets", StringComparison.Ordinal) && detect.Contains("owner_pid=\"${owner#u }\"") && detect.Contains("case \"$owner_pid\" in"), "体检先无激活地确认 Secret Service 所有者，未就绪时不触发 D-Bus 启动");
         });
 
+        Run("Orin 显示恢复：按内核连接器识别实体显示，只还原哈希确知的受管配置", () =>
+        {
+            string detect = RemoteProvisioner.BuildDetectScript();
+            Check(detect.Contains("for status in /sys/class/drm/card*-*/status") && detect.Contains("*-Writeback-*) continue ;;") && detect.Contains("if [ \"$(cat \"$status\" 2>/dev/null)\" = \"connected\" ]; then physical_display=1; fi") && detect.Contains("echo \"DETECT physical_display=$physical_display\""), "检测使用内核 DRM 连接器状态，排除回写连接器并追加独立字段");
+            string restore = HeadlessGnome42Scripts.BuildRestoreDisplay(1000);
+            Check(!restore.Contains('@') && !restore.Contains('\r') && restore.StartsWith("#!/bin/bash\n", StringComparison.Ordinal), "显示恢复脚本无未替换占位符或 CRLF");
+            Check(restore.Contains("[ \"$(id -u)\" = 0 ] || exit 70") && restore.Contains("uid=1000") && restore.Contains("actual_uid") && restore.Contains("[ -d \"$home\" ] && [ ! -L \"$home\" ]"), "只由 root 为已核实的桌面用户恢复，拒绝链接主目录");
+            Check(restore.Contains(HeadlessGnome42Scripts.StockXorgSha256) && restore.Contains(HeadlessGnome42Scripts.ManagedXorgSha256) && restore.Contains(HeadlessGnome42Scripts.ManagedMonitorsSha256) && restore.Contains("*) exit 72 ;;") && restore.Contains("*) mstate=other ;;"), "仅接受已知基线，未知 Xorg 或 monitors 不会覆盖");
+            Check(restore.Contains("[ \"$xstate\" = managed ] || [ \"$mstate\" = managed ] || exit 76") && restore.Contains("hash_of()") && restore.Contains("hash_of \"$backup/xorg.conf.orig\"") && restore.Contains("mktemp /etc/X11/.xorg.conf.rh-restore.XXXXXX") && restore.Contains("mv -f -- \"$tmp\" \"$xorg\"") && restore.Contains("rm -f -- \"$monitors\""), "校验原厂备份后原子恢复 Xorg，并只删除哈希匹配的受管显示器布局");
+            Check(!restore.Contains("systemctl") && !restore.Contains("gnome-rdp-keyring") && !restore.Contains("/etc/gnome-rdp") && !restore.Contains("keyring-password") && !restore.Contains("rm -rf"), "恢复显示不改动密钥环或重启会话，重启由已验证的执行顺序负责");
+            bool badUid = false;
+            try { HeadlessGnome42Scripts.BuildRestoreDisplay(0); } catch (ArgumentOutOfRangeException) { badUid = true; }
+            Check(badUid, "恢复脚本拒绝非法 uid");
+        });
+
         Run("Orin NX 与 Nano 共用受管分支，其他 Jetson 型号不误入", () =>
         {
             var model = new Regex("Jetson Orin (NX|Nano)", RegexOptions.CultureInvariant);

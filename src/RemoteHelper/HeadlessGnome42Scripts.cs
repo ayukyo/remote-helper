@@ -461,6 +461,69 @@ done
 exit 73
 """;
 
+    // 实体显示器接入后，仅从本程序确认真实写入过的受管文件退回首选项。
+    // 保留原厂备份、密钥环组件及任何用户自行生成的显示布局。
+    internal const string RestoreDisplayTemplate = """
+#!/bin/bash
+set -u
+export LC_ALL=C
+[ "$(id -u)" = 0 ] || exit 70
+uid=@UID@
+entry="$(getent passwd "$uid" 2>/dev/null)" || exit 70
+IFS=: read -r login _ actual_uid user_gid _ home _ <<< "$entry"
+[ "$actual_uid" = "$uid" ] && [ -d "$home" ] && [ ! -L "$home" ] || exit 70
+xorg=/etc/X11/xorg.conf
+config_dir="$home/.config"
+monitors="$config_dir/monitors.xml"
+backup=/var/backups/remote-helper/headless-gnome42
+hash_of()
+{
+  sha256sum "$1" 2>/dev/null | awk '{print $1}'
+}
+[ ! -L /var/backups ] && [ -d /var/backups ] || exit 75
+[ -d "$backup" ] && [ ! -L "$backup" ] || exit 75
+[ ! -L "$xorg" ] && [ -f "$xorg" ] || exit 71
+case "$(hash_of "$xorg")" in
+  @STOCK_XORG_SHA@) xstate=stock ;;
+  @XORG_SHA@) xstate=managed ;;
+  *) exit 72 ;;
+esac
+if [ -e "$monitors" ] || [ -L "$monitors" ]; then
+  [ ! -L "$config_dir" ] && [ -d "$config_dir" ] || exit 73
+  [ ! -L "$monitors" ] && [ -f "$monitors" ] || exit 73
+  case "$(hash_of "$monitors")" in
+    @MONITORS_SHA@) mstate=managed ;;
+    *) mstate=other ;;
+  esac
+else
+  mstate=absent
+fi
+[ "$xstate" = managed ] || [ "$mstate" = managed ] || exit 76
+tmp=""
+cleanup()
+{
+  if [ -n "$tmp" ]; then rm -f -- "$tmp"; fi
+}
+trap cleanup EXIT
+if [ "$xstate" = managed ]; then
+  [ -f "$backup/xorg.conf.orig" ] && [ ! -L "$backup/xorg.conf.orig" ] || exit 75
+  [ "$(hash_of "$backup/xorg.conf.orig")" = "@STOCK_XORG_SHA@" ] || exit 75
+  tmp="$(mktemp /etc/X11/.xorg.conf.rh-restore.XXXXXX)" || exit 74
+  cat "$backup/xorg.conf.orig" > "$tmp" || exit 74
+  chown root:root "$tmp" && chmod 0644 "$tmp" || exit 74
+  [ "$(hash_of "$tmp")" = "@STOCK_XORG_SHA@" ] || exit 74
+  [ ! -L "$xorg" ] || exit 74
+  mv -f -- "$tmp" "$xorg" || exit 74
+  tmp=""
+  [ "$(hash_of "$xorg")" = "@STOCK_XORG_SHA@" ] || exit 76
+fi
+if [ "$mstate" = managed ]; then
+  rm -f -- "$monitors" || exit 74
+  [ ! -e "$monitors" ] && [ ! -L "$monitors" ] || exit 76
+fi
+exit 0
+""";
+
     internal static string NormalizeLf(string value) => RemoteScript.NormalizeLf(value);
 
     private static string UidText(int uid) => uid.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -501,5 +564,15 @@ exit 73
             .Replace("@HELPER@", NormalizeLf(KeyringHelper), StringComparison.Ordinal)
             .Replace("@LEGACY_HELPER_SHA@", LegacyKeyringHelperSha256, StringComparison.Ordinal)
             .Replace("@LEGACY_UNIT_SHA@", LegacyKeyringUnitSha256, StringComparison.Ordinal);
+    }
+
+    internal static string BuildRestoreDisplay(int uid)
+    {
+        if (uid <= 0 || uid > 2147483647) throw new ArgumentOutOfRangeException(nameof(uid));
+        return NormalizeLf(RestoreDisplayTemplate)
+            .Replace("@UID@", UidText(uid), StringComparison.Ordinal)
+            .Replace("@STOCK_XORG_SHA@", StockXorgSha256, StringComparison.Ordinal)
+            .Replace("@XORG_SHA@", ManagedXorgSha256, StringComparison.Ordinal)
+            .Replace("@MONITORS_SHA@", ManagedMonitorsSha256, StringComparison.Ordinal);
     }
 }

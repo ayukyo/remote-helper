@@ -32,8 +32,8 @@
     },
     {
       "id": "display",
-      "title": "配置虚拟显示并重启图形会话",
-      "description": "仅已确认的无显示输出 Jetson Orin NX / Nano 基线执行；未知显示配置会停止，不覆盖。",
+      "title": "配置或恢复显示并重启图形会话",
+      "description": "仅为已确认的 Jetson Orin NX / Nano 配置无屏虚拟显示，或在实体显示器接入时恢复本程序写入的配置；未知配置会停止，不覆盖。",
       "risk": "user-session",
       "requiresSudo": true
     },

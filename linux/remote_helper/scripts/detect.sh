@@ -109,6 +109,16 @@ if command -v xrandr >/dev/null 2>&1 && [ -r "$runtime/gdm/Xauthority" ]; then
     *) monitor_count="$count" ;;
   esac
 fi
+physical_display=0
+for status in /sys/class/drm/card*-*/status; do
+  [ -r "$status" ] || continue
+  connector="${status%/status}"
+  connector="${connector##*/}"
+  case "$connector" in
+    *-Writeback-*) continue ;;
+  esac
+  if [ "$(cat "$status" 2>/dev/null)" = "connected" ]; then physical_display=1; fi
+done
 keyring_locked=-1
 if command -v busctl >/dev/null 2>&1; then
   # 先确认 Secret Service 已有所有者，避免体检本身提前激活一个空密钥环实例。
@@ -129,4 +139,5 @@ if [ -e /etc/systemd/system/gnome-rdp-keyring-unlock.service ] || [ -L /etc/syst
    [ -e /etc/gnome-rdp ] || [ -L /etc/gnome-rdp ]; then unlock_present=1; fi
 printf 'DETECT os_family=%s os_version=%s desktop=gnome desktop_checked=%s installed=%s grdctl=%s tls_configured=%s service_enabled=%s service_active=%s rdp_port=%s uid=%s jetson=%s thor=%s grd_major=%s xorg_running=%s gdm_ready=%s xorg_state=%s monitors_xml=%s monitor_count=%s keyring_locked=%s unlock_present=%s\n' \
   "${ID:-unknown}" "${VERSION_ID:-unknown}" "$desktop_checked" "$installed" "$grdctl" "$tls_configured" "$service_enabled" "$service_active" "$rdp_port" "$uid" "$jetson" "$thor" "$grd_major" "$xorg_running" "$gdm_ready" "$xorg_state" "$monitors_xml" "$monitor_count" "$keyring_locked" "$unlock_present"
+echo "DETECT physical_display=$physical_display"
 exit 0

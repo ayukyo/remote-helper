@@ -293,6 +293,7 @@ class SshProvisioner:
             monitor_count = -1
             needs_headless_display = False
             needs_keyring = False
+            restore_display = False
             if gnome42_on_jetson:
                 uid_text = found.get("uid", "")
                 if not re.fullmatch(r"[0-9]+", uid_text) or not 0 < int(uid_text) <= 2147483647:
@@ -303,15 +304,19 @@ class SshProvisioner:
                 locked = found.get("keyring_locked")
                 if locked not in ("0", "1"):
                     raise ProvisionFailure("KEYRING_UNAVAILABLE", "无法读取 Jetson 的登录密钥环状态，未做任何修改。请确认桌面已登录且用户会话总线可用后重试。")
-                count_text = found.get("monitor_count", "")
-                if not re.fullmatch(r"[0-9]+", count_text) or int(count_text) > 2147483647:
-                    raise ProvisionFailure("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。")
-                monitor_count = int(count_text)
-                if monitor_count == 0:
-                    xorg_state = found.get("xorg_state", "")
-                    monitors_state = found.get("monitors_xml", "")
-                    if xorg_state not in ("stock", "managed") or monitors_state not in ("absent", "managed"):
-                        raise ProvisionFailure("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。")
+                physical_display = found.get("physical_display") == "1"
+                xorg_state = found.get("xorg_state", "")
+                monitors_state = found.get("monitors_xml", "")
+                known_display = xorg_state in ("stock", "managed") and monitors_state in ("absent", "managed")
+                restore_display = (physical_display and (xorg_state == "managed" or monitors_state == "managed")
+                                   and known_display)
+                if not restore_display:
+                    count_text = found.get("monitor_count", "")
+                    if not re.fullmatch(r"[0-9]+", count_text) or int(count_text) > 2147483647:
+                        raise ProvisionFailure("HEADLESS_DISPLAY_PROBE_FAILED", "无法读取 Jetson 的 xrandr 显示输出状态，未做任何修改。请确认当前是已登录的 Xorg 桌面会话。")
+                    monitor_count = int(count_text)
+                if not physical_display and monitor_count == 0 and not known_display:
+                    raise ProvisionFailure("HEADLESS_DISPLAY_UNSUPPORTED", "检测到 Jetson 无可用显示输出，但 Xorg 或 monitors.xml 不是已知基线，未做任何修改。仅自动处理原厂 Xorg 且原先没有 monitors.xml 的无屏设备。")
                 needs_headless_display = selected.get("display", False)
                 needs_keyring = selected.get("keyring", False)
             if not selected.get("configure"):
@@ -343,28 +348,35 @@ class SshProvisioner:
                             raise ProvisionFailure("KEYRING_UNLOCK_FAILED", "未能解锁设备的登录密钥环，未修改显示配置。请确认保存的设备密码与登录密钥环密码一致；本机已解锁过密钥环时，可先在设备上更改密钥环密码后重试。")
                         raise ProvisionFailure("KEYRING_INSTALL_FAILED", "未能安装登录密钥环恢复组件，未修改显示配置。请检查设备上 systemd、python3 与 D-Bus 是否正常。")
                 if needs_headless_display:
-                    job.progress("display", "正在配置 Jetson 虚拟显示，准备重启图形会话…")
-                    display_path = self._upload_content(client, temporary, headless.build_configure_display(uid))
-                    rc = self._shell(channel, "sudo -n bash " + self._quote(display_path), 60)
-                    if rc != 0:
-                        raise ProvisionFailure("HEADLESS_DISPLAY_CONFIG_FAILED", "未能安全写入 Jetson 无屏显示基线，未重启图形会话（校验码 " + str(rc) + "）。请检查设备基线或已有自定义显示配置；本程序不会覆盖未知配置。")
-                    monitors_path = self._upload_content(client, temporary, headless.build_configure_monitors(uid))
-                    rc = self._shell(channel, "bash " + self._quote(monitors_path), 20)
-                    if rc != 0:
-                        raise ProvisionFailure("HEADLESS_MONITORS_CONFIG_FAILED", "未能写入 Jetson 虚拟显示的桌面布局，未重启图形会话（校验码 " + str(rc) + "）。请检查用户配置目录权限或已有的自定义显示布局；本程序不会覆盖未知配置。")
-                    job.progress("display", "无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…")
+                    if restore_display:
+                        job.progress("display", "检测到实体显示器，正在恢复原厂 Xorg 与桌面显示布局…")
+                        restore_display_path = self._upload_content(client, temporary, headless.build_restore_display(uid))
+                        rc = self._shell(channel, "sudo -n bash " + self._quote(restore_display_path), 60)
+                        if rc != 0:
+                            raise ProvisionFailure("DISPLAY_RESTORE_FAILED", "未能恢复 Jetson 的原厂显示配置，未重启图形会话（校验码 " + str(rc) + "）。请检查设备是否仍为本程序写入的已知基线，且原厂备份完好。")
+                    else:
+                        job.progress("display", "正在配置 Jetson 虚拟显示，准备重启图形会话…")
+                        display_path = self._upload_content(client, temporary, headless.build_configure_display(uid))
+                        rc = self._shell(channel, "sudo -n bash " + self._quote(display_path), 60)
+                        if rc != 0:
+                            raise ProvisionFailure("HEADLESS_DISPLAY_CONFIG_FAILED", "未能安全写入 Jetson 无屏显示基线，未重启图形会话（校验码 " + str(rc) + "）。请检查设备基线或已有自定义显示配置；本程序不会覆盖未知配置。")
+                        monitors_path = self._upload_content(client, temporary, headless.build_configure_monitors(uid))
+                        rc = self._shell(channel, "bash " + self._quote(monitors_path), 20)
+                        if rc != 0:
+                            raise ProvisionFailure("HEADLESS_MONITORS_CONFIG_FAILED", "未能写入 Jetson 虚拟显示的桌面布局，未重启图形会话（校验码 " + str(rc) + "）。请检查用户配置目录权限或已有的自定义显示布局；本程序不会覆盖未知配置。")
+                    job.progress("display", "原厂显示配置已恢复，正在重启图形会话并等待实体显示器输出就绪…" if restore_display else "无屏显示配置已写入，正在重启图形会话并等待虚拟显示就绪…")
                     rc = self._shell(channel, "sudo -n systemctl restart gdm3", 60)
                     if rc != 0:
-                        raise ProvisionFailure("DISPLAY_RESTART_FAILED", "无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。")
+                        raise ProvisionFailure("DISPLAY_RESTART_FAILED", "原厂显示配置已恢复，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。" if restore_display else "无屏显示配置已写入，但重启 GDM 失败。备份位于 /var/backups/remote-helper/headless-gnome42，请检查设备图形会话后重试。")
                     wait_path = self._upload_content(client, temporary, headless.WaitForDisplayScript)
                     rc = self._shell(channel, "bash " + self._quote(wait_path), 65)
                     if rc != 0:
-                        raise ProvisionFailure("DISPLAY_NOT_READY", "无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。")
+                        raise ProvisionFailure("DISPLAY_NOT_READY", "原厂显示配置已恢复，但自动登录后的图形会话或实体显示器输出未就绪。请检查 HDMI 线缆与显示器，并等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。" if restore_display else "无屏显示配置已写入，但自动登录后的图形会话或虚拟显示未就绪。请等待设备完成登录后重试；原配置备份位于 /var/backups/remote-helper/headless-gnome42。")
                     job.progress("keyring", "正在为新图形会话恢复登录密钥环…")
                     restore_path = self._upload_content(client, temporary, headless.RestoreKeyringScript)
                     rc = self._shell(channel, "sudo -n bash " + self._quote(restore_path), 110)
                     if rc != 0:
-                        raise ProvisionFailure("KEYRING_RESTORE_FAILED", "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。")
+                        raise ProvisionFailure("KEYRING_RESTORE_FAILED", "原厂显示配置已恢复，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。" if restore_display else "无屏显示已配置，但图形会话重启后未能恢复登录密钥环。请确认保存的设备密码与登录密钥环密码一致，然后重试连接。")
             if selected.get("configure"):
                 job.progress("configure", "正在配置远程桌面登录与 TLS…" if installed else "正在启用远程桌面、保护连接并设置登录账户…")
                 configure_path = self._upload(client, temporary, "configure.sh")
