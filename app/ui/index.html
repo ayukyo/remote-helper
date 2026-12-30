@@ -641,6 +641,34 @@
   .diag-outcome.success { background: #e6f6ef; color: #17674e; }
   .diag-outcome.failure { background: #ffebe7; color: #a43e2e; }
   .diag-empty { margin: 0; padding: 10px; border-radius: 9px; background: #f7f8fa; color: #7a8795; font-size: 12px; line-height: 1.65; }
+  .overview-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .overview-count { padding: 3px 8px; border-radius: 999px; background: #eef0f3; color: #63717f; font-size: 11px; font-weight: 650; }
+  .overview-count.ok { background: #e6f6ef; color: #17674e; }
+  .overview-count.warn { background: #fff3d9; color: #85530c; }
+  .overview-count.error { background: #ffebe7; color: #a43e2e; }
+  .overview-count.failed { background: #eef0f3; color: #5d6874; }
+  .overview-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .overview-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 11px; background: #fbfcfd; }
+  .overview-item.error { border-color: #efc7c0; }
+  .overview-copy { min-width: 0; flex: 1; }
+  .overview-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .overview-alias { font-size: 12.5px; font-weight: 650; color: #1b2734; overflow-wrap: anywhere; }
+  .overview-kind { padding: 1px 5px; border-radius: 4px; background: #eaf0ff; color: #2456c4; font: 600 9.5px var(--mono); white-space: nowrap; }
+  .overview-target { margin-top: 2px; color: #748093; font: 11px var(--mono); overflow-wrap: anywhere; }
+  .overview-result { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; margin-top: 6px; }
+  .overview-status { padding: 2px 6px; border-radius: 5px; background: #eef0f3; color: #63717f; font-size: 10.5px; font-weight: 650; white-space: nowrap; }
+  .overview-status.ok { background: #e6f6ef; color: #17674e; }
+  .overview-status.warn { background: #fff3d9; color: #85530c; }
+  .overview-status.error { background: #ffebe7; color: #a43e2e; }
+  .overview-check { display: inline-flex; align-items: center; gap: 3px; color: #687583; font-size: 10.5px; white-space: nowrap; }
+  .overview-check i { width: 5px; height: 5px; border-radius: 50%; background: #109a6e; flex: none; }
+  .overview-check.warn i, .overview-check.warning i { background: #d08a20; }
+  .overview-check.error i { background: #c95b44; }
+  .overview-check.info i { background: #7f95b2; }
+  .overview-error { margin: 6px 0 0; color: #a43e2e; font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+  .overview-detail { flex: none; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: #fff; color: #3e5067; font: inherit; font-size: 11px; cursor: pointer; }
+  .overview-detail:hover:not(:disabled) { border-color: #6e95ff; color: #2456f0; }
+  .overview-detail:disabled { opacity: .5; cursor: default; }
   .report-summary svg { flex: none; margin-top: 1px; }
   .report-summary p { margin: 0; font-size: 12.5px; line-height: 1.65; }
   .report-body h4 { margin: 13px 0 7px; font-size: 12px; color: #4a5868; letter-spacing: .03em; }
@@ -976,6 +1004,21 @@
   html[data-theme="dark"] .diag-outcome { background: #2b3a4d; color: #aab9cc; }
   html[data-theme="dark"] .diag-outcome.success { background: #173b33; color: #81e0c4; }
   html[data-theme="dark"] .diag-outcome.failure { background: #3d2521; color: #ffb3a6; }
+  html[data-theme="dark"] .overview-summary .overview-count { background: #2b3a4d; color: #b5c8df; }
+  html[data-theme="dark"] .overview-summary .overview-count.ok { background: #173b33; color: #81e0c4; }
+  html[data-theme="dark"] .overview-summary .overview-count.warn { background: #3b301c; color: #ffd08a; }
+  html[data-theme="dark"] .overview-summary .overview-count.error { background: #3d2521; color: #ffb3a6; }
+  html[data-theme="dark"] .overview-item { background: #182432; border-color: #304156; }
+  html[data-theme="dark"] .overview-item.error { border-color: #693c35; }
+  html[data-theme="dark"] .overview-alias { color: #d0dceb; }
+  html[data-theme="dark"] .overview-kind { background: #24375c; color: #9dbbff; }
+  html[data-theme="dark"] .overview-target, html[data-theme="dark"] .overview-check { color: #9dafc5; }
+  html[data-theme="dark"] .overview-status { background: #2b3a4d; color: #aab9cc; }
+  html[data-theme="dark"] .overview-status.ok { background: #173b33; color: #81e0c4; }
+  html[data-theme="dark"] .overview-status.warn { background: #3b301c; color: #ffd08a; }
+  html[data-theme="dark"] .overview-status.error { background: #3d2521; color: #ffb3a6; }
+  html[data-theme="dark"] .overview-detail { background: #1e2d3f; border-color: #3c5068; color: #c2d2e6; }
+  html[data-theme="dark"] .overview-error { color: #ffb3a6; }
   html[data-theme="dark"] .report-body h4 { color: #aebed2; }
   html[data-theme="dark"] .cap-row { background: #182432; }
   html[data-theme="dark"] .cap-row.ok .cap-dot { background: #57d7ab; }
@@ -1089,7 +1132,7 @@
           <span><kbd>/</kbd>搜索</span>
           <span><kbd>N</kbd>新建</span>
         </div>
-        <span class="ghost-foot"><button type="button" class="link-btn" id="config-btn">配置迁移</button><button type="button" class="link-btn" id="about-btn">关于</button></span>
+        <span class="ghost-foot"><button type="button" class="link-btn" id="overview-btn">设备总览</button><button type="button" class="link-btn" id="config-btn">配置迁移</button><button type="button" class="link-btn" id="about-btn">关于</button></span>
       </div>
     </main>
   </div>

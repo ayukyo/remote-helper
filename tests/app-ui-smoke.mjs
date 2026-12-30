@@ -38,7 +38,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, diagnoseDelay: 0, diagnoseFail: null, diagnoseReport: null, exportFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, diagnoseDelay: 0, diagnoseFail: null, diagnoseReport: null, diagnoseByRecord: null, diagnoseActive: 0, diagnoseMaxActive: 0, exportFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     configDelay: 0, configImportDelay: 0, configFail: null, configImportFail: null, configExportCalls: 0, configImportCalls: 0,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
@@ -109,16 +109,25 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     if (method === 'POST' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
-      if (store.diagnoseDelay) await new Promise(resolve => setTimeout(resolve, store.diagnoseDelay));
-      if (store.diagnoseFail) return fail(store.diagnoseFail.status || 503, store.diagnoseFail.code || 'DIAGNOSE_FAILED', store.diagnoseFail.message || '诊断服务暂时不可用');
-      return reply(200, { ok: true, report: clone(store.diagnoseReport || {
-        recordId: record.id, generatedAt: now, kind: record.kind || 'rdp', summary: 'warning',
-        checks: [{ id: 'credentials', status: 'warn' }, { id: 'auto-prepare', status: 'info' }, { id: 'rdp-tcp', status: 'ok' }, { id: 'ssh-tcp', status: 'warn' }],
-        history: [
-          { at: now - 120000, outcome: 'failure', mode: 'prepare', code: 'LAUNCH_FAILED', stage: 'launch', durationMs: 4200 },
-          { at: now - 3600000, outcome: 'success', mode: 'direct', code: '', stage: '', durationMs: 850 }
-        ]
-      }) });
+      const hook = store.diagnoseByRecord && store.diagnoseByRecord[record.id];
+      store.diagnoseActive++;
+      store.diagnoseMaxActive = Math.max(store.diagnoseMaxActive, store.diagnoseActive);
+      try {
+        const delay = hook && hook.delay !== undefined ? hook.delay : store.diagnoseDelay;
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        const failure = (hook && hook.fail) || store.diagnoseFail;
+        if (failure) return await fail(failure.status || 503, failure.code || 'DIAGNOSE_FAILED', failure.message || '诊断服务暂时不可用');
+        return await reply(200, { ok: true, report: clone((hook && hook.report) || store.diagnoseReport || {
+          recordId: record.id, generatedAt: now, kind: record.kind || 'rdp', summary: 'warning',
+          checks: [{ id: 'credentials', status: 'warn' }, { id: 'auto-prepare', status: 'info' }, { id: 'rdp-tcp', status: 'ok' }, { id: 'ssh-tcp', status: 'warn' }],
+          history: [
+            { at: now - 120000, outcome: 'failure', mode: 'prepare', code: 'LAUNCH_FAILED', stage: 'launch', durationMs: 4200 },
+            { at: now - 3600000, outcome: 'success', mode: 'direct', code: '', stage: '', durationMs: 850 }
+          ]
+        }) });
+      } finally {
+        store.diagnoseActive--;
+      }
     }
     m = /^\/api\/records\/([^/]+)\/diagnostic-export$/.exec(url);
     if (method === 'POST' && m) {
@@ -485,7 +494,7 @@ async function main() {
     assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language]):not([data-theme-choice])'), 0, '侧栏不展示运行平台标识');
     assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, '平台选择器文字已移除，仅保留语言切换');
     assert.equal(await count(c, '#reset-btn, [data-action="shutdown"]'), 0, '不提供与窗口关闭按钮重复的退出入口');
-    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['配置迁移', '关于']);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['设备总览', '配置迁移', '关于']);
     assert.equal(await ev(c, "typeof localStorage.getItem"), 'function');
     assert.equal(await ev(c, "Object.keys(localStorage).filter(k => k.startsWith('remote-helper')).length"), 0, '业务数据不写 localStorage');
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
@@ -1860,11 +1869,11 @@ async function main() {
     assert.equal(await ev(c, `JSON.stringify(window.__mock.records).includes('synthetic-usb-session-password')`), false);
   });
 
-  await scenario('关闭入口：卡片底部仅保留配置迁移与关于，不提供重复的退出应用按钮', async open => {
+  await scenario('关闭入口：底部提供设备总览、配置迁移与关于，不提供重复的退出应用按钮', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
-    assert.equal(await count(c, '.ghost-foot button'), 2);
-    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.id)"), ['config-btn', 'about-btn']);
+    assert.equal(await count(c, '.ghost-foot button'), 3);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.id)"), ['overview-btn', 'config-btn', 'about-btn']);
     assert.equal(await count(c, '#reset-btn'), 0);
     assert.equal(await ev(c, "document.body.innerText.includes('退出应用')"), false);
     assert.equal(await ev(c, "window.__mock.stopped === true"), false, '页面加载不触发后台关闭');
@@ -2643,7 +2652,7 @@ async function main() {
     assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '英文界面同样不展示顶部提示块和“本机客户端”文案');
     assert.equal(await ev(c, "document.body.innerText.includes('Which device do you want') || document.body.innerText.includes('Local client')"), false);
     assert.equal(await count(c, '#reset-btn'), 0, '英文界面也不提供重复的退出入口');
-    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['Move config', 'About']);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['Overview', 'Move config', 'About']);
     assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文', '语言按钮本身的名称不翻译');
     assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
     assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 工位', '设备别名保持原样');
@@ -3200,6 +3209,111 @@ async function main() {
     assert.deepEqual(await untranslated(c), [], 'diagnostic English export feedback contains no leftover Chinese');
     await click(c, '#report-close');
     await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'English diagnostics closed');
+  });
+
+  await scenario('多设备只读总览：并发受限、逐条容错、查看明细与取消，不修改连接状态', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'overview cards');
+    await switchLanguage(c, 'zh');
+    const diagnoseCalls = () => ev(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnose'))`);
+    await ev(c, `(() => {
+      const at = Date.now();
+      window.__mock.diagnoseByRecord = {
+        'seed-orin-nx': { delay: 180, report: { recordId: 'seed-orin-nx', generatedAt: at, kind: 'rdp', summary: 'ok', checks: [{ id: 'credentials', status: 'ok' }, { id: 'rdp-tcp', status: 'ok' }], history: [] } },
+        'seed-perception': { delay: 80, report: { recordId: 'seed-perception', generatedAt: at, kind: 'rdp', summary: 'error', checks: [{ id: 'credentials', status: 'warn' }, { id: 'rdp-tcp', status: 'error' }], history: [] } },
+        'seed-win-build': { fail: { status: 503, code: 'DIAGNOSE_FAILED', message: '构建机诊断超时（模拟）' } },
+        'seed-agx-eval': { delay: 60, report: { recordId: 'seed-agx-eval', generatedAt: at, kind: 'rdp', summary: 'warning', checks: [{ id: 'auto-prepare', status: 'info' }, { id: 'ssh-tcp', status: 'warning' }], history: [] } },
+        'seed-usb-direct': { delay: 220, report: { recordId: 'seed-usb-direct', generatedAt: at, kind: 'rdp', summary: 'ok', checks: [], history: [] } }
+      };
+      window.__mock.calls.length = 0;
+      window.__mock.actionCalls.length = 0;
+      window.__mock.diagnoseActive = 0;
+      window.__mock.diagnoseMaxActive = 0;
+      window.__overviewRecordsBefore = JSON.stringify(window.__mock.records);
+      return true;
+    })()`);
+    await click(c, '#overview-btn');
+    await waitFor(c, `document.querySelector('#report-layer.open') !== null && document.querySelectorAll('#report-body .overview-item').length === 5`, 'overview opens all records');
+    assert.equal(await text(c, '#report-title'), '设备只读总览');
+    assert.match(await text(c, '#report-sub'), /共 5 台设备 · 已完成/);
+    assert.match(await text(c, '#report-sub'), /只读探测，不登录、不改设置/);
+    assert.equal(await text(c, '#report-retry-label'), '重新探测');
+    assert.equal(await ev(c, `document.querySelector('#report-retry').disabled && document.querySelector('#report-export').hidden && document.querySelector('#report-export').disabled`), true, 'overview starts without export and blocks retry while loading');
+    assert.ok(await ev(c, `document.querySelectorAll('#report-body .overview-item.pending').length > 0 && document.querySelectorAll('#report-body .overview-status.pending').length > 0`), 'overview shows in-progress rows');
+    assert.equal(await ev(c, `document.activeElement && document.activeElement.id`), 'report-close', 'overview focuses its close button');
+    await waitFor(c, `window.__mock.diagnoseActive === 0 && document.querySelectorAll('#report-body .overview-item.pending').length === 0 && !document.querySelector('#report-retry').disabled`, 'overview finishes', 6000);
+    assert.equal(await ev(c, 'window.__mock.diagnoseMaxActive'), 4, 'overview probes at most four devices at once');
+    const firstCalls = await diagnoseCalls();
+    assert.equal(firstCalls.length, 5, 'each saved device is checked once');
+    assert.deepEqual(firstCalls.map(call => call.url.slice('/api/records/'.length, -'/diagnose'.length)).sort(), ['seed-agx-eval', 'seed-orin-nx', 'seed-perception', 'seed-usb-direct', 'seed-win-build']);
+    assert.equal(firstCalls.every(call => call.method === 'POST' && call.body === null && call.credentials === 'omit' && call.token === 'test-token-4f9a'), true, 'overview reuses read-only diagnosis requests');
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.overview-item')).map(li => [li.dataset.overviewId, li.className, li.querySelector('.overview-status').textContent.trim()])`), [
+      ['seed-orin-nx', 'overview-item ok', '通过'],
+      ['seed-perception', 'overview-item error', '异常'],
+      ['seed-win-build', 'overview-item failed', '未完成'],
+      ['seed-agx-eval', 'overview-item warn', '需关注'],
+      ['seed-usb-direct', 'overview-item ok', '通过']
+    ]);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.overview-count')).map(n => n.textContent.trim())`), ['通过 2', '需关注 1', '异常 1', '未完成 1']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('[data-overview-id="seed-orin-nx"] .overview-check')).map(n => [n.className, n.textContent.trim(), n.title])`), [['overview-check ok', '已保存登录凭据', '通过'], ['overview-check ok', '远程桌面端口可达', '通过']]);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('[data-overview-id="seed-perception"] .overview-check')).map(n => n.className)`), ['overview-check warn', 'overview-check error']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('[data-overview-id="seed-agx-eval"] .overview-check')).map(n => n.className)`), ['overview-check info', 'overview-check warning']);
+    assert.equal(await count(c, '[data-overview-id="seed-usb-direct"] .overview-check'), 0, 'a successful report without checks still renders');
+    assert.match(await text(c, '[data-overview-id="seed-win-build"] .overview-error'), /构建机诊断超时（模拟）/);
+    assert.equal(await ev(c, `document.querySelector('[data-overview-detail="seed-win-build"]').disabled && !document.querySelector('[data-overview-detail="seed-perception"]').disabled && !document.querySelector('[data-overview-detail="seed-orin-nx"]').disabled`), true, 'failed probes cannot open stale details; completed error reports can');
+    assert.equal(await ev(c, `document.querySelector('#report-retry').disabled === false && document.querySelector('#report-export').hidden && document.querySelector('#report-export').disabled`), true, 'completed overview offers retry but not single-report export');
+    assert.equal(await ev(c, `JSON.stringify(window.__mock.records) === window.__overviewRecordsBefore && window.__mock.actionCalls.length === 0`), true, 'overview does not alter records or invoke remote actions');
+
+    await click(c, '[data-overview-detail="seed-orin-nx"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .diag-row') !== null && document.querySelector('#report-title').textContent === '连接诊断'`, 'overview detail reuses result');
+    assert.equal(await count(c, '.diag-row.ok'), 2);
+    assert.equal(await count(c, '.diag-row.error'), 0, 'detail shows only the selected device');
+    assert.match(await text(c, '#report-sub'), /Orin NX · 工位.*192\.0\.2\.47:3389/);
+    assert.match(await text(c, '.report-summary'), /基础检查通过/);
+    assert.equal(await ev(c, `!document.querySelector('#report-export').hidden && !document.querySelector('#report-export').disabled && !document.querySelector('#report-retry').disabled`), true, 'detail enables existing report actions');
+    assert.equal((await diagnoseCalls()).length, 5, 'opening a cached detail does not probe again');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'overview detail closed');
+
+    await ev(c, `(() => {
+      window.__mock.diagnoseByRecord = Object.fromEntries(window.__mock.records.map(r => [r.id, { delay: 160, report: { recordId: r.id, generatedAt: Date.now(), kind: r.kind || 'rdp', summary: 'ok', checks: [{ id: 'rdp-tcp', status: 'ok' }], history: [] } }]));
+      window.__mock.calls.length = 0; window.__mock.diagnoseActive = 0; window.__mock.diagnoseMaxActive = 0;
+      return true;
+    })()`);
+    await click(c, '#overview-btn');
+    await waitFor(c, `window.__mock.diagnoseActive === 0 && document.querySelectorAll('#report-body .overview-item.ok').length === 5 && !document.querySelector('#report-retry').disabled`, 'uniform overview finishes', 6000);
+    await click(c, '#report-retry');
+    await waitFor(c, `window.__mock.diagnoseActive === 0 && window.__mock.calls.filter(call => call.url.endsWith('/diagnose')).length === 10 && document.querySelectorAll('#report-body .overview-item.ok').length === 5 && !document.querySelector('#report-retry').disabled`, 'overview retry finishes', 6000);
+    assert.equal(await ev(c, `document.querySelector('#report-title').textContent === '设备只读总览' && document.querySelectorAll('#report-body .overview-item.pending').length === 0`), true, 'retry stays in overview and clears pending state');
+
+    await ev(c, `window.__mock.calls.length = 0; window.__mock.diagnoseActive = 0; window.__mock.diagnoseMaxActive = 0`);
+    await click(c, '#report-retry');
+    await waitFor(c, `window.__mock.diagnoseActive > 0 && window.__mock.calls.filter(call => call.url.endsWith('/diagnose')).length === 4 && document.querySelectorAll('#report-body .overview-item.pending').length > 0`, 'overview running again');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'running overview closed');
+    await waitFor(c, `window.__mock.diagnoseActive === 0`, 'in-flight overview requests settled', 3000);
+    await waitMs(c, 120);
+    assert.equal((await diagnoseCalls()).length, 4, 'closing cancels queued probes and does not start the fifth device');
+    assert.equal(await ev(c, `document.querySelector('#report-layer').classList.contains('open')`), false, 'late responses do not reopen overview');
+    assert.equal(await activeId(c), 'overview-btn', 'closing overview returns focus to its entry');
+
+    await switchLanguage(c, 'en');
+    await ev(c, `window.__mock.calls.length = 0; window.__mock.diagnoseActive = 0; window.__mock.diagnoseMaxActive = 0`);
+    await click(c, '#overview-btn');
+    await waitFor(c, `window.__mock.diagnoseActive === 0 && document.querySelectorAll('#report-body .overview-item.ok').length === 5 && !document.querySelector('#report-retry').disabled`, 'English overview finishes', 6000);
+    assert.equal(await text(c, '#report-title'), 'Read-only device overview');
+    assert.equal(await text(c, '#report-retry-label'), 'Check again');
+    assert.match(await text(c, '#report-sub'), /5 devices · completed 5 \/ 5 · read-only checks, no sign-in or changes/);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.overview-status')).map(n => n.textContent.trim())`), ['Passed', 'Passed', 'Passed', 'Passed', 'Passed']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.overview-count')).map(n => n.textContent.trim())`), ['Passed 5']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('[data-overview-id="seed-orin-nx"] .overview-check')).map(n => [n.textContent.trim(), n.title])`), [['Remote Desktop port reachable', 'Passed']]);
+    assert.equal(await text(c, '.overview-detail'), 'View details');
+    assert.match(await text(c, '.report-notes'), /Read-only checks:[\s\S]*View details/);
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('.overview-alias')).every(n => n.hasAttribute('data-no-translate'))`), true, 'user-defined aliases are not sent through localization');
+    assert.deepEqual(await untranslated(c), [], 'English overview contains no leftover interface Chinese');
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'English overview closed');
+    assert.equal(await activeId(c), 'overview-btn');
   });
 
   await scenario('Linux 英文冷启动：默认用户名取 Linux 本机用户，不退回 Windows Administrator', async open => {

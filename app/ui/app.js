@@ -169,6 +169,7 @@
     failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
     aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
     aboutProject: $('about-project'), aboutVersion: $('about-version'),
+    overviewBtn: $('overview-btn'),
     configBtn: $('config-btn'), configLayer: $('config-layer'), configText: $('config-text'),
     configStatus: $('config-status'), configRefresh: $('config-refresh'), configClose: $('config-close'),
     configCopyBtn: $('config-copy-btn'), configImportBtn: $('config-import-btn'),
@@ -183,7 +184,7 @@
   };
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
   const lanLookup = { candidate: null, busy: false, error: '', username: '' };
-  const report = { open: false, loading: false, exporting: false, record: null, mode: 'inspect', generation: 0, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label'), exportBtn: $('report-export') };
+  const report = { open: false, loading: false, exporting: false, record: null, mode: 'inspect', generation: 0, overview: null, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label'), exportBtn: $('report-export') };
   // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
   const STATUS_INTERVAL_MS = 60000;
   const presence = { byId: Object.create(null), timer: null, busy: false, attempted: false, lastAttemptAt: 0 };
@@ -1254,10 +1255,16 @@
   function closeReport(restoreFocus = true) {
     if (!report.open) return;
     report.open = false;
+    report.loading = false;
+    report.exporting = false;
     report.generation++;
     report.layer.classList.remove('open');
     report.layer.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = els.overlay.classList.contains('open') || els.failureLayer.classList.contains('open') ? 'hidden' : '';
+    if (restoreFocus && state.ready && report.mode === 'overview') {
+      if (els.overviewBtn) els.overviewBtn.focus();
+      return;
+    }
     if (restoreFocus && state.ready) {
       const action = report.mode === 'info' ? 'info' : report.mode === 'diagnose' ? 'diagnose' : 'inspect';
       const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(report.record ? report.record.id : '') + '"] [data-action="' + action + '"]');
@@ -1392,6 +1399,130 @@
       if (state.diagnosingId === record.id) state.diagnosingId = null;
       if (state.ready) render();
     }
+  }
+
+  // ── 多设备只读总览：复用逐条诊断接口，限制并发，不新增连接状态或历史 ─────────────────
+  const OVERVIEW_CONCURRENCY = 4;
+
+  function overviewCounts(items) {
+    const counts = { ok: 0, warn: 0, error: 0, failed: 0 };
+    for (const item of items) if (Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status]++;
+    return counts;
+  }
+
+  function renderOverview() {
+    const overview = report.overview;
+    if (!overview) return;
+    const items = overview.items;
+    const total = items.length;
+    const finished = items.filter(item => item.status !== 'pending' && item.status !== 'running').length;
+    report.sub.textContent = total
+      ? tr('共') + ' ' + total + ' ' + tr('台设备 · 已完成') + ' ' + finished + ' / ' + total + ' ' + tr('· 只读探测，不登录、不改设置')
+      : tr('共 0 台设备 · 只读探测，不登录、不改设置');
+    if (!total) {
+      report.body.innerHTML = '<div class="report-state"><div class="discover-state-icon">' + icon('activity', 22, 1.8) + '</div><b>' + esc(tr('还没有可检查的设备')) + '</b><p>' + esc(tr('先添加连接，再回来查看只读总览。')) + '</p></div>';
+      return;
+    }
+    const counts = overviewCounts(items);
+    const countChips = ['ok', 'warn', 'error', 'failed'].filter(key => counts[key]).map(key =>
+      '<span class="overview-count ' + key + '">' + esc(tr(key === 'ok' ? '通过' : key === 'warn' ? '需关注' : key === 'error' ? '异常' : '未完成')) + ' ' + counts[key] + '</span>').join('');
+    const rows = items.map(item => {
+      const record = item.record;
+      const reportData = item.report;
+      const pending = item.status === 'pending' || item.status === 'running';
+      const statusKey = pending ? 'pending' : item.status;
+      const statusText = pending ? '正在检查' : item.status === 'ok' ? '通过' : item.status === 'warn' ? '需关注' : item.status === 'error' ? '异常' : '未完成';
+      const checks = reportData && Array.isArray(reportData.checks) ? reportData.checks : [];
+      const checkHtml = checks.map(check => {
+        const status = ['ok', 'warn', 'warning', 'error', 'info'].includes(check.status) ? check.status : 'warn';
+        return '<span class="overview-check ' + status + '" title="' + esc(tr(DIAG_STATUS_LABELS[check.status] || '未知')) + '"><i></i>' + esc(tr(DIAG_CHECK_LABELS[check.id] || '未知检查项')) + '</span>';
+      }).join('');
+      return '<li class="overview-item ' + statusKey + '" data-overview-id="' + esc(record.id) + '">' +
+        '<div class="overview-copy"><div class="overview-heading"><b class="overview-alias" data-no-translate>' + esc(record.alias) + '</b><span class="overview-kind" data-no-translate>' + (record.kind === 'adb-vnc' ? 'RK · ADB VNC' : 'RDP') + '</span></div>' +
+        '<div class="overview-target" data-no-translate>' + esc(hostForDisplay(record.host)) + ':' + esc(String(record.port)) + '</div>' +
+        '<div class="overview-result"><span class="overview-status ' + statusKey + '">' + esc(pending && item.status === 'running' ? tr('正在检查') : tr(statusText)) + '</span>' + checkHtml + '</div>' +
+        (item.error ? '<p class="overview-error" data-no-translate>' + esc(item.error) + '</p>' : '') +
+        '</div>' +
+        (pending ? '' : '<button type="button" class="overview-detail" data-overview-detail="' + esc(record.id) + '"' + (reportData ? '' : ' disabled') + '>' + esc(tr('查看明细')) + '</button>') +
+        '</li>';
+    }).join('');
+    const previousScroll = report.body.scrollTop;
+    report.body.innerHTML = (finished > 0 ? '<div class="overview-summary">' + countChips + '</div>' : '') +
+      '<ul class="overview-list">' + rows + '</ul>' +
+      '<div class="report-notes">' + esc(tr('只读探测：不登录、不安装、不修改设备或配置，也不新增连接历史。点击“查看明细”只展开本次结果。')) + '</div>';
+    report.body.scrollTop = previousScroll;
+  }
+
+  async function openOverview() {
+    if (report.loading && report.open) return;
+    const records = state.records.slice();
+    const generation = ++report.generation;
+    const overview = { items: records.map(record => ({ record, status: 'pending', report: null, error: null })) };
+    report.open = true;
+    report.loading = records.length > 0;
+    report.exporting = false;
+    report.record = null;
+    report.mode = 'overview';
+    report.overview = overview;
+    report.layer.classList.add('open');
+    report.layer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    report.title.textContent = tr('设备只读总览');
+    report.sub.removeAttribute('data-no-translate');
+    report.retryLabel.textContent = tr('重新探测');
+    report.retry.disabled = records.length > 0;
+    report.exportBtn.hidden = true;
+    report.exportBtn.disabled = true;
+    renderOverview();
+    report.close.focus();
+    if (!records.length) return;
+    let cursor = 0;
+    const worker = async () => {
+      while (report.open && generation === report.generation && report.mode === 'overview') {
+        const index = cursor++;
+        if (index >= overview.items.length) return;
+        const item = overview.items[index];
+        item.status = 'running';
+        renderOverview();
+        try {
+          const data = await api('POST', '/api/records/' + encodeURIComponent(item.record.id) + '/diagnose', undefined, 15000);
+          if (!data || !data.report) throw new Error(tr('后台没有返回诊断结果。'));
+          item.report = data.report;
+          item.status = data.report.summary === 'ok' ? 'ok' : data.report.summary === 'error' ? 'error' : 'warn';
+        } catch (err) {
+          item.error = (err && err.message) || tr('无法读取诊断结果，请确认设备在线后重试。');
+          item.status = 'failed';
+        }
+        if (report.open && generation === report.generation && report.mode === 'overview') renderOverview();
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(OVERVIEW_CONCURRENCY, records.length) }, () => worker()));
+    } finally {
+      if (generation === report.generation && report.mode === 'overview') {
+        report.loading = false;
+        report.retry.disabled = false;
+        renderOverview();
+      }
+    }
+  }
+
+  function showOverviewDetail(recordId) {
+    if (!report.open || report.mode !== 'overview' || !report.overview) return;
+    const item = report.overview.items.find(entry => entry.record.id === recordId);
+    if (!item || !item.report) return;
+    report.generation++;
+    report.loading = false;
+    report.record = item.record;
+    report.mode = 'diagnose';
+    report.title.textContent = tr('连接诊断');
+    report.retryLabel.textContent = tr('重新检查');
+    report.sub.textContent = item.record.alias + ' · ' + hostForDisplay(item.record.host) + ':' + item.record.port;
+    report.sub.setAttribute('data-no-translate', '');
+    report.retry.disabled = false;
+    report.exportBtn.hidden = false;
+    report.exportBtn.disabled = false;
+    renderDiagnosis(item.report);
   }
 
   async function exportDiagnosis() {
@@ -2235,6 +2366,7 @@
   els.aboutClose.addEventListener('click', closeAbout);
   els.aboutLayer.addEventListener('mousedown', e => { if (e.target === els.aboutLayer) closeAbout(); });
   els.aboutProject.addEventListener('click', openProject);
+  els.overviewBtn.addEventListener('click', openOverview);
   els.configBtn.addEventListener('click', openConfigDialog);
   els.configClose.addEventListener('click', closeConfigDialog);
   els.configRefresh.addEventListener('click', loadPortableConfig);
@@ -2249,10 +2381,16 @@
   report.close.addEventListener('click', () => closeReport(true));
   report.closeX.addEventListener('click', () => closeReport(true));
     report.retry.addEventListener('click', () => {
-      if (report.loading || !report.record) return;
+      if (report.loading) return;
+      if (report.mode === 'overview') { openOverview(); return; }
+      if (!report.record) return;
       if (report.mode === 'info') infoRecord(report.record); else if (report.mode === 'diagnose') diagnoseRecord(report.record); else inspectRecord(report.record);
     });
     report.exportBtn.addEventListener('click', exportDiagnosis);
+    report.body.addEventListener('click', e => {
+      const detail = e.target.closest('[data-overview-detail]');
+      if (detail) showOverviewDetail(detail.getAttribute('data-overview-detail'));
+    });
   discover.layer.addEventListener('mousedown', e => { if (e.target === discover.layer) closeDiscovery(true); });
   discover.body.addEventListener('click', e => {
     const action = e.target.closest('[data-discovery-action]');
