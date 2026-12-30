@@ -96,6 +96,7 @@ def public_record(record: dict[str, Any]) -> dict[str, Any]:
         "hasSshKey": bool(record.get("sshPrivateKeyEncrypted")),
         "hasSshKeyPassphrase": bool(record.get("sshKeyPassphraseEncrypted")),
         "sshJumpHostIds": list(record.get("sshJumpHostIds") or []),
+        "sshForwards": [dict(item) for item in (record.get("sshForwards") or [])],
     }
 
 
@@ -293,6 +294,8 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用 SSH 私钥。")
             if record.get("sshJumpHostIds"):
                 raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
+            if record.get("sshForwards"):
+                raise ValueError("USB ADB 远程连接不使用 SSH 本地转发。")
             if record.get("autoPrepare"):
                 raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
         if record.get("sshPrivateKeyEncrypted") and not record.get("username", "").strip():
@@ -332,6 +335,44 @@ class Backend:
             result.append(record_id)
         if len(result) > 8:
             raise ValueError("SSH 跳板机最多支持 8 台。")
+        return result
+
+    @staticmethod
+    def _parse_ssh_forwards(value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("本地转发模板格式不正确。")
+        if len(value) > 16:
+            raise ValueError("本地转发最多支持 16 个模板。")
+        result: list[dict[str, Any]] = []
+        names: set[str] = set()
+        local_ports: set[int] = set()
+        for item in value:
+            if not isinstance(item, dict):
+                raise ValueError("本地转发模板格式不正确。")
+            name = item.get("name")
+            remote_host = item.get("remoteHost")
+            if not isinstance(name, str) or not isinstance(remote_host, str):
+                raise ValueError("本地转发模板格式不正确。")
+            name = name.strip()
+            remote_host = remote_host.strip().strip("[]")
+            if not name or len(name) > 40 or any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in name):
+                raise ValueError("本地转发名称需为 1–40 个可见字符。")
+            if name.casefold() in names:
+                raise ValueError("本地转发名称不能重复：" + name)
+            if (not remote_host or len(remote_host) > 253
+                    or any(ch.isspace() or ord(ch) <= 0x1F or ord(ch) == 0x7F or ch in "/\\@"
+                           for ch in remote_host)):
+                raise ValueError("本地转发的远端主机格式不正确。")
+            local_port = _parse_port(item.get("localPort"))
+            remote_port = _parse_port(item.get("remotePort"))
+            if local_port in local_ports:
+                raise ValueError("本地转发端口不能重复：127.0.0.1:" + str(local_port))
+            names.add(name.casefold())
+            local_ports.add(local_port)
+            result.append({"name": name, "localPort": local_port,
+                           "remoteHost": remote_host, "remotePort": remote_port})
         return result
 
     def _assert_ssh_jumps(self, record: dict[str, Any]) -> None:
@@ -382,6 +423,7 @@ class Backend:
         ssh_key = self._text(data, "sshPrivateKey")
         ssh_passphrase = self._text(data, "sshKeyPassphrase")
         ssh_jump_ids = self._parse_ssh_jumps(data.get("sshJumpHostIds"))
+        ssh_forwards = self._parse_ssh_forwards(data.get("sshForwards"))
         auto_prepare = bool(data.get("autoPrepare", False))
         if len(password) > 1024:
             raise ValueError("密码过长。")
@@ -396,6 +438,8 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不需要 SSH 私钥。")
             if ssh_jump_ids:
                 raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
+            if ssh_forwards:
+                raise ValueError("USB ADB 远程连接不使用 SSH 本地转发。")
         if ssh_key and not username:
             raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
         self._validate_ssh_key(ssh_key, ssh_passphrase)
@@ -410,6 +454,7 @@ class Backend:
             "sshPrivateKeyEncrypted": self.vault.protect(ssh_key) if ssh_key else None,
             "sshKeyPassphraseEncrypted": self.vault.protect(ssh_passphrase) if ssh_passphrase else None,
             "sshJumpHostIds": ssh_jump_ids,
+            "sshForwards": ssh_forwards,
         }
         self._assert_fields(record)
         if password:
@@ -455,9 +500,12 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用 SSH 私钥。")
             if "sshJumpHostIds" in patch and self._parse_ssh_jumps(patch["sshJumpHostIds"]):
                 raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
+            if "sshForwards" in patch and self._parse_ssh_forwards(patch["sshForwards"]):
+                raise ValueError("USB ADB 远程连接不使用 SSH 本地转发。")
             candidate["sshPrivateKeyEncrypted"] = None
             candidate["sshKeyPassphraseEncrypted"] = None
             candidate["sshJumpHostIds"] = []
+            candidate["sshForwards"] = []
         else:
             for field in ("alias", "host", "username", "group"):
                 if field in patch:
@@ -497,6 +545,8 @@ class Backend:
                     candidate["sshKeyPassphraseEncrypted"] = self.vault.protect(ssh_passphrase) if ssh_passphrase else None
             if "sshJumpHostIds" in patch:
                 candidate["sshJumpHostIds"] = self._parse_ssh_jumps(patch["sshJumpHostIds"])
+            if "sshForwards" in patch:
+                candidate["sshForwards"] = self._parse_ssh_forwards(patch["sshForwards"])
         if not candidate["alias"]:
             candidate["alias"] = candidate["host"]
         if not candidate["group"]:
@@ -933,10 +983,11 @@ class Backend:
                             "acceptHostKey": lambda fp, rid=jump["id"], expected=jump["host"]: self._accept_ssh_jump_hostkey(rid, expected, fp),
                         })
                     session_record = dict(record)
+                    session_forwards = self._parse_ssh_forwards(record.get("sshForwards"))
                 if self.ssh_opener is None:
                     raise BackendError(409, "SSH_UI_UNAVAILABLE", "当前客户端未启用 SSH 工作台。")
                 try:
-                    self.ssh_opener(session_record, password, private_key, key_passphrase, session_jumps)
+                    self.ssh_opener(session_record, password, private_key, key_passphrase, session_jumps, session_forwards)
                 except BackendError:
                     raise
                 except Exception as exc:

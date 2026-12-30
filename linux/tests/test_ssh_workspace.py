@@ -164,6 +164,7 @@ class FakeClient:
         self.shell = FakeShell()
         self.connected = None
         self.closed = False
+        self.transport = FakeForwardTransport()
 
     def set_missing_host_key_policy(self, _policy):
         pass
@@ -180,9 +181,47 @@ class FakeClient:
         self.shell.term = kwargs
         return self.shell
 
+    def get_transport(self):
+        return self.transport
+
     def close(self):
         self.closed = True
         self.shell.closed = True
+
+
+class FakeChannel:
+    def __init__(self, sock):
+        self.sock = sock
+
+    def recv(self, size):
+        return self.sock.recv(size)
+
+    def sendall(self, data):
+        return self.sock.sendall(data)
+
+    def settimeout(self, seconds):
+        return self.sock.settimeout(seconds)
+
+    def shutdown_write(self):
+        self.sock.shutdown(socket.SHUT_WR)
+
+    def close(self):
+        self.sock.close()
+
+
+class FakeForwardTransport:
+    def __init__(self):
+        self.calls = []
+        self.peers = []
+        self.fail = False
+
+    def open_channel(self, kind, destination, source, timeout=None):
+        self.calls.append((kind, destination, source, timeout))
+        if self.fail:
+            raise OSError("fixture refused direct-tcpip")
+        local, remote = socket.socketpair()
+        self.peers.append(remote)
+        return FakeChannel(local)
 
 
 class SshWorkspaceTests(unittest.TestCase):
@@ -650,6 +689,120 @@ class SshWorkspaceTests(unittest.TestCase):
         self.assertFalse((self.root / "home/escaped.txt").exists())
         self.assertFalse(session._transfer_busy)
         session.close()
+
+    @staticmethod
+    def _free_loopback_port():
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        return port
+
+    def test_named_local_forward_binds_only_loopback_relays_both_ways_and_cleans_up(self):
+        port = self._free_loopback_port()
+        template = {"name": "摄像头面板", "localPort": port,
+                    "remoteHost": "192.0.2.17", "remotePort": 9100}
+        session = self.make(forwards=[template])
+        peer = None
+        remote = None
+        try:
+            session._connect()
+            forwarder = session._forwarders
+            self.assertIsNotNone(forwarder)
+            self.assertEqual(forwarder.active, [{"name": "摄像头面板", "localHost": "127.0.0.1",
+                                                  "localPort": port, "remoteHost": "192.0.2.17", "remotePort": 9100}])
+            self.assertEqual(forwarder._listeners[0].getsockname(), ("127.0.0.1", port))
+            peer = socket.create_connection(("127.0.0.1", port), timeout=2)
+            deadline = time.monotonic() + 2
+            while not self.client.transport.peers and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(self.client.transport.calls), 1)
+            kind, destination, source, timeout = self.client.transport.calls[0]
+            self.assertEqual((kind, destination, timeout), ("direct-tcpip", ("192.0.2.17", 9100), 10))
+            self.assertEqual((source[0], source[1]), ("127.0.0.1", port))
+            remote = self.client.transport.peers[0]
+            remote.settimeout(2)
+            peer.sendall(b"client-request")
+            self.assertEqual(remote.recv(1024), b"client-request")
+            remote.sendall(b"service-response")
+            self.assertEqual(peer.recv(1024), b"service-response")
+            # The client closes its write side first; the remote service may still respond.
+            peer.shutdown(socket.SHUT_WR)
+            self.assertEqual(remote.recv(1024), b"")
+            remote.sendall(b"after-half-close")
+            self.assertEqual(peer.recv(1024), b"after-half-close")
+            remote.close()
+            remote = None
+            self.assertEqual(peer.recv(1024), b"")
+        finally:
+            if peer is not None:
+                peer.close()
+            if remote is not None:
+                remote.close()
+            session.close()
+        self.assertTrue(self.client.closed)
+        self.assertIsNone(session._forwarders)
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", port))
+            self.assertEqual(probe.getsockname(), ("127.0.0.1", port))
+        finally:
+            probe.close()
+    def test_forward_bind_failure_stops_earlier_listeners_and_releases_session_resources(self):
+        first = self._free_loopback_port()
+        busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        self.addCleanup(busy.close)
+        second = busy.getsockname()[1]
+        logs = []
+        session = PythonSshWorkspace("10.9.150.47", "orbbec", "secret", self.data, self.emit,
+                                     lambda message: logs.append(message),
+                                     client_factory=lambda: self.client,
+                                     forwards=[
+                                         {"name": "first", "localPort": first, "remoteHost": "127.0.0.1", "remotePort": 80},
+                                         {"name": "occupied", "localPort": second, "remoteHost": "127.0.0.1", "remotePort": 81},
+                                     ])
+        with self.assertRaises(SshWorkspaceError) as caught:
+            session._connect()
+        self.assertEqual(caught.exception.code, "SSH_FORWARD_FAILED")
+        self.assertIn("occupied", str(caught.exception))
+        self.assertNotIn("secret", str(caught.exception))
+        self.assertTrue(self.client.closed)
+        self.assertIsNone(session._client)
+        self.assertIsNone(session._forwarders)
+        self.assertEqual(session._forwards, [])
+        self.assertTrue(any("SSH_FORWARD_START_FAILED name=occupied" in line for line in logs))
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", first))
+        finally:
+            probe.close()
+        session.close()
+
+    def test_forward_remote_channel_failure_closes_local_client_without_ending_session(self):
+        port = self._free_loopback_port()
+        logs = []
+        self.client.transport.fail = True
+        session = PythonSshWorkspace("10.9.150.47", "orbbec", "secret", self.data, self.emit,
+                                     lambda message: logs.append(message),
+                                     client_factory=lambda: self.client,
+                                     forwards=[{"name": "refused", "localPort": port,
+                                                "remoteHost": "127.0.0.1", "remotePort": 9}])
+        try:
+            session._connect()
+            peer = socket.create_connection(("127.0.0.1", port), timeout=2)
+            peer.settimeout(2)
+            deadline = time.monotonic() + 2
+            while not any("SSH_FORWARD_OPEN_FAILED name=refused" in line for line in logs) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(any("SSH_FORWARD_OPEN_FAILED name=refused" in line for line in logs))
+            self.assertEqual(peer.recv(1024), b"")
+            peer.close()
+            self.assertIsNotNone(session._client)
+            self.assertTrue(self.client.transport.calls[0][1] == ("127.0.0.1", 9))
+        finally:
+            session.close()
 
 
 if __name__ == "__main__":

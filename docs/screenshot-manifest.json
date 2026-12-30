@@ -13,8 +13,8 @@
       "path": "docs/workspace-dark.png",
       "width": 1406,
       "height": 903,
-      "bytes": 302859,
-      "sha256": "7899058cabcd1096850e89bfce461c53709ae780e589062ed32f3aabce2cabf2"
+      "bytes": 302866,
+      "sha256": "71b4aa5f31a58e38c3fb57c4d8b86f4f868da88afb83e941d7d4637258729e19"
     },
     {
       "path": "docs/workspace-en.png",
@@ -34,8 +34,8 @@
       "path": "docs/form-compact.png",
       "width": 760,
       "height": 520,
-      "bytes": 93530,
-      "sha256": "d30b1983818655269e3bf72f2b7547f263c18201fd4e35428cc11b1bc96bd418"
+      "bytes": 93266,
+      "sha256": "55086a88af1f840dd7aa76b76867f34787c832f4ff4019872a36e223abe376b7"
     },
     {
       "path": "docs/failure-compact.png",

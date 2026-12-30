@@ -207,7 +207,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/records') {
-      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, sshJumpHostIds: Array.isArray(body.sshJumpHostIds) ? body.sshJumpHostIds.slice() : [], lastConnectedAt: null, createdAt: Date.now() };
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, sshJumpHostIds: Array.isArray(body.sshJumpHostIds) ? body.sshJumpHostIds.slice() : [], sshForwards: Array.isArray(body.sshForwards) ? clone(body.sshForwards) : [], lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -254,6 +254,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
       ['alias', 'host', 'port', 'username', 'group', 'pinned', 'autoPrepare'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
       if (Array.isArray(body.sshJumpHostIds)) record.sshJumpHostIds = body.sshJumpHostIds.slice();
+      if (Array.isArray(body.sshForwards)) record.sshForwards = clone(body.sshForwards);
       if (Object.prototype.hasOwnProperty.call(body, 'password')) record.hasPassword = body.password !== '';
       if (Object.prototype.hasOwnProperty.call(body, 'sshPrivateKey')) {
         record.hasSshKey = body.sshPrivateKey !== '';
@@ -1081,6 +1082,139 @@ async function main() {
     await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'new Windows record saved');
     const post = (await calls(c)).filter(x => x.method === 'POST' && x.url === '/api/records').at(-1);
     assert.equal(Object.prototype.hasOwnProperty.call(post.body, 'sshJumpHostIds'), false, 'Windows 新建记录不提交跳板机字段');
+  });
+
+  await scenario('SSH 本地端口转发：Linux 命名模板校验、保存恢复、清空与 Windows 明确隐藏', async open => {
+    const c = await open({ platform: 'linux' });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'linux cards');
+    await click(c, '#new-btn');
+    await setInput(c, '#f-address', 'ops@192.0.2.74');
+    await setInput(c, '#f-password', 'pw');
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').open || document.querySelector('#ssh-forward-box').open`), false, '转发区随高级区默认收起');
+    assert.equal(await ev(c, `document.querySelector('#ssh-forward-box').hidden === false && document.querySelector('#ssh-forward-box').closest('#ssh-key-box') !== null`), true, 'Linux 在 SSH 高级区显示转发设置');
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    assert.equal(await ev(c, `document.querySelector('#ssh-forward-box').open`), false, '展开高级区不会自动展开转发设置');
+    await ev(c, `document.querySelector('#ssh-forward-box > summary').click()`);
+    assert.match(await text(c, '#ssh-forward-hint'), /^可选 · 仅本机$/);
+    assert.match(await text(c, '.ssh-forward-details .ssh-key-note'), /127\.0\.0\.1[\s\S]*端口被占用/);
+
+    await click(c, '#add-ssh-forward');
+    assert.match(await text(c, '#form-err'), /转发名称/);
+    await setInput(c, '#f-ssh-forward-name', 'Web 调试');
+    await setInput(c, '#f-ssh-forward-local', '70000');
+    await setInput(c, '#f-ssh-forward-host', '127.0.0.1');
+    await setInput(c, '#f-ssh-forward-port', '80');
+    await click(c, '#add-ssh-forward');
+    assert.match(await text(c, '#form-err'), /本机端口.*65535/);
+    await setInput(c, '#f-ssh-forward-local', '8080');
+    await setInput(c, '#f-ssh-forward-host', ' ');
+    await click(c, '#add-ssh-forward');
+    assert.match(await text(c, '#form-err'), /目标设备可访问的地址/);
+    await setInput(c, '#f-ssh-forward-host', '127.0.0.1');
+    await click(c, '#add-ssh-forward');
+    assert.equal(await count(c, '#ssh-forward-list .ssh-forward-item'), 1, '合法命名模板添加一条');
+    assert.match(await text(c, '#ssh-forward-hint'), /^1 条 · 仅本机$/);
+    assert.match(await text(c, '#ssh-forward-list .ssh-forward-name small'), /127\.0\.0\.1:8080 → 127\.0\.0\.1:80/);
+    assert.equal(await ev(c, `['f-ssh-forward-name','f-ssh-forward-local','f-ssh-forward-host','f-ssh-forward-port'].every(id => document.getElementById(id).value === '')`), true, '添加后清空录入框');
+    assert.equal(await text(c, '#form-err'), '', '添加成功后清除旧错误');
+
+    await setInput(c, '#f-ssh-forward-name', 'web 调试');
+    await setInput(c, '#f-ssh-forward-local', '8081');
+    await setInput(c, '#f-ssh-forward-host', '127.0.0.1');
+    await setInput(c, '#f-ssh-forward-port', '3000');
+    await click(c, '#add-ssh-forward');
+    assert.match(await text(c, '#form-err'), /名称不能重复/);
+    await setInput(c, '#f-ssh-forward-name', '状态页');
+    await click(c, '#add-ssh-forward');
+    assert.equal(await count(c, '#ssh-forward-list .ssh-forward-item'), 2, '同一模板校验失败后可修正添加');
+    await setInput(c, '#f-ssh-forward-name', '另一个规则');
+    await setInput(c, '#f-ssh-forward-local', '8080');
+    await setInput(c, '#f-ssh-forward-host', 'localhost');
+    await setInput(c, '#f-ssh-forward-port', '8081');
+    await click(c, '#add-ssh-forward');
+    assert.match(await text(c, '#form-err'), /本机端口不能重复/);
+    assert.equal(await count(c, '#ssh-forward-list .ssh-forward-item'), 2, '重复本机端口不会加入列表');
+
+    await ev(c, `document.querySelector('#ssh-forward-list .ssh-forward-item:first-child button[title="移除转发"]').click()`);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-forward-list .ssh-forward-name')).map(n => n.childNodes[0].nodeValue.trim())`), ['状态页']);
+    await setInput(c, '#f-ssh-forward-name', 'Web 调试');
+    await setInput(c, '#f-ssh-forward-local', '8080');
+    await setInput(c, '#f-ssh-forward-host', '10.0.0.2');
+    await setInput(c, '#f-ssh-forward-port', '8000');
+    await click(c, '#add-ssh-forward');
+    assert.equal(await count(c, '#ssh-forward-list .ssh-forward-item'), 2);
+
+    await switchLanguage(c, 'en');
+    assert.match(await text(c, '#ssh-key-heading'), /^SSH keys & forwarding$/);
+    assert.match(await text(c, '#ssh-forward-hint'), /^2 rules · loopback only$/);
+    assert.match(await text(c, '#ssh-forward-box > summary'), /Local port forwarding/);
+    assert.equal(await text(c, '#add-ssh-forward'), 'Add forward');
+    assert.equal(await text(c, 'label[for="f-ssh-forward-local"]'), 'Local port');
+    assert.match(await text(c, '.ssh-forward-details .ssh-key-note'), /127\.0\.0\.1[\s\S]*ports must be unique/);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-forward-list .ssh-forward-name')).map(n => n.childNodes[0].nodeValue.trim())`), ['状态页', 'Web 调试'], '英文界面保留用户命名');
+    await switchLanguage(c, 'zh');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'forward templates saved');
+    let post = (await calls(c)).filter(x => x.method === 'POST' && x.url === '/api/records').at(-1);
+    assert.deepEqual(post.body.sshForwards, [
+      { name: '状态页', localPort: 8081, remoteHost: '127.0.0.1', remotePort: 3000 },
+      { name: 'Web 调试', localPort: 8080, remoteHost: '10.0.0.2', remotePort: 8000 }
+    ], '新增请求只提交规范化模板，不含隐私凭据之外的多余字段');
+    assert.equal(await ev(c, `typeof window.__mock.records.find(r => r.id === 'new-1').sshForwards[0].localPort`), 'number', '端口以数值模板保存');
+
+    await click(c, '[data-action="edit"][data-id="new-1"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit forward templates');
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').open || document.querySelector('#ssh-forward-box').open`), false, '再次编辑时转发区默认收起');
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    await ev(c, `document.querySelector('#ssh-forward-box > summary').click()`);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-forward-list .ssh-forward-name small')).map(n => n.textContent.trim())`), ['127.0.0.1:8081 → 127.0.0.1:3000', '127.0.0.1:8080 → 10.0.0.2:8000'], '编辑恢复已保存的模板顺序与目标');
+    await ev(c, `document.querySelector('#ssh-forward-list .ssh-forward-item:first-child button[title="移除转发"]').click()`);
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'one forward kept');
+    let put = (await calls(c)).filter(x => x.method === 'PUT').at(-1);
+    assert.deepEqual(put.body.sshForwards, [{ name: 'Web 调试', localPort: 8080, remoteHost: '10.0.0.2', remotePort: 8000 }], '编辑提交保留的模板');
+    assert.deepEqual((await mockRecords(c)).find(r => r.id === 'new-1').sshForwards.map(f => f.name), ['Web 调试']);
+    await click(c, '[data-action="edit"][data-id="new-1"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit clear forward templates');
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    await ev(c, `document.querySelector('#ssh-forward-box > summary').click()`);
+    await ev(c, `document.querySelector('#ssh-forward-list .ssh-forward-item:first-child button[title="移除转发"]').click()`);
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'forwards cleared');
+    put = (await calls(c)).filter(x => x.method === 'PUT').at(-1);
+    assert.deepEqual(put.body.sshForwards, [], '清空转发时显式提交空列表');
+    assert.deepEqual((await mockRecords(c)).find(r => r.id === 'new-1').sshForwards, []);
+
+    await click(c, '#new-btn');
+    await ev(c, `document.querySelector('#kind-adb-vnc').click()`);
+    assert.equal(await ev(c, `document.querySelector('#ssh-forward-box').hidden`), true, 'RK 连接不显示端口转发设置');
+    await click(c, '#cancel-btn');
+    c.close();
+
+    const w = await open({ platform: 'windows', mockOptions: { records: [
+      { id: 'legacy-no-forwards', alias: '旧版无转发', host: '192.0.2.75', port: 3389, username: 'ops', group: '实验室', pinned: false, hasPassword: true, lastConnectedAt: null, createdAt: 1 }
+    ] } });
+    await waitFor(w, `document.querySelectorAll('#grid .card').length === 6`, 'windows cards');
+    await click(w, '[data-action="edit"][data-id="legacy-no-forwards"]');
+    await waitFor(w, `document.querySelector('#overlay').classList.contains('open')`, 'legacy edit');
+    assert.equal(await ev(w, `document.querySelector('#ssh-jump-box').hidden`), true, 'Windows 仍隐藏跳板机入口');
+    assert.equal(await ev(w, `document.querySelector('#ssh-forward-box').hidden`), true, 'Windows 隐藏本地转发入口，不提供不可用的回环监听');
+    assert.match(await text(w, '#ssh-key-heading'), /^SSH 密钥登录$/);
+    await setInput(w, '#f-alias', '旧版无转发 · 已修改');
+    await click(w, '#save-only');
+    await waitFor(w, `!document.querySelector('#overlay').classList.contains('open')`, 'legacy saved without touching forwards');
+    let legacyPut = (await calls(w)).filter(x => x.method === 'PUT').at(-1);
+    assert.equal(Object.prototype.hasOwnProperty.call(legacyPut.body, 'sshForwards'), false, '未编辑转发时不改变旧记录字段');
+    assert.equal(Object.prototype.hasOwnProperty.call(legacyPut.body, 'sshJumpHostIds'), false, 'Windows 保存仍不提交跳板机字段');
+    await click(w, '#new-btn');
+    await setInput(w, '#f-address', 'ops@192.0.2.76');
+    await setInput(w, '#f-password', 'pw');
+    assert.equal(await ev(w, `document.querySelector('#ssh-forward-box').hidden`), true, 'Windows 新建也隐藏本地转发');
+    await click(w, '#save-only');
+    await waitFor(w, `!document.querySelector('#overlay').classList.contains('open')`, 'windows record saved');
+    post = (await calls(w)).filter(x => x.method === 'POST' && x.url === '/api/records').at(-1);
+    assert.equal(Object.prototype.hasOwnProperty.call(post.body, 'sshForwards'), false, 'Windows 新建不提交本地转发设置');
+    assert.equal(Object.prototype.hasOwnProperty.call(post.body, 'sshJumpHostIds'), false, 'Windows 仍不提交跳板机设置');
   });
 
   await scenario('自动准备：保存选项，先校验凭据与端口，再轮询到 RDP 启动成功', async open => {

@@ -7,6 +7,20 @@ using Renci.SshNet.Sftp;
 
 namespace RemoteHelper;
 
+/// <summary>A named SSH local forward that binds only the IPv4 loopback interface.</summary>
+internal sealed class SshForwardTemplate
+{
+    public string Name { get; set; } = "";
+    public int LocalPort { get; set; }
+    public string RemoteHost { get; set; } = "";
+    public int RemotePort { get; set; }
+
+    public SshForwardTemplate Clone() => new()
+    {
+        Name = Name, LocalPort = LocalPort, RemoteHost = RemoteHost, RemotePort = RemotePort,
+    };
+}
+
 /// <summary>One authenticated SSH jump used only to reach the selected workspace host.</summary>
 internal sealed class SshWorkspaceHop
 {
@@ -46,14 +60,17 @@ internal sealed class SshWorkspaceManager
     private readonly Action<string> _log;
     private readonly Func<string, int, string, string, string?, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? _factory;
     private readonly Func<string, int, string, string, string?, IReadOnlyList<SshWorkspaceHop>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? _jumpFactory;
+    private readonly Func<string, int, string, string, string?, IReadOnlyList<SshForwardTemplate>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? _forwardFactory;
 
     internal SshWorkspaceManager(Action<string>? log = null,
         Func<string, int, string, string, string?, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? factory = null,
-        Func<string, int, string, string, string?, IReadOnlyList<SshWorkspaceHop>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? jumpFactory = null)
+        Func<string, int, string, string, string?, IReadOnlyList<SshWorkspaceHop>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? jumpFactory = null,
+        Func<string, int, string, string, string?, IReadOnlyList<SshForwardTemplate>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? forwardFactory = null)
     {
         _log = log ?? (_ => { });
         _factory = factory;
         _jumpFactory = jumpFactory;
+        _forwardFactory = forwardFactory;
     }
 
     public Action<ISshWorkspaceSession>? Opener { get; set; }
@@ -65,8 +82,13 @@ internal sealed class SshWorkspaceManager
         Action<string> acceptHostKey, CancellationToken cancellationToken = default) =>
         OpenAsync(record, password, privateKey, keyPassphrase, Array.Empty<SshWorkspaceHop>(), acceptHostKey, cancellationToken);
 
-    public async Task OpenAsync(Record record, string password, string privateKey, string keyPassphrase,
+    public Task OpenAsync(Record record, string password, string privateKey, string keyPassphrase,
         IReadOnlyList<SshWorkspaceHop> jumps,
+        Action<string> acceptHostKey, CancellationToken cancellationToken = default)
+        => OpenAsync(record, password, privateKey, keyPassphrase, jumps, Array.Empty<SshForwardTemplate>(), acceptHostKey, cancellationToken);
+
+    public async Task OpenAsync(Record record, string password, string privateKey, string keyPassphrase,
+        IReadOnlyList<SshWorkspaceHop> jumps, IReadOnlyList<SshForwardTemplate> forwards,
         Action<string> acceptHostKey, CancellationToken cancellationToken = default)
     {
         if (record.Kind != Backend.RdpKind || string.IsNullOrWhiteSpace(record.Username)
@@ -82,10 +104,12 @@ internal sealed class SshWorkspaceManager
             // This method is awaited by both the desktop bridge and the Linux client
             // through synchronous wrappers. Never resume on the caller's UI context:
             // the desktop request pump must not be needed to finish an SSH handshake.
-            session = _jumpFactory is not null
+            session = _forwardFactory is not null
+                ? await _forwardFactory(host, 22, record.Username, password, pin, forwards, acceptHostKey, cancellationToken).ConfigureAwait(false)
+                : _jumpFactory is not null
                 ? await _jumpFactory(host, 22, record.Username, password, pin, jumps, acceptHostKey, cancellationToken).ConfigureAwait(false)
                 : _factory is null
-                    ? await Task.Run(() => Connect(host, 22, record.Username, password, privateKey, keyPassphrase, pin, jumps, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
+                    ? await Task.Run(() => Connect(host, 22, record.Username, password, privateKey, keyPassphrase, pin, jumps, forwards, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
                     : await _factory(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken).ConfigureAwait(false);
         }
         catch (SshWorkspaceException ex)
@@ -147,7 +171,7 @@ internal sealed class SshWorkspaceManager
     }
 
     private ISshWorkspaceSession Connect(string host, int port, string username, string password, string privateKey, string keyPassphrase, string pin,
-        IReadOnlyList<SshWorkspaceHop> jumps, Action<string> acceptHostKey, CancellationToken ct)
+        IReadOnlyList<SshWorkspaceHop> jumps, IReadOnlyList<SshForwardTemplate> forwards, Action<string> acceptHostKey, CancellationToken ct)
     {
         var tunnels = new List<SshJumpTunnel>();
         string proxyHost = "";
@@ -210,7 +234,7 @@ internal sealed class SshWorkspaceManager
                 targetPin.Commit(acceptHostKey);
                 string verified = targetPin.Accepted;
                 var session = new SshWorkspaceSession(client, host, port, username, password, verified, privateKey, keyPassphrase,
-                    tunnels, proxyHost, (int)proxyPort);
+                    tunnels, proxyHost, (int)proxyPort, forwards);
                 tunnels = new List<SshJumpTunnel>();
                 return session;
             }
@@ -289,6 +313,7 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
     private readonly IReadOnlyList<SshJumpTunnel> _jumpTunnels;
     private readonly string _proxyHost;
     private readonly int _proxyPort;
+    private readonly List<ForwardedPortLocal> _forwardPorts = new();
     private readonly object _gate = new();
     private readonly SemaphoreSlim _sftpGate = new(1, 1);
     private readonly SemaphoreSlim _transferGate = new(1, 1);
@@ -309,15 +334,53 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
 
     public SshWorkspaceSession(SshClient client, string host, int port, string username, string password, string acceptedFingerprint,
         string privateKey = "", string keyPassphrase = "", IReadOnlyList<SshJumpTunnel>? jumpTunnels = null,
-        string proxyHost = "", int proxyPort = 0)
+        string proxyHost = "", int proxyPort = 0, IReadOnlyList<SshForwardTemplate>? forwards = null)
     {
         _client = client;
         _host = host; _port = port; _username = username; _password = password; _acceptedFingerprint = acceptedFingerprint;
         _privateKey = privateKey; _keyPassphrase = keyPassphrase;
         _jumpTunnels = jumpTunnels ?? Array.Empty<SshJumpTunnel>();
         _proxyHost = proxyHost; _proxyPort = proxyPort;
-        _sftp = ConnectSftp();
-        _home = string.IsNullOrEmpty(_sftp.WorkingDirectory) ? "/" : SshWorkspacePaths.Normalize("/", _sftp.WorkingDirectory);
+        try
+        {
+            _sftp = ConnectSftp();
+            _home = string.IsNullOrEmpty(_sftp.WorkingDirectory) ? "/" : SshWorkspacePaths.Normalize("/", _sftp.WorkingDirectory);
+            StartForwards(forwards ?? Array.Empty<SshForwardTemplate>());
+        }
+        catch
+        {
+            try { _sftp?.Dispose(); } catch { }
+            throw;
+        }
+    }
+
+    private void StartForwards(IReadOnlyList<SshForwardTemplate> forwards)
+    {
+        foreach (SshForwardTemplate item in forwards)
+        {
+            var port = new ForwardedPortLocal("127.0.0.1", (uint)item.LocalPort, item.RemoteHost, (uint)item.RemotePort);
+            try
+            {
+                _client.AddForwardedPort(port);
+                port.Start();
+                if (!port.IsStarted) throw new SshException("SSH local forwarding did not start.");
+                _forwardPorts.Add(port);
+            }
+            catch (Exception)
+            {
+                try { if (port.IsStarted) port.Stop(); } catch { }
+                try { _client.RemoveForwardedPort(port); } catch { }
+                try { port.Dispose(); } catch { }
+                foreach (ForwardedPortLocal started in _forwardPorts)
+                {
+                    try { started.Stop(); } catch { }
+                    try { _client.RemoveForwardedPort(started); } catch { }
+                    try { started.Dispose(); } catch { }
+                }
+                _forwardPorts.Clear();
+                throw new SshWorkspaceException("SSH_FORWARD_FAILED", "无法启动本地端口转发“" + item.Name + "”（127.0.0.1:" + item.LocalPort + "）。本地端口可能已被占用。");
+            }
+        }
     }
 
     private SftpClient ConnectSftp()
@@ -672,6 +735,13 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
             try { _transferCts?.Cancel(); } catch { }
             try { _terminalCts?.Cancel(); } catch { }
             try { _shell?.Dispose(); } catch { }
+            foreach (ForwardedPortLocal port in _forwardPorts)
+            {
+                try { port.Stop(); } catch { }
+                try { _client.RemoveForwardedPort(port); } catch { }
+                try { port.Dispose(); } catch { }
+            }
+            _forwardPorts.Clear();
             try { _sftp?.Dispose(); } catch { }
             try { _client.Dispose(); } catch { }
             for (int i = _jumpTunnels.Count - 1; i >= 0; i--) _jumpTunnels[i].Dispose();

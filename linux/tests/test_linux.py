@@ -210,7 +210,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
         opened = []
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps: opened.append((record, password, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps, forwards: opened.append((record, password, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result), (200, {"ok": True}))
         self.assertEqual(len(opened), 1)
@@ -224,7 +224,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_UI_UNAVAILABLE"))
         self.assertEqual(opened, [])
 
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps, forwards: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (500, "SSH_WORKSPACE_FAILED"))
         self.assertNotIn(secret, json.dumps(result))
@@ -239,7 +239,7 @@ class BackendTests(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps: opened.append((record, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps, forwards: opened.append((record, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
         status, created = self.request("POST", "/api/records", {
@@ -294,7 +294,7 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("BEGIN PRIVATE KEY", json.dumps(stored))
         self.assertNotIn("key phrase", json.dumps(stored))
         opened = []
-        self.backend.ssh_opener = lambda rec, password, private_key, key_passphrase, jumps: opened.append((rec, password, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda rec, password, private_key, key_passphrase, jumps, forwards: opened.append((rec, password, private_key, key_passphrase))
         status, opened_result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, opened_result), (200, {"ok": True}))
         self.assertEqual(len(opened), 1)
@@ -335,7 +335,7 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("lab-secret", disk)
 
         opened = []
-        self.backend.ssh_opener = lambda record, password, key, phrase, jumps: opened.append((record, password, key, phrase, jumps))
+        self.backend.ssh_opener = lambda record, password, key, phrase, jumps, forwards: opened.append((record, password, key, phrase, jumps))
         status, data = self.request("POST", f"/api/records/{target}/ssh-workspace")
         self.assertEqual((status, data), (200, {"ok": True}))
         session_record, password, _key, _phrase, jumps = opened.pop()
@@ -370,6 +370,74 @@ class BackendTests(unittest.TestCase):
         for record_id in (first, second, orphan):
             status, _ = self.request("DELETE", f"/api/records/{record_id}")
             self.assertEqual(status, 200)
+
+    def test_ssh_local_forwards_are_validated_normalized_persisted_and_passed(self):
+        status, created = self.request("POST", "/api/records", {
+            "alias": "forward-target", "host": "192.0.2.47", "username": "orbbec", "password": "pw",
+        })
+        self.assertEqual(status, 201, created)
+        rid = created["record"]["id"]
+        self.assertEqual(created["record"]["sshForwards"], [])
+        valid = [
+            {"name": "摄像头面板", "localPort": "18081", "remoteHost": " 127.0.0.1 ", "remotePort": 8080},
+            {"name": "Python", "localPort": 18082, "remoteHost": "[::1]", "remotePort": "9000", "ignored": "drop"},
+        ]
+        status, updated = self.request("PUT", f"/api/records/{rid}", {"sshForwards": valid})
+        self.assertEqual(status, 200, updated)
+        expected = [
+            {"name": "摄像头面板", "localPort": 18081, "remoteHost": "127.0.0.1", "remotePort": 8080},
+            {"name": "Python", "localPort": 18082, "remoteHost": "::1", "remotePort": 9000},
+        ]
+        self.assertEqual(updated["record"]["sshForwards"], expected)
+        status, bootstrap = self.request("GET", "/api/bootstrap")
+        self.assertEqual(status, 200)
+        self.assertEqual(next(r for r in bootstrap["records"] if r["id"] == rid)["sshForwards"], expected)
+        persisted = (Path(self.backend.data_dir) / "records.json").read_text(encoding="utf-8")
+        self.assertIn("摄像头面板", persisted)
+        self.assertNotIn("ignored", persisted)
+
+        opened = []
+        self.backend.ssh_opener = lambda record, password, key, phrase, jumps, forwards: opened.append((record, forwards))
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result), (200, {"ok": True}))
+        session_record, forwards = opened.pop()
+        self.assertEqual(forwards, expected)
+        self.assertEqual(session_record["sshForwards"], expected)
+
+        before = (Path(self.backend.data_dir) / "records.json").read_bytes()
+        invalid = [
+            "bad", {"name": "a"}, [{"name": "", "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 80}],
+            [{"name": "x" * 41, "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 80}],
+            [{"name": "bad\tname", "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 80}],
+            [{"name": "Same", "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 80},
+             {"name": "same", "localPort": 18084, "remoteHost": "127.0.0.1", "remotePort": 81}],
+            [{"name": "loop", "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 80},
+             {"name": "again", "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 81}],
+            [{"name": "bad host", "localPort": 18083, "remoteHost": "host name", "remotePort": 80}],
+            [{"name": "bad path", "localPort": 18083, "remoteHost": "host/path", "remotePort": 80}],
+            [{"name": "bad at", "localPort": 18083, "remoteHost": "user@host", "remotePort": 80}],
+            [{"name": "bad port", "localPort": 0, "remoteHost": "127.0.0.1", "remotePort": 80}],
+            [{"name": "bad remote", "localPort": 18083, "remoteHost": "127.0.0.1", "remotePort": 70000}],
+            [{"name": "bool port", "localPort": True, "remoteHost": "127.0.0.1", "remotePort": 80}],
+            [{"name": "many-" + str(i), "localPort": 19000 + i, "remoteHost": "127.0.0.1", "remotePort": 80} for i in range(17)],
+        ]
+        for bad in invalid:
+            status, error = self.request("PUT", f"/api/records/{rid}", {"sshForwards": bad})
+            self.assertEqual(status, 400, (bad, error))
+        self.assertEqual((Path(self.backend.data_dir) / "records.json").read_bytes(), before)
+        status, rk = self.request("POST", "/api/records", {
+            "kind": "adb-vnc", "host": "0123456789ABCDEF", "sshForwards": expected,
+        })
+        self.assertEqual(status, 400, rk)
+        status, rk = self.request("POST", "/api/records", {"kind": "adb-vnc", "host": "0123456789ABCDEF"})
+        self.assertEqual(status, 201, rk)
+        status, error = self.request("PUT", f"/api/records/{rk['record']['id']}", {"sshForwards": expected})
+        self.assertEqual(status, 400, error)
+        status, unchanged = self.request("PUT", f"/api/records/{rid}", {"alias": "renamed"})
+        self.assertEqual((status, unchanged["record"]["sshForwards"]), (200, expected))
+        status, cleared = self.request("PUT", f"/api/records/{rid}", {"sshForwards": []})
+        self.assertEqual((status, cleared["record"]["sshForwards"]), (200, []))
+        self.assertEqual(opened, [])
 
 
 class RdpTests(unittest.TestCase):

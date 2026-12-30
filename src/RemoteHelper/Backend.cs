@@ -38,11 +38,13 @@ internal sealed class Record
     [JsonPropertyName("sshPrivateKeyProtected")] public string? SshPrivateKeyProtected { get; set; }
     [JsonPropertyName("sshKeyPassphraseProtected")] public string? SshKeyPassphraseProtected { get; set; }
     [JsonPropertyName("sshJumpHostIds")] public List<string> SshJumpHostIds { get; set; } = new();
+    [JsonPropertyName("sshForwards")] public List<SshForwardTemplate> SshForwards { get; set; } = new();
 
     public Record Clone()
     {
         var copy = (Record)MemberwiseClone();
         copy.SshJumpHostIds = new List<string>(SshJumpHostIds ?? new List<string>());
+        copy.SshForwards = (SshForwards ?? new List<SshForwardTemplate>()).Select(item => item.Clone()).ToList();
         return copy;
     }
 }
@@ -83,7 +85,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.18.0";
+    public const string AppVersion = "1.19.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -355,6 +357,29 @@ public sealed class Backend
         return values;
     }
 
+    private static List<SshForwardTemplate> GetSshForwards(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out JsonElement el) || el.ValueKind == JsonValueKind.Null)
+            return new List<SshForwardTemplate>();
+        if (el.ValueKind != JsonValueKind.Array) throw new ArgumentException("SSH 本地转发模板格式不正确。");
+        if (el.GetArrayLength() > 16) throw new ArgumentException("SSH 本地转发模板最多支持 16 条。");
+        var result = new List<SshForwardTemplate>();
+        foreach (JsonElement item in el.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) throw new ArgumentException("SSH 本地转发模板格式不正确。");
+            if (!item.TryGetProperty("localPort", out JsonElement localPort) || !item.TryGetProperty("remotePort", out JsonElement remotePort))
+                throw new ArgumentException("SSH 本地转发模板需要填写本地端口和远端端口。");
+            result.Add(new SshForwardTemplate
+            {
+                Name = GetString(item, "name", "").Trim(),
+                LocalPort = ParsePort(localPort),
+                RemoteHost = GetString(item, "remoteHost", "").Trim().Trim('[', ']'),
+                RemotePort = ParsePort(remotePort),
+            });
+        }
+        return result;
+    }
+
     private static ArgumentException InvalidPort() => new("端口必须是 1–65535 的整数。");
 
     private static int ParsePort(JsonElement el)
@@ -402,6 +427,22 @@ public sealed class Backend
             throw new ArgumentException("SSH 跳板机标识格式不正确。");
         if (jumpIds.Distinct(StringComparer.Ordinal).Count() != jumpIds.Length)
             throw new ArgumentException("SSH 跳板机列表包含重复的连接。");
+        List<SshForwardTemplate> forwards = record.SshForwards ?? new List<SshForwardTemplate>();
+        if (record.Kind == AdbVncKind && forwards.Count > 0)
+            throw new ArgumentException("USB ADB 远程连接不支持 SSH 本地转发。");
+        if (forwards.Count > 16) throw new ArgumentException("SSH 本地转发模板最多支持 16 条。");
+        if (forwards.Any(item => item.Name.Length < 1 || item.Name.Length > 40 || item.Name.Any(c => c <= 0x1F || c == 0x7F)))
+            throw new ArgumentException("SSH 本地转发模板名称应为 1 到 40 个字符，且不能包含控制字符。");
+        if (forwards.Select(item => item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != forwards.Count)
+            throw new ArgumentException("SSH 本地转发模板名称不能重复。");
+        if (forwards.Any(item => item.LocalPort < 1 || item.LocalPort > 65535 || item.RemotePort < 1 || item.RemotePort > 65535))
+            throw new ArgumentException("SSH 本地转发端口必须在 1–65535 之间。");
+        if (forwards.Select(item => item.LocalPort).Distinct().Count() != forwards.Count)
+            throw new ArgumentException("SSH 本地转发模板的本地端口不能重复。");
+        if (forwards.Any(item => item.RemoteHost.Length < 1 || item.RemoteHost.Length > 253
+            || item.RemoteHost.Any(c => c <= 0x20 || c == 0x7F || "/\\@[]*".Contains(c))
+            || item.RemoteHost is "0.0.0.0" or "::"))
+            throw new ArgumentException("SSH 本地转发的目标地址格式不正确。");
     }
 
     private static void AssertAutoPrepare(Record record, bool hasPassword)
@@ -482,6 +523,7 @@ public sealed class Backend
             SshPrivateKeyProtected = sshPrivateKey.Length > 0 ? ProtectSecret(sshPrivateKey) : null,
             SshKeyPassphraseProtected = sshKeyPassphrase.Length > 0 ? ProtectSecret(sshKeyPassphrase) : null,
             SshJumpHostIds = GetStringList(data, "sshJumpHostIds"),
+            SshForwards = GetSshForwards(data, "sshForwards"),
         };
         AssertRecordFields(record);
         AssertAutoPreparePassword(record, password);
@@ -535,6 +577,7 @@ public sealed class Backend
         if (patch.TryGetProperty("pinned", out _)) candidate.Pinned = GetBool(patch, "pinned", false);
         if (patch.TryGetProperty("autoPrepare", out _)) candidate.AutoPrepare = GetBool(patch, "autoPrepare", false);
         if (patch.TryGetProperty("sshJumpHostIds", out _)) candidate.SshJumpHostIds = GetStringList(patch, "sshJumpHostIds");
+        if (patch.TryGetProperty("sshForwards", out _)) candidate.SshForwards = GetSshForwards(patch, "sshForwards");
         candidate.Alias = candidate.Alias.Trim();
         candidate.Host = candidate.Host.Trim();
         candidate.Username = candidate.Username.Trim();
@@ -965,6 +1008,10 @@ public sealed class Backend
         ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected), ["autoPrepare"] = r.AutoPrepare,
         ["hasSshKey"] = !string.IsNullOrEmpty(r.SshPrivateKeyProtected), ["hasSshKeyPassphrase"] = !string.IsNullOrEmpty(r.SshKeyPassphraseProtected),
         ["sshJumpHostIds"] = (r.SshJumpHostIds ?? new List<string>()).ToArray(),
+        ["sshForwards"] = (r.SshForwards ?? new List<SshForwardTemplate>()).Select(item => new Dictionary<string, object?>
+        {
+            ["name"] = item.Name, ["localPort"] = item.LocalPort, ["remoteHost"] = item.RemoteHost, ["remotePort"] = item.RemotePort,
+        }).ToArray(),
     };
 
     private static void ValidateSshPrivateKey(string privateKey, string keyPassphrase)
@@ -1151,6 +1198,7 @@ public sealed class Backend
             string sessionKeyPassphrase = "";
             string sessionId = "";
             List<SshWorkspaceHop> sessionJumps = new();
+            List<SshForwardTemplate> sessionForwards = new();
             try
             {
                 lock (_gate)
@@ -1167,7 +1215,10 @@ public sealed class Backend
                         return Error(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。");
                     if ((found.SshJumpHostIds ?? new List<string>()).Count > 0)
                         return Error(409, "SSH_JUMP_UNSUPPORTED", "Windows 客户端暂不支持 SSH 跳板机，请使用 Linux 客户端，或先从连接中移除跳板机后直连目标设备。");
+                    if ((found.SshForwards ?? new List<SshForwardTemplate>()).Count > 0)
+                        return Error(409, "SSH_FORWARD_UNSUPPORTED", "Windows 客户端暂不支持 SSH 本地端口转发，请使用 Linux 客户端，或先移除本地转发设置后直连目标设备。");
                     sessionRecord = found.Clone();
+                    sessionForwards = (found.SshForwards ?? new List<SshForwardTemplate>()).Select(item => item.Clone()).ToList();
                     if (!string.IsNullOrEmpty(found.PasswordProtected)) sessionPassword = UnprotectSecret(found.PasswordProtected);
                     if (!string.IsNullOrEmpty(found.SshPrivateKeyProtected))
                     {
@@ -1209,7 +1260,7 @@ public sealed class Backend
             }
             try
             {
-                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase, sessionJumps,
+                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase, sessionJumps, sessionForwards,
                     fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
                 sessionPassword = "";
                 sessionPrivateKey = "";

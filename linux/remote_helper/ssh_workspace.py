@@ -171,6 +171,164 @@ class SshKeyStore:
                     pass
 
 
+class _LocalForwardManager:
+    """Mirror saved TCP services on 127.0.0.1 through the authenticated SSH transport."""
+
+    def __init__(self, transport: Any, templates: list[dict[str, Any]], log: Callable[[str], None]):
+        self._transport = transport
+        self._templates = [dict(item) for item in templates]
+        self._log = log
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._listeners: list[socket.socket] = []
+        self._active: set[Any] = set()
+        self._threads: list[threading.Thread] = []
+
+    @property
+    def active(self) -> list[dict[str, Any]]:
+        return [{"name": str(item["name"]), "localHost": "127.0.0.1",
+                 "localPort": int(item["localPort"]), "remoteHost": str(item["remoteHost"]),
+                 "remotePort": int(item["remotePort"])} for item in self._templates]
+
+    def start(self) -> None:
+        for item in self._templates:
+            if self._stop.is_set():
+                break
+            name = str(item["name"])
+            port = int(item["localPort"])
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", port))
+                listener.listen(16)
+                listener.settimeout(0.2)
+            except OSError as exc:
+                listener.close()
+                self.stop()
+                self._log("SSH_FORWARD_START_FAILED name=%s port=%d type=%s" % (name, port, type(exc).__name__))
+                raise SshWorkspaceError(
+                    "SSH_FORWARD_FAILED",
+                    "无法启动本地转发“" + name + "”：127.0.0.1:" + str(port) + " 可能已被占用或不允许监听回环端口。",
+                ) from exc
+            self._listeners.append(listener)
+            thread = threading.Thread(target=self._accept_loop, args=(listener, item),
+                                      name="rh-ssh-forward-" + str(port), daemon=True)
+            self._threads.append(thread)
+            thread.start()
+        self._log("SSH_FORWARDS_STARTED count=%d" % len(self._templates))
+
+    def _accept_loop(self, listener: socket.socket, item: dict[str, Any]) -> None:
+        name = str(item["name"])
+        port = int(item["localPort"])
+        while not self._stop.is_set():
+            try:
+                connection, _address = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if self._stop.is_set():
+                connection.close()
+                break
+            thread = threading.Thread(target=self._relay_connection, args=(connection, item),
+                                      name="rh-ssh-forward-stream-" + str(port), daemon=True)
+            with self._lock:
+                self._threads.append(thread)
+            thread.start()
+        self._log("SSH_FORWARD_LISTENER_CLOSED name=%s port=%d" % (name, port))
+
+    def _relay_connection(self, connection: socket.socket, item: dict[str, Any]) -> None:
+        name = str(item["name"])
+        channel: Any = None
+        try:
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                self._active.add(connection)
+            destination = (str(item["remoteHost"]), int(item["remotePort"]))
+            channel = self._transport.open_channel("direct-tcpip", destination,
+                                                   connection.getsockname(), timeout=10)
+            if channel is None:
+                raise OSError("channel unavailable")
+            try:
+                channel.settimeout(0.2)
+            except Exception:
+                pass
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                self._active.add(channel)
+            outgoing = threading.Thread(target=self._copy, args=(connection, channel), daemon=True)
+            incoming = threading.Thread(target=self._copy, args=(channel, connection), daemon=True)
+            incoming.start()
+            outgoing.start()
+            outgoing.join()
+            incoming.join()
+        except Exception as exc:
+            self._log("SSH_FORWARD_OPEN_FAILED name=%s type=%s" % (name, type(exc).__name__))
+        finally:
+            with self._lock:
+                self._active.discard(connection)
+                self._active.discard(channel)
+            for resource in (channel, connection):
+                if resource is not None:
+                    try:
+                        resource.close()
+                    except Exception:
+                        pass
+
+    def _copy(self, source: Any, destination: Any) -> None:
+        while not self._stop.is_set():
+            try:
+                data = source.recv(32768)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not data:
+                break
+            try:
+                destination.sendall(data)
+            except Exception:
+                break
+        # Half-close only the write direction so the opposite direction can finish.
+        closure = getattr(destination, "shutdown_write", None)
+        if callable(closure):
+            try:
+                closure()
+            except Exception:
+                pass
+        elif isinstance(destination, socket.socket):
+            try:
+                destination.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        for listener in self._listeners:
+            try:
+                listener.close()
+            except OSError:
+                pass
+        with self._lock:
+            active = list(self._active)
+            self._active.clear()
+            threads = list(self._threads)
+        for resource in active:
+            try:
+                resource.close()
+            except Exception:
+                pass
+        deadline = time.monotonic() + 1.5
+        for thread in threads:
+            if thread is threading.current_thread():
+                continue
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        self._listeners = []
+        self._log("SSH_FORWARDS_CLOSED count=%d" % len(self._templates))
+
+
 class PythonSshWorkspace(ArchiveJobsMixin):
     """Own one authenticated transport, shell channel and SFTP client."""
     def __init__(self, host: str, username: str, password: str, data_dir: str | os.PathLike[str],
@@ -180,13 +338,16 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                   pick_folder: Callable[[str], str | None] | None = None,
                   key_store: SshKeyStore | None = None, client_factory: Any = None,
                   private_key: str = "", key_passphrase: str = "",
-                  jumps: list[dict[str, Any]] | None = None):
+                  jumps: list[dict[str, Any]] | None = None,
+                  forwards: list[dict[str, Any]] | None = None):
         self.host = host.strip("[]")
         self.username = username.strip()
         self._password = password
         self._private_key = private_key
         self._key_passphrase = key_passphrase
         self._jumps = [dict(hop) for hop in (jumps or [])]
+        self._forwards = [dict(item) for item in (forwards or [])]
+        self._forwarders: _LocalForwardManager | None = None
         self.emit = emit
         self.log = log or (lambda _message: None)
         self.pick_upload = pick_upload or (lambda: [])
@@ -216,7 +377,8 @@ class PythonSshWorkspace(ArchiveJobsMixin):
         try:
             self._connect()
             self.emit({"t": "ready", "host": self.host, "alias": self.host,
-                       "username": self.username, "home": self.home})
+                       "username": self.username, "home": self.home,
+                       "forwards": self._forwarders.active if self._forwarders is not None else []})
             with self._gate:
                 cols, rows = self._size
             if cols > 0 and rows > 0:
@@ -230,6 +392,7 @@ class PythonSshWorkspace(ArchiveJobsMixin):
         client: Any = None
         sftp: Any = None
         owned = False
+        forwarders: _LocalForwardManager | None = None
         try:
             for index, hop in enumerate(self._jumps):
                 jump_host = str(hop.get("host") or "").strip()
@@ -327,13 +490,23 @@ class PythonSshWorkspace(ArchiveJobsMixin):
             except Exception as exc:
                 # Terminal still has value if the server disabled the SFTP subsystem.
                 self.log("SSH_SFTP_UNAVAILABLE host=%s type=%s" % (self.host, type(exc).__name__))
+            if self._forwards:
+                transport = client.get_transport()
+                if transport is None:
+                    raise SshWorkspaceError("SSH_FORWARD_FAILED", "SSH 会话未建立可用传输，无法启动本地转发。")
+                forwarders = _LocalForwardManager(transport, self._forwards, self.log)
+                forwarders.start()
             with self._gate:
                 if self._closed:
+                    if forwarders is not None:
+                        forwarders.stop()
                     return
                 self._client = client
                 self._sftp = sftp
                 self._jump_clients = list(jump_clients)
                 self._jump_channels = list(jump_channels)
+                self._forwarders = forwarders
+                forwarders = None
                 owned = True
                 if sftp is not None:
                     try:
@@ -346,10 +519,13 @@ class PythonSshWorkspace(ArchiveJobsMixin):
             self.log("SSH_CONNECTED host=%s" % self.host)
         finally:
             self._jumps = []
+            self._forwards = []
             self._password = ""
             self._private_key = ""
             self._key_passphrase = ""
             if not owned:
+                if forwarders is not None:
+                    forwarders.stop()
                 for resource in [sftp, client, *reversed(jump_channels), *reversed(jump_clients)]:
                     if resource is not None:
                         try:
@@ -366,8 +542,12 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                 self._cancel.set()
             shell, sftp, client = self._shell, self._sftp, self._client
             jump_channels, jump_clients = self._jump_channels, self._jump_clients
+            forwarders = self._forwarders
             self._shell = self._sftp = self._client = None
+            self._forwarders = None
             self._jump_channels, self._jump_clients = [], []
+        if forwarders is not None:
+            forwarders.stop()
         for resource in (shell, sftp, client, *reversed(jump_channels), *reversed(jump_clients)):
             if resource is not None:
                 try:

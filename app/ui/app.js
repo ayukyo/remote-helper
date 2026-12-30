@@ -158,6 +158,9 @@
     clearSshKeyRow: $('clear-ssh-key-row'), clearSshKey: $('f-clear-ssh-key'), sshKeyHint: $('ssh-key-hint'), sshKeyHeading: $('ssh-key-heading'),
     sshJumpBox: $('ssh-jump-box'), sshJumpSelect: $('f-ssh-jump-select'), addSshJump: $('add-ssh-jump'),
     sshJumpList: $('ssh-jump-list'), sshJumpHint: $('ssh-jump-hint'),
+    sshForwardBox: $('ssh-forward-box'), sshForwardHint: $('ssh-forward-hint'), sshForwardList: $('ssh-forward-list'),
+    addSshForward: $('add-ssh-forward'), fSshForwardName: $('f-ssh-forward-name'), fSshForwardLocal: $('f-ssh-forward-local'),
+    fSshForwardHost: $('f-ssh-forward-host'), fSshForwardPort: $('f-ssh-forward-port'),
     kindRdp: $('kind-rdp'), kindAdb: $('kind-adb-vnc'), kindHint: $('kind-hint'),
     fAddressLabel: $('f-address-label'), fAliasLabel: $('f-alias-label'), fPortLabel: $('f-port-label'),
     credRow: $('cred-row'), autoPrepareBox: $('auto-prepare-box'), privacyBox: $('privacy-box'),
@@ -1541,8 +1544,9 @@
     els.kindAdb.disabled = !!locked;
     els.credRow.hidden = vnc;
     els.sshKeyBox.hidden = vnc;
-    els.sshKeyHeading.textContent = nativePlatform.linux ? 'SSH 密钥与跳板机' : 'SSH 密钥登录';
+    els.sshKeyHeading.textContent = nativePlatform.linux ? 'SSH 密钥与转发' : 'SSH 密钥登录';
     els.sshJumpBox.hidden = vnc || !nativePlatform.linux;
+    els.sshForwardBox.hidden = vnc || !nativePlatform.linux;
     els.autoPrepareBox.hidden = vnc;
     els.privacyBox.hidden = vnc;
     if (vnc) { els.clearPwRow.classList.remove('show'); els.clearSshKeyRow.classList.remove('show'); }
@@ -1620,6 +1624,8 @@
     els.fSshKey.disabled = busy;
     els.fSshKeyPassphrase.disabled = busy;
     els.clearSshKey.disabled = busy;
+    for (const input of [els.fSshForwardName, els.fSshForwardLocal, els.fSshForwardHost, els.fSshForwardPort]) input.disabled = busy;
+    els.addSshForward.disabled = busy || !!(state.form && state.form.sshForwards.length >= 16);
     els.primaryLabel.textContent = busy ? '处理中…' : els.primaryLabel.dataset.idle || '保存';
   }
 
@@ -1693,6 +1699,40 @@
     });
   }
 
+  function renderSshForwards() {
+    const form = state.form;
+    if (!form) return;
+    const forwards = Array.isArray(form.sshForwards) ? form.sshForwards : [];
+    els.sshForwardHint.textContent = forwards.length ? forwards.length + ' 条 · 仅本机' : '可选 · 仅本机';
+    els.addSshForward.disabled = !!state.busy || forwards.length >= 16;
+    els.sshForwardList.replaceChildren();
+    forwards.forEach((item, index) => {
+      const row = document.createElement('li');
+      row.className = 'ssh-forward-item';
+      const name = document.createElement('span');
+      name.className = 'ssh-forward-name';
+      name.setAttribute('data-no-translate', '');
+      name.append(document.createTextNode(item.name));
+      const detail = document.createElement('small');
+      detail.textContent = '127.0.0.1:' + item.localPort + ' → ' + item.remoteHost + ':' + item.remotePort;
+      detail.setAttribute('data-no-translate', '');
+      name.append(detail);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'ssh-jump-btn';
+      remove.textContent = '×';
+      remove.title = '移除转发';
+      remove.setAttribute('aria-label', '移除转发');
+      remove.addEventListener('click', () => {
+        forwards.splice(index, 1);
+        state.form.sshForwardsTouched = true;
+        renderSshForwards();
+      });
+      row.append(name, remove);
+      els.sshForwardList.append(row);
+    });
+  }
+
   function openForm(opts) {
     if (!state.ready || state.fatal || state.busy) return;
     const mode = opts.mode || 'add';
@@ -1700,7 +1740,12 @@
     const rec = recordId ? getRecord(recordId) : null;
     if (mode === 'edit' && !rec) return;
     const initialKind = mode === 'edit' && rec ? (isVncRecord(rec) ? 'adb-vnc' : 'rdp') : (opts.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp');
-    state.form = { mode: mode, recordId: recordId, kind: initialKind, sshJumpHostIds: mode === 'edit' && rec && Array.isArray(rec.sshJumpHostIds) ? rec.sshJumpHostIds.slice() : [] };
+    state.form = {
+      mode: mode, recordId: recordId, kind: initialKind,
+      sshJumpHostIds: mode === 'edit' && rec && Array.isArray(rec.sshJumpHostIds) ? rec.sshJumpHostIds.slice() : [],
+      sshForwards: mode === 'edit' && rec && Array.isArray(rec.sshForwards) ? rec.sshForwards.map(item => ({ ...item })) : [],
+      sshForwardsTouched: false,
+    };
     // 每次打开都是独立表单：不沿用上次展开的帮助说明或滚动位置。
     els.form.querySelectorAll('details').forEach(details => { details.open = false; });
     els.form.scrollTop = 0;
@@ -1718,8 +1763,10 @@
     els.fSshKeyPassphrase.value = '';
     els.clearSshKey.checked = false;
     els.clearSshKeyRow.classList.remove('show');
+    for (const input of [els.fSshForwardName, els.fSshForwardLocal, els.fSshForwardHost, els.fSshForwardPort]) input.value = '';
     els.sshKeyHint.textContent = '可选';
     renderSshJumps();
+    renderSshForwards();
     els.fAutoPrepare.checked = false;
     setFormKind(initialKind, mode === 'edit');
     if (mode === 'edit' && rec) {
@@ -1770,6 +1817,7 @@
     els.fSshKey.value = '';
     els.fSshKeyPassphrase.value = '';
     els.clearSshKey.checked = false;
+    for (const input of [els.fSshForwardName, els.fSshForwardLocal, els.fSshForwardHost, els.fSshForwardPort]) input.value = '';
     els.overlay.classList.remove('open');
     els.overlay.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = els.failureLayer.classList.contains('open') ? 'hidden' : '';
@@ -1831,6 +1879,8 @@
     const clearSshKey = vnc ? false : els.clearSshKey.checked;
     const jumpEditable = !vnc && nativePlatform.linux;
     const sshJumpHostIds = jumpEditable && state.form && Array.isArray(state.form.sshJumpHostIds) ? state.form.sshJumpHostIds.slice() : [];
+    const forwardEditable = !vnc && nativePlatform.linux;
+    const sshForwards = forwardEditable && state.form && Array.isArray(state.form.sshForwards) ? state.form.sshForwards.map(item => ({ ...item })) : [];
     if (!vnc) {
       if (sshKeyPassphrase.length > 1024) { els.formErr.textContent = 'SSH 私钥口令过长'; els.fSshKeyPassphrase.focus(); return; }
       if (sshKeyFile && sshKeyFile.size > 65536) { els.formErr.textContent = 'SSH 私钥文件不能超过 64 KiB'; els.fSshKey.focus(); return; }
@@ -1884,6 +1934,7 @@
           : { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare };
         if (!vnc) {
           if (jumpEditable) patch.sshJumpHostIds = sshJumpHostIds;
+          if (forwardEditable && (mode === 'add' || state.form.sshForwardsTouched)) patch.sshForwards = sshForwards;
           if (password) patch.password = password;
           else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
           if (sshKeyFile) { patch.sshPrivateKey = sshPrivateKey; patch.sshKeyPassphrase = sshKeyPassphrase; }
@@ -1899,6 +1950,7 @@
       } else {
         const body = { alias: alias || parsed.host, host: parsed.host, port: port, kind: kind, username: username, password: password, group: '未分组', autoPrepare: autoPrepare };
         if (jumpEditable) body.sshJumpHostIds = sshJumpHostIds;
+        if (forwardEditable) body.sshForwards = sshForwards;
         if (sshKeyFile) { body.sshPrivateKey = sshPrivateKey; body.sshKeyPassphrase = sshKeyPassphrase; }
         const data = await api('POST', '/api/records', body);
         saved = data.record;
@@ -1966,6 +2018,31 @@
     if (!form || !id || form.sshJumpHostIds.includes(id) || form.sshJumpHostIds.length >= 8) return;
     form.sshJumpHostIds.push(id);
     renderSshJumps();
+  });
+  els.addSshForward.addEventListener('click', () => {
+    const form = state.form;
+    if (!form || state.busy) return;
+    const name = els.fSshForwardName.value.trim();
+    const host = els.fSshForwardHost.value.trim();
+    const localRaw = els.fSshForwardLocal.value.trim();
+    const remoteRaw = els.fSshForwardPort.value.trim();
+    const localPort = /^\d{1,5}$/.test(localRaw) ? Number(localRaw) : NaN;
+    const remotePort = /^\d{1,5}$/.test(remoteRaw) ? Number(remoteRaw) : NaN;
+    let invalid = '';
+    if (!name || name.length > 40) invalid = '请填写 1–40 个字符的转发名称';
+    else if (form.sshForwards.some(item => item.name.toLowerCase() === name.toLowerCase())) invalid = '转发名称不能重复';
+    else if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) invalid = '本机端口必须是 1–65535 的整数';
+    else if (form.sshForwards.some(item => item.localPort === localPort)) invalid = '本机端口不能重复';
+    else if (!host || host.length > 253) invalid = '请填写目标设备可访问的地址';
+    else if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) invalid = '目标端口必须是 1–65535 的整数';
+    else if (form.sshForwards.length >= 16) invalid = '本地转发最多支持 16 条';
+    if (invalid) { els.formErr.textContent = invalid; return; }
+    form.sshForwards.push({ name: name, localPort: localPort, remoteHost: host, remotePort: remotePort });
+    form.sshForwardsTouched = true;
+    els.formErr.textContent = '';
+    for (const input of [els.fSshForwardName, els.fSshForwardLocal, els.fSshForwardHost, els.fSshForwardPort]) input.value = '';
+    renderSshForwards();
+    els.fSshForwardName.focus();
   });
   els.peek.addEventListener('click', () => {
     const show = els.fPassword.type === 'password';
