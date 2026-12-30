@@ -39,6 +39,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
     nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, diagnoseDelay: 0, diagnoseFail: null, diagnoseReport: null, exportFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    configDelay: 0, configImportDelay: 0, configFail: null, configImportFail: null, configExportCalls: 0, configImportCalls: 0,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
@@ -137,6 +138,33 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       ...(isLinux ? { platform: 'linux', engine: 'FreeRDP', credentialVault: '系统密钥库 + AES-256-GCM', defaultUsername: 'nvidia' } : {}),
       records: clone(store.records)
     });
+    if (method === 'GET' && url === '/api/config/export') {
+      store.configExportCalls++;
+      if (store.configDelay) await new Promise(resolve => setTimeout(resolve, store.configDelay));
+      if (store.configFail) return fail(store.configFail.status || 500, store.configFail.code || 'EXPORT_FAILED', store.configFail.message || '无法读取无密配置。');
+      return reply(200, { ok: true, config: { format: 'remote-helper-config', version: 1, exportedAt: '2026-12-30T22:20:00Z', containsSecrets: false,
+        records: store.records.map(r => ({ kind: r.kind || 'rdp', alias: r.alias, host: r.host, port: r.port, username: r.kind === 'adb-vnc' ? '' : (r.username || ''), group: r.group || '未分组', pinned: !!r.pinned })) } });
+    }
+    if (method === 'POST' && url === '/api/config/import') {
+      store.configImportCalls++;
+      store.actionCalls.push({ method, url, body: clone(body) });
+      if (store.configImportDelay) await new Promise(resolve => setTimeout(resolve, store.configImportDelay));
+      if (store.configImportFail) return fail(store.configImportFail.status || 400, store.configImportFail.code || 'INVALID_ARGUMENT', store.configImportFail.message || '第 1 条配置无效：主机地址包含不支持的字符。');
+      let config;
+      try { config = JSON.parse(body.config); } catch { return fail(400, 'INVALID_ARGUMENT', '配置文本不是有效的 JSON。'); }
+      let added = 0, skipped = 0;
+      if (!config || config.format !== 'remote-helper-config' || config.version !== 1 || !Array.isArray(config.records)) return fail(400, 'INVALID_ARGUMENT', '这不是受支持的 Remote Helper 无凭据配置（format=remote-helper-config, version=1）。');
+      for (const item of config.records) {
+        const kind = item.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp';
+        const host = String(item.host || '').trim();
+        const port = Number(item.port) || (kind === 'adb-vnc' ? 5900 : 3389);
+        if (!host || /[\s/]/.test(host) || config.records.length > 500) return fail(400, 'INVALID_ARGUMENT', '配置包含无效的主机地址。');
+        if (store.records.some(r => (r.kind || 'rdp') === kind && r.host.toLowerCase() === host.toLowerCase() && r.port === port)) { skipped++; continue; }
+        store.records.push({ id: 'imported-' + (store.nextId++), alias: item.alias || host, host, port, kind, username: kind === 'adb-vnc' ? '' : (item.username || ''), group: item.group || '未分组', pinned: !!item.pinned, autoPrepare: false, hasPassword: false, hasSshKey: false, hasSshKeyPassphrase: false, sshJumpHostIds: [], sshForwards: [], lastConnectedAt: null, createdAt: Date.now() });
+        added++;
+      }
+      return reply(200, { ok: true, added, skipped, records: clone(store.records) });
+    }
     if (method === 'GET' && url === '/api/update-check') {
       if (store.updateDelay) await new Promise(resolve => setTimeout(resolve, store.updateDelay));
       let result;
@@ -457,7 +485,7 @@ async function main() {
     assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language]):not([data-theme-choice])'), 0, '侧栏不展示运行平台标识');
     assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, '平台选择器文字已移除，仅保留语言切换');
     assert.equal(await count(c, '#reset-btn, [data-action="shutdown"]'), 0, '不提供与窗口关闭按钮重复的退出入口');
-    assert.equal(await text(c, '.ghost-foot'), '关于');
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['配置迁移', '关于']);
     assert.equal(await ev(c, "typeof localStorage.getItem"), 'function');
     assert.equal(await ev(c, "Object.keys(localStorage).filter(k => k.startsWith('remote-helper')).length"), 0, '业务数据不写 localStorage');
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
@@ -1832,10 +1860,11 @@ async function main() {
     assert.equal(await ev(c, `JSON.stringify(window.__mock.records).includes('synthetic-usb-session-password')`), false);
   });
 
-  await scenario('关闭入口：卡片底部仅保留关于，不提供重复的退出应用按钮', async open => {
+  await scenario('关闭入口：卡片底部仅保留配置迁移与关于，不提供重复的退出应用按钮', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
-    assert.equal(await count(c, '.ghost-foot button'), 1);
+    assert.equal(await count(c, '.ghost-foot button'), 2);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.id)"), ['config-btn', 'about-btn']);
     assert.equal(await count(c, '#reset-btn'), 0);
     assert.equal(await ev(c, "document.body.innerText.includes('退出应用')"), false);
     assert.equal(await ev(c, "window.__mock.stopped === true"), false, '页面加载不触发后台关闭');
@@ -1843,6 +1872,178 @@ async function main() {
     await click(c, '#about-btn');
     await waitFor(c, `document.querySelector('#about-layer').classList.contains('open')`, 'about still available');
     await click(c, '#about-close');
+  });
+
+  await scenario('便携配置：读取与复制不含凭据，导入只增不覆盖、跳过重复并保持失败现场', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'portable config cards');
+    await switchLanguage(c, 'zh');
+    await ev(c, `window.__copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { window.__copied = value; } } });`);
+    await click(c, '#config-btn');
+    await waitFor(c, `document.querySelector('#config-layer').classList.contains('open') && !document.querySelector('#config-refresh').disabled && document.querySelector('#config-status').textContent.startsWith('已读取 5 条连接')`, 'portable config loaded');
+    assert.equal(await activeId(c), 'config-close', '打开后焦点位于关闭按钮');
+    assert.match(await text(c, '#config-status'), /配置不含凭据/);
+    assert.equal(await count(c, '#config-layer .dialog [aria-label="关闭"]'), 0, '弹层不提供重复的叉号关闭入口');
+    const exported = await ev(c, `JSON.parse(document.querySelector('#config-text').value)`);
+    assert.deepEqual(Object.keys(exported).sort(), ['containsSecrets', 'exportedAt', 'format', 'records', 'version']);
+    assert.equal(exported.format, 'remote-helper-config');
+    assert.equal(exported.version, 1);
+    assert.equal(exported.containsSecrets, false);
+    assert.match(exported.exportedAt, /^2026-12-30T22:20:00Z$/);
+    assert.equal(exported.records.length, 5);
+    for (const record of exported.records) {
+      assert.deepEqual(Object.keys(record).sort(), ['alias', 'group', 'host', 'kind', 'pinned', 'port', 'username']);
+      assert.equal(record.kind, 'rdp');
+    }
+    assert.deepEqual(exported.records[0], { kind: 'rdp', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true });
+    const exportCalls = (await calls(c)).filter(call => call.url === '/api/config/export');
+    assert.deepEqual(exportCalls.map(call => ({ method: call.method, token: call.token, credentials: call.credentials, body: call.body })), [{ method: 'GET', token: TOKEN, credentials: 'omit', body: null }]);
+    assert.equal((await calls(c)).some(call => call.url === '/api/config/import'), false, '仅打开不提交导入');
+
+    await click(c, '#config-copy-btn');
+    await waitFor(c, `window.__copied !== null && document.querySelector('#config-status').textContent === '已复制到剪贴板。配置不含密码、私钥、口令或主机指纹。'`, 'portable config copied');
+    assert.equal(await ev(c, 'window.__copied'), await ev(c, `document.querySelector('#config-text').value.trim()`));
+    await waitFor(c, `/已复制[\\s\\S]*无密配置 JSON/.test(document.querySelector('#toast-layer').innerText)`, 'portable copy toast');
+
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'config-copy-btn', 'Tab 从关闭移动到复制');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'config-import-btn', 'Tab 移动到导入');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'config-text', 'Tab 可进入配置文本框以手动粘贴');
+    await pressKey(c, 'Tab', 'Tab', 9);
+    assert.equal(await activeId(c), 'config-refresh', 'Tab 从文本框回到重新读取');
+    await pressKey(c, 'Tab', 'Tab', 9, 8);
+    assert.equal(await activeId(c), 'config-text', 'Shift+Tab 反向回到文本框');
+    await ev(c, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await waitFor(c, `!document.querySelector('#config-layer').classList.contains('open')`, 'portable config closed');
+    assert.equal(await activeId(c), 'config-btn', '关闭后焦点回到配置迁移');
+
+    await click(c, '#config-btn');
+    await waitFor(c, `!document.querySelector('#config-refresh').disabled && document.querySelector('#config-status').textContent.startsWith('已读取 5 条连接')`, 'portable config reopened');
+    const payload = { format: 'remote-helper-config', version: 1, exportedAt: '2026-12-31T06:00:00Z', containsSecrets: false, records: [
+      { kind: 'rdp', alias: '迁移来的工位', host: '198.51.100.77', port: 3389, username: 'transfer', group: '迁移分组', pinned: true },
+      { kind: 'rdp', alias: '重复的工位', host: '192.0.2.47', port: 3389, username: 'other', group: '其他', pinned: false }
+    ] };
+    const raw = JSON.stringify(payload, null, 2);
+    await setInput(c, '#config-text', raw);
+    await click(c, '#config-import-btn');
+    await waitFor(c, `window.__mock.actionCalls.length === 1 && document.querySelector('#config-status').textContent.startsWith('导入完成：新增 1 条，跳过 1 条')`, 'portable import result');
+    assert.equal(await ev(c, 'window.__mock.actionCalls[0].body.config'), raw, '后台收到完整粘贴文本');
+    const importedCall = (await calls(c)).filter(call => call.url === '/api/config/import').pop();
+    assert.deepEqual({ method: importedCall.method, token: importedCall.token, credentials: importedCall.credentials }, { method: 'POST', token: TOKEN, credentials: 'omit' });
+    assert.match(await text(c, '#config-status'), /新卡片不含凭据，连接前请编辑并填写密码或密钥/);
+    assert.equal(await count(c, '#grid .card'), 6);
+    assert.equal(await text(c, '#list-count'), '6');
+    assert.equal(await count(c, '#grid .card .card-alias'), 6);
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('#grid .card-alias')).some(el => el.textContent === '迁移来的工位')`), true);
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('#grid .card-alias')).some(el => el.textContent === '重复的工位')`), false, '重复目标未被覆盖');
+    assert.equal(await ev(c, `window.__mock.records.find(record => record.alias === 'Orin NX · 工位').username`), 'demo', '本机原记录保持不变');
+    const newRecord = await ev(c, `window.__mock.records.find(record => record.alias === '迁移来的工位')`);
+    assert.equal(newRecord.autoPrepare, false);
+    assert.equal(newRecord.hasPassword, false);
+    assert.equal(newRecord.hasSshKey, false);
+    assert.deepEqual(newRecord.sshJumpHostIds, []);
+    assert.deepEqual(newRecord.sshForwards, []);
+    assert.equal(JSON.stringify(newRecord).includes(raw), false, '粘贴文本不会进入新增记录');
+
+    await click(c, '#config-import-btn');
+    await waitFor(c, `window.__mock.actionCalls.length === 2 && document.querySelector('#config-status').textContent.startsWith('导入完成：新增 0 条，跳过 2 条')`, 'portable idempotent import');
+    assert.equal(await count(c, '#grid .card'), 6, '再次导入不新增也不删除');
+    assert.equal(await ev(c, 'window.__mock.records.length'), 6);
+
+    await ev(c, `window.__mock.configImportFail = { status: 400, code: 'INVALID_ARGUMENT', message: '第 1 条配置无效：端口必须是 1–65535 的整数。' }; true`);
+    const failedText = '{"format":"remote-helper-config","version":1,"records":[{"host":"198.51.100.99","port":70000}]}';
+    await setInput(c, '#config-text', failedText);
+    await click(c, '#config-import-btn');
+    await waitFor(c, `window.__mock.actionCalls.length === 3 && document.querySelector('#config-status').textContent === '第 1 条配置无效：端口必须是 1–65535 的整数。'`, 'portable import rejected');
+    assert.equal(await ev(c, `document.querySelector('#config-status').classList.contains('error')`), true);
+    assert.equal(await count(c, '#grid .card'), 6, '后台拒绝时卡片不变');
+    assert.equal(await ev(c, 'window.__mock.records.length'), 6);
+    assert.equal(await ev(c, `document.querySelector('#config-text').value`), failedText, '失败后保留可编辑的粘贴文本');
+    assert.equal(await ev(c, `document.querySelector('#config-text').readOnly || document.querySelector('#config-import-btn').disabled || document.querySelector('#config-refresh').disabled || document.querySelector('#config-copy-btn').disabled`), false, '失败后恢复全部操作');
+    assert.equal(await ev(c, `document.querySelector('#config-layer').classList.contains('open')`), true, '失败后保持弹层与现场');
+
+    await ev(c, 'window.__mock.configImportFail = null; true');
+    const malformed = '{not-json';
+    await setInput(c, '#config-text', malformed);
+    await click(c, '#config-import-btn');
+    await waitFor(c, `window.__mock.actionCalls.length === 4 && document.querySelector('#config-status').textContent === '配置文本不是有效的 JSON。'`, 'malformed config rejected');
+    assert.equal(await ev(c, `document.querySelector('#config-status').classList.contains('error')`), true);
+    assert.equal(await ev(c, `document.querySelector('#config-text').value`), malformed);
+    assert.equal(await count(c, '#grid .card'), 6);
+  });
+
+  await scenario('便携配置：读取失败可重试，紧凑窗口可滚动操作，英文状态与错误完整', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'compact portable cards');
+    await switchLanguage(c, 'zh');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 160);
+    await ev(c, `window.__mock.configDelay = 180; window.__mock.configImportDelay = 120; window.__mock.configFail = { status: 500, code: 'EXPORT_FAILED', message: '无法读取无密配置（模拟）。' }; true`);
+    await click(c, '#config-btn');
+    await waitFor(c, `document.querySelector('#config-status').textContent === '正在读取本机无密配置…'`, 'portable reading');
+    assert.equal(await ev(c, `document.querySelector('#config-text').readOnly && document.querySelector('#config-refresh').disabled && document.querySelector('#config-copy-btn').disabled && document.querySelector('#config-import-btn').disabled`), true, '读取期间阻断并发复制与导入');
+    assert.equal(await ev(c, `document.querySelector('#config-text').value`), '');
+    await waitFor(c, `document.querySelector('#config-status').textContent === '无法读取无密配置（模拟）。'`, 'portable export failure');
+    assert.equal(await ev(c, `document.querySelector('#config-status').classList.contains('error')`), true);
+    assert.equal(await ev(c, `document.querySelector('#config-text').readOnly || document.querySelector('#config-refresh').disabled || document.querySelector('#config-copy-btn').disabled || document.querySelector('#config-import-btn').disabled`), false, '读取失败恢复操作');
+    assert.equal(await ev(c, `document.querySelector('#config-layer').classList.contains('open')`), true);
+    assert.equal(await ev(c, 'window.__mock.configExportCalls'), 1);
+
+    await ev(c, 'window.__mock.configFail = null; true');
+    await click(c, '#config-refresh');
+    await waitFor(c, `window.__mock.configExportCalls === 2 && !document.querySelector('#config-refresh').disabled && document.querySelector('#config-status').textContent.startsWith('已读取 5 条连接')`, 'portable retry loaded');
+    assert.equal(await ev(c, `document.querySelector('#config-status').classList.contains('error')`), false);
+    assert.equal((await ev(c, `JSON.parse(document.querySelector('#config-text').value)`)).records.length, 5);
+
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '#config-title'), 'Portable configuration');
+    assert.match(await text(c, '#config-status'), /^Loaded 5 connections\./);
+    assert.match(await text(c, '#config-copy-btn'), /^Copy configuration$/);
+    assert.deepEqual(await untranslated(c), [], '英文便携配置无遗漏中文');
+
+    await ev(c, `window.__mock.configImportFail = { status: 400, code: 'INVALID_ARGUMENT', message: '第 1 条配置无效：端口必须是 1–65535 的整数。' }; true`);
+    await setInput(c, '#config-text', '{}');
+    await click(c, '#config-import-btn');
+    await waitFor(c, `document.querySelector('#config-status').textContent === 'Invalid configuration entry 1: The port must be an integer from 1 to 65535.'`, 'portable English rejection');
+    assert.equal(await ev(c, `document.querySelector('#config-status').classList.contains('error')`), true);
+    assert.deepEqual(await untranslated(c), [], '英文导入错误无遗漏中文');
+    assert.equal(await count(c, '#grid .card'), 5);
+
+    await ev(c, `window.__mock.configImportFail = null; true`);
+    const englishPayload = { format: 'remote-helper-config', version: 1, containsSecrets: false, records: [
+      { kind: 'rdp', alias: 'Portable workstation', host: '198.51.100.88', port: 3389, username: 'tester', group: 'Imported', pinned: false }
+    ] };
+    await setInput(c, '#config-text', JSON.stringify(englishPayload));
+    await click(c, '#config-import-btn');
+    await waitFor(c, `window.__mock.configImportCalls === 2 && document.querySelector('#config-status').textContent.startsWith('Import complete: added 1; skipped 0.')`, 'portable English import success');
+    assert.match(await text(c, '#config-status'), /New cards contain no credentials/);
+    assert.equal(await count(c, '#grid .card'), 6);
+    assert.equal(await text(c, '#list-count'), '6');
+    assert.deepEqual(await untranslated(c), [], '英文导入成功状态无遗漏中文');
+
+    const layout = await ev(c, `(() => {
+      const d = document.querySelector('#config-layer .dialog'), r = d.getBoundingClientRect(), footer = d.querySelector('.dlg-foot');
+      const buttons = Array.from(footer.querySelectorAll('button')).map(button => ({ id: button.id, box: button.getBoundingClientRect() }));
+      d.scrollTop = d.scrollHeight;
+      const fr = footer.getBoundingClientRect(), after = d.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        noX: d.scrollWidth <= d.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth,
+        scrolls: d.scrollHeight > d.clientHeight + 1,
+        footerWithin: fr.top >= after.top - 1 && fr.bottom <= after.bottom + 1 && fr.bottom <= innerHeight,
+        buttonsWithin: buttons.every(item => item.box.left >= after.left - 1 && item.box.right <= after.right + 1 && item.box.top >= after.top - 1 && item.box.bottom <= after.bottom + 1),
+        order: buttons.map(item => item.id),
+        textareaHeight: d.querySelector('#config-text').getBoundingClientRect().height,
+        atBottom: Math.abs(d.scrollTop + d.clientHeight - d.scrollHeight) <= 1 };
+    })()`);
+    assert.ok(layout.left >= 0 && layout.right <= 760 && layout.top >= 0 && layout.bottom <= 520, '配置弹层完整位于紧凑视口');
+    assert.equal(layout.noX, true, '配置弹层无横向溢出');
+    assert.equal(layout.footerWithin, true, '滚动后底栏与按钮完整可见');
+    assert.equal(layout.buttonsWithin, true, '全部操作按钮位于弹窗可见区域');
+    assert.deepEqual(layout.order, ['config-refresh', 'config-close', 'config-copy-btn', 'config-import-btn']);
+    assert.ok(layout.textareaHeight >= 120, '配置文本框在紧凑窗口仍有足够编辑高度');
+    await switchLanguage(c, 'zh');
   });
 
   await scenario('在线状态：首次只读探测后显示卡片徽标，失败不误报离线，低频轮询不叠发', async open => {
@@ -2442,7 +2643,7 @@ async function main() {
     assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '英文界面同样不展示顶部提示块和“本机客户端”文案');
     assert.equal(await ev(c, "document.body.innerText.includes('Which device do you want') || document.body.innerText.includes('Local client')"), false);
     assert.equal(await count(c, '#reset-btn'), 0, '英文界面也不提供重复的退出入口');
-    assert.equal(await text(c, '.ghost-foot'), 'About');
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['Move config', 'About']);
     assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文', '语言按钮本身的名称不翻译');
     assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
     assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 工位', '设备别名保持原样');

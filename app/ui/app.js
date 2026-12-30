@@ -169,6 +169,9 @@
     failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
     aboutBtn: $('about-btn'), aboutLayer: $('about-layer'), aboutClose: $('about-close'),
     aboutProject: $('about-project'), aboutVersion: $('about-version'),
+    configBtn: $('config-btn'), configLayer: $('config-layer'), configText: $('config-text'),
+    configStatus: $('config-status'), configRefresh: $('config-refresh'), configClose: $('config-close'),
+    configCopyBtn: $('config-copy-btn'), configImportBtn: $('config-import-btn'),
     updateReminder: $('update-reminder'), updateReminderVersion: $('update-reminder-version'),
     rebootLayer: $('reboot-layer'), rebootTarget: $('reboot-target'), rebootCancel: $('reboot-cancel'), rebootConfirm: $('reboot-confirm'),
     screenshotLayer: $('screenshot-layer'), screenshotPreview: $('screenshot-preview'), screenshotMeta: $('screenshot-meta'),
@@ -2086,6 +2089,89 @@
     els.aboutLayer.setAttribute('aria-hidden', 'false');
     els.aboutClose.focus();
   }
+  const portableConfig = { busy: false, opened: 0 };
+  function setConfigStatus(message, isError) {
+    els.configStatus.textContent = message;
+    els.configStatus.classList.toggle('error', !!isError);
+  }
+  function setPortableConfigBusy(busy) {
+    portableConfig.busy = busy;
+    els.configRefresh.disabled = busy;
+    els.configCopyBtn.disabled = busy;
+    els.configImportBtn.disabled = busy;
+    els.configText.readOnly = busy;
+  }
+  function openConfigDialog() {
+    if (!state.ready) return;
+    els.configLayer.classList.add('open');
+    els.configLayer.setAttribute('aria-hidden', 'false');
+    els.configClose.focus();
+    loadPortableConfig();
+  }
+  function closeConfigDialog() {
+    if (!els.configLayer.classList.contains('open')) return;
+    els.configLayer.classList.remove('open');
+    els.configLayer.setAttribute('aria-hidden', 'true');
+    els.configBtn.focus();
+  }
+  async function loadPortableConfig() {
+    if (portableConfig.busy) return;
+    const requestId = ++portableConfig.opened;
+    setPortableConfigBusy(true);
+    els.configText.value = '';
+    setConfigStatus(tr('正在读取本机无密配置…'), false);
+    try {
+      const data = await api('GET', '/api/config/export', undefined, 15000);
+      if (requestId !== portableConfig.opened) return;
+      const config = data && data.config;
+      if (!config || !Array.isArray(config.records)) throw new Error(tr('后台没有返回有效的无密配置。'));
+      els.configText.value = JSON.stringify(config, null, 2);
+      setConfigStatus(tr('已读取 ') + config.records.length + tr(' 条连接。配置不含凭据，可复制保存或带到另一台电脑导入。'), false);
+    } catch (err) {
+      if (requestId !== portableConfig.opened) return;
+      setConfigStatus(tr(err && err.message ? err.message : '无法读取无密配置。'), true);
+    } finally {
+      if (requestId === portableConfig.opened) setPortableConfigBusy(false);
+    }
+  }
+  async function copyPortableConfig() {
+    const text = els.configText.value.trim();
+    if (!text) {
+      setConfigStatus(tr('没有可复制的配置，请先重新读取或粘贴配置。'), true);
+      els.configText.focus();
+      return;
+    }
+    try {
+      await copyText(text);
+      toastCopied('无密配置 JSON');
+      setConfigStatus(tr('已复制到剪贴板。配置不含密码、私钥、口令或主机指纹。'), false);
+    } catch (err) {
+      els.configText.focus();
+      setConfigStatus(tr('无法自动复制，请在文本框中全选后按 Ctrl+C。'), true);
+    }
+  }
+  async function importPortableConfig() {
+    if (portableConfig.busy) return;
+    const raw = els.configText.value;
+    if (!raw.trim()) {
+      setConfigStatus(tr('请粘贴要导入的 Remote Helper 配置。'), true);
+      els.configText.focus();
+      return;
+    }
+    setPortableConfigBusy(true);
+    setConfigStatus(tr('正在校验并导入配置…'), false);
+    try {
+      const data = await api('POST', '/api/config/import', { config: raw }, 20000);
+      if (!data || !Array.isArray(data.records)) throw new Error(tr('后台没有返回导入结果。'));
+      state.records = data.records;
+      render();
+      setConfigStatus(tr('导入完成：新增 ') + data.added + tr(' 条，跳过 ') + data.skipped + tr(' 条已有或重复连接。新卡片不含凭据，连接前请编辑并填写密码或密钥。'), false);
+    } catch (err) {
+      setConfigStatus(tr(err && err.message ? err.message : '导入配置失败，本机原有配置未更改。'), true);
+    } finally {
+      setPortableConfigBusy(false);
+    }
+  }
   function closeAbout() {
     if (!els.aboutLayer.classList.contains('open')) return;
     els.aboutLayer.classList.remove('open');
@@ -2149,6 +2235,12 @@
   els.aboutClose.addEventListener('click', closeAbout);
   els.aboutLayer.addEventListener('mousedown', e => { if (e.target === els.aboutLayer) closeAbout(); });
   els.aboutProject.addEventListener('click', openProject);
+  els.configBtn.addEventListener('click', openConfigDialog);
+  els.configClose.addEventListener('click', closeConfigDialog);
+  els.configRefresh.addEventListener('click', loadPortableConfig);
+  els.configCopyBtn.addEventListener('click', copyPortableConfig);
+  els.configImportBtn.addEventListener('click', importPortableConfig);
+  els.configLayer.addEventListener('mousedown', e => { if (e.target === els.configLayer) closeConfigDialog(); });
   els.updateReminder.addEventListener('click', openRelease);
   discover.button.addEventListener('click', openDiscovery);
   discover.close.addEventListener('click', () => closeDiscovery(true));
@@ -2237,6 +2329,17 @@
       if (e.key === 'Escape') { e.preventDefault(); closeAbout(); return; }
       if (e.key === 'Tab') {
         const items = Array.from(els.aboutLayer.querySelectorAll('button')).filter(el => !el.disabled && !el.hidden);
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
+      }
+      return;
+    }
+    if (els.configLayer.classList.contains('open')) {
+      if (e.key === 'Escape') { e.preventDefault(); closeConfigDialog(); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(els.configLayer.querySelectorAll('button, textarea')).filter(el => !el.disabled && !el.hidden);
         const i = items.indexOf(document.activeElement);
         const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
         e.preventDefault();

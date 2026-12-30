@@ -758,6 +758,7 @@ internal static class Program
         SshKeyTests.RunAll(Run);
         JumpHostTests.RunAll(Run);
         SshForwardTests.RunAll(Run);
+        PortableConfigTests.RunAll(Run);
         DeviceInfoTests.RunAll(Run);
         RdpWakeTests.RunAll(Run);
         RemoteScriptTests.RunAll(Run);

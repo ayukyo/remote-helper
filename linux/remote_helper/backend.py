@@ -470,6 +470,85 @@ class Backend:
         self._save()
         return record
 
+    def _portable_config(self) -> dict[str, Any]:
+        """Return reusable, credential-free settings only."""
+        with self._gate:
+            records = [{
+                "kind": record.get("kind", RDP_KIND),
+                "alias": record.get("alias", ""), "host": record.get("host", ""), "port": int(record.get("port", 3389)),
+                "username": "" if record.get("kind", RDP_KIND) == ADB_VNC_KIND else record.get("username", ""),
+                "group": record.get("group", "未分组"), "pinned": bool(record.get("pinned", False)),
+            } for record in self._state["records"]]
+        return {
+            "format": "remote-helper-config", "version": 1,
+            "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "containsSecrets": False, "records": records,
+        }
+
+    def _import_portable_config(self, raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("请粘贴要导入的 Remote Helper 配置。")
+        if len(raw) > 512 * 1024:
+            raise ValueError("配置文本不能超过 512 KiB。")
+        try:
+            root = json.loads(raw)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise ValueError("配置文本不是有效的 JSON。") from exc
+        if (not isinstance(root, dict) or root.get("format") != "remote-helper-config"
+                or type(root.get("version")) is not int or root.get("version") != 1):
+            raise ValueError("这不是受支持的 Remote Helper 无凭据配置（format=remote-helper-config, version=1）。")
+        if "containsSecrets" in root and root["containsSecrets"] is not False:
+            raise ValueError("便携配置导入只接受不含密码、私钥或口令的文本。")
+        items = root.get("records")
+        if not isinstance(items, list):
+            raise ValueError("配置缺少 records 列表。")
+        if len(items) > 500:
+            raise ValueError("一次最多导入 500 条连接配置。")
+        # 两端的密文字段名不同；另一端导出的误填写内容也必须整批拒绝，不能静默忽略。
+        secret_fields = ("password", "secret", "sshPrivateKey", "sshKeyPassphrase", "passwordProtected",
+                         "sshPrivateKeyProtected", "sshKeyPassphraseProtected",
+                         "sshPrivateKeyEncrypted", "sshKeyPassphraseEncrypted")
+        with self._gate:
+            original_count = len(self._state["records"])
+            added = 0
+            skipped = 0
+            try:
+                for index, item in enumerate(items, 1):
+                    try:
+                        if not isinstance(item, dict):
+                            raise ValueError("必须是对象。")
+                        if any(key in item and item[key] is not None and item[key] != "" for key in secret_fields):
+                            raise ValueError("只接受无凭据配置，请先移除敏感字段。")
+                        kind = _normalize_kind(item.get("kind"))
+                        sanitized = {
+                            "kind": kind,
+                            "host": self._text(item, "host").strip(),
+                            "alias": self._text(item, "alias").strip(),
+                            "username": "" if kind == ADB_VNC_KIND else self._text(item, "username").strip(),
+                            "group": self._text(item, "group").strip(),
+                            "pinned": bool(item.get("pinned", False)),
+                            "autoPrepare": False,
+                        }
+                        if "port" in item:
+                            sanitized["port"] = item["port"]
+                        record = self._new_record(sanitized)
+                        self._assert_fields(record)
+                        if self._find_duplicate(record, exclude_id=record["id"]) is not None:
+                            skipped += 1
+                            continue
+                        self._state["records"].append(record)
+                        added += 1
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise ValueError("第 %d 条配置无效：%s" % (index, exc)) from exc
+                if added:
+                    self._save()
+            except Exception:
+                del self._state["records"][original_count:]
+                raise
+            self.log("CONFIG_IMPORT added=%d skipped=%d" % (added, skipped))
+            return {"ok": True, "added": added, "skipped": skipped,
+                    "records": [public_record(record) for record in self._state["records"]]}
+
     def _update(self, record_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         if self._active_prepare(record_id):
             raise ValueError("该连接正在准备远程桌面，请等待完成后再修改。")
@@ -864,6 +943,13 @@ class Backend:
                     "engine": "FreeRDP", "credentialVault": self.vault.label,
                     "defaultUsername": getpass.getuser(), "records": [public_record(r) for r in self._state["records"]],
                 })
+        if method == "GET" and path == "/api/config/export":
+            return _json(200, {"ok": True, "config": self._portable_config()})
+        if method == "POST" and path == "/api/config/import":
+            raw = body.get("config") if isinstance(body, dict) else None
+            result = self._import_portable_config(raw)
+            self.log("POST /api/config/import -> 200")
+            return _json(200, result)
         if method == "POST" and path == "/api/shutdown":
             close_all = getattr(self.adb_vnc, "close_all", None)
             if close_all:

@@ -439,6 +439,127 @@ class BackendTests(unittest.TestCase):
         self.assertEqual((status, cleared["record"]["sshForwards"]), (200, []))
         self.assertEqual(opened, [])
 
+    def test_portable_config_export_whitelists_fields_and_never_leaks_credentials(self):
+        status, jump = self.request("POST", "/api/records", {"alias": "Entry", "host": "192.0.2.61", "username": "edge", "password": "jump-only-secret"})
+        self.assertEqual(status, 201, jump)
+        status, created = self.request("POST", "/api/records", {
+            "alias": "Office Orin", "host": "192.0.2.71", "port": 3389, "username": "orbbec",
+            "password": "never-export-this-password", "group": "Lab", "pinned": True, "autoPrepare": True,
+            "sshJumpHostIds": [jump["record"]["id"]],
+            "sshForwards": [{"name": "Web", "localPort": 18080, "remoteHost": "127.0.0.1", "remotePort": 80}],
+        })
+        self.assertEqual(status, 201, created)
+        rid = created["record"]["id"]
+        self.request("PUT", f"/api/records/{rid}", {"sshHostKey": "fixture-fingerprint"})
+        status, rk = self.request("POST", "/api/records", {"kind": "adb-vnc", "alias": "RK Board", "host": "0123456789ABCDEF"})
+        self.assertEqual(status, 201, rk)
+        status, exported = self.request("GET", "/api/config/export")
+        self.assertEqual(status, 200, exported)
+        raw = json.dumps(exported, ensure_ascii=False)
+        for forbidden in ("never-export-this-password", "jump-only-secret", "password", "secret", "Protected",
+                          "sshPrivateKey", "fixture-fingerprint", "sshJumpHostIds", "sshForwards", "Web", "autoPrepare"):
+            self.assertNotIn(forbidden, raw)
+        config = exported["config"]
+        self.assertEqual((config["format"], config["version"], config["containsSecrets"]),
+                         ("remote-helper-config", 1, False))
+        self.assertTrue(config["exportedAt"].endswith("Z"))
+        self.assertEqual(len(config["records"]), 3)
+        office = next(item for item in config["records"] if item["alias"] == "Office Orin")
+        self.assertEqual(set(office), {"kind", "alias", "host", "port", "username", "group", "pinned"})
+        self.assertEqual((office["kind"], office["host"], office["port"], office["username"], office["group"], office["pinned"]),
+                         ("rdp", "192.0.2.71", 3389, "orbbec", "Lab", True))
+        board = next(item for item in config["records"] if item["alias"] == "RK Board")
+        self.assertEqual((board["kind"], board["host"], board["username"], board["port"]),
+                         ("adb-vnc", "0123456789ABCDEF", "", 5900))
+
+    def test_portable_config_cross_instance_idempotent_import_without_restoring_credentials(self):
+        status, source = self.request("POST", "/api/records", {
+            "alias": "Orin", "host": "192.0.2.72", "username": "orbbec", "password": "source-only-password",
+            "group": "Lab", "pinned": True, "autoPrepare": True,
+        })
+        self.assertEqual(status, 201, source)
+        status, rk = self.request("POST", "/api/records", {"kind": "adb-vnc", "alias": "RK", "host": "RK-SERIAL-001"})
+        self.assertEqual(status, 201, rk)
+        status, exported = self.request("GET", "/api/config/export")
+        self.assertEqual(status, 200)
+        config = json.dumps(exported["config"], ensure_ascii=False)
+        with tempfile.TemporaryDirectory() as target_dir:
+            target = Backend(target_dir, vault=SecretVault(Path(target_dir), "file"), launcher=self.launcher, provisioner=False)
+            target.set_token("test-token")
+            def route(method, path, body=None):
+                response = target.handle(method, path, "test-token", None if body is None else json.dumps(body))
+                return response.status, json.loads(response.body)
+            status, first = route("POST", "/api/config/import", {"config": config})
+            self.assertEqual(status, 200, first)
+            self.assertEqual((first["added"], first["skipped"], len(first["records"])), (2, 0, 2))
+            rdp = next(item for item in first["records"] if item["kind"] == "rdp")
+            self.assertEqual((rdp["alias"], rdp["pinned"], rdp["hasPassword"], rdp["hasSshKey"], rdp["autoPrepare"], rdp["sshForwards"]),
+                             ("Orin", True, False, False, False, []))
+            status, second = route("POST", "/api/config/import", {"config": config})
+            self.assertEqual((status, second["added"], second["skipped"]), (200, 0, 2))
+            status, listed = route("GET", "/api/bootstrap")
+            self.assertEqual(len(listed["records"]), 2)
+            disk = (Path(target_dir) / "records.json").read_text(encoding="utf-8")
+            self.assertNotIn("source-only-password", disk)
+            for stored in json.loads(disk)["records"]:
+                self.assertIsNone(stored.get("secret"))
+                self.assertIsNone(stored.get("sshPrivateKeyEncrypted"))
+                self.assertIsNone(stored.get("sshKeyPassphraseEncrypted"))
+
+    def test_portable_config_rejects_invalid_or_secret_payloads_atomically(self):
+        def route(config):
+            return self.request("POST", "/api/config/import", {"config": json.dumps(config, ensure_ascii=False)})
+        status, _ = self.request("POST", "/api/config/import", {"config": "not json"})
+        self.assertEqual(status, 400)
+        for bad in (
+            {"format": "other", "version": 1, "containsSecrets": False, "records": []},
+            {"format": "remote-helper-config", "version": 2, "containsSecrets": False, "records": []},
+            {"format": "remote-helper-config", "version": True, "containsSecrets": False, "records": []},
+            {"format": "remote-helper-config", "version": 1, "containsSecrets": True, "records": []},
+            {"format": "remote-helper-config", "version": 1, "containsSecrets": False, "records": {}},
+            {"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+             "records": [{"alias": "N", "host": f"192.0.2.{i}"} for i in range(501)]},
+        ):
+            status, error = route(bad)
+            self.assertEqual(status, 400, error)
+        status, _ = self.request("POST", "/api/config/import", {"config": "x" * (512 * 1024 + 1)})
+        self.assertEqual(status, 400)
+        status, error = route({"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+                               "records": [{"alias": "Leak", "host": "192.0.2.74", "password": "do-not-import"}]})
+        self.assertEqual(status, 400, error)
+        self.assertNotIn("do-not-import", json.dumps(error))
+        for field in ("passwordProtected", "sshPrivateKeyProtected", "sshKeyPassphraseProtected",
+                      "sshPrivateKeyEncrypted", "sshKeyPassphraseEncrypted"):
+            status, error = route({"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+                                   "records": [{"alias": "Encrypted", "host": "192.0.2.78", field: "ciphertext-from-other-client"}]})
+            self.assertEqual(status, 400, error)
+            self.assertNotIn("ciphertext-from-other-client", json.dumps(error))
+        before = self.backend.records_path.read_bytes() if self.backend.records_path.exists() else None
+        status, _ = route({"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+                           "records": [{"alias": "Should Not Commit", "host": "192.0.2.75"}, {"alias": "Broken", "host": "bad host"}]})
+        self.assertEqual(status, 400)
+        after = self.backend.records_path.read_bytes() if self.backend.records_path.exists() else None
+        self.assertEqual(after, before)
+        self.assertEqual(self.backend._state["records"], [])
+        status, dedup = route({"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+                               "records": [{"alias": "A", "host": "192.0.2.76"}, {"alias": "B", "host": "192.0.2.76"}]})
+        self.assertEqual((status, dedup["added"], dedup["skipped"]), (200, 1, 1))
+        status, extras = route({"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+                                "records": [{"alias": "Extras", "host": "192.0.2.77", "username": "orbbec", "autoPrepare": True,
+                                             "sshJumpHostIds": ["missing"], "sshForwards": [{"name": "Ignored", "localPort": 18080, "remoteHost": "127.0.0.1", "remotePort": 80}],
+                                             "sshHostKey": "untrusted-pin"}]})
+        self.assertEqual((status, extras["added"]), (200, 1))
+        extra = next(item for item in extras["records"] if item["alias"] == "Extras")
+        self.assertEqual((extra["autoPrepare"], extra["sshJumpHostIds"], extra["sshForwards"]), (False, [], []))
+        self.assertNotIn("do-not-import", self.backend.log_path.read_text(encoding="utf-8"))
+        before_count = len(self.backend._state["records"])
+        with mock.patch.object(self.backend, "_save", side_effect=OSError("disk unavailable")):
+            status, error = route({"format": "remote-helper-config", "version": 1, "containsSecrets": False,
+                                   "records": [{"alias": "Not Persisted", "host": "192.0.2.79"}]})
+        self.assertEqual(status, 500, error)
+        self.assertEqual(len(self.backend._state["records"]), before_count)
+        self.assertNotIn("Not Persisted", [record["alias"] for record in self.backend._state["records"]])
+
 
 class RdpTests(unittest.TestCase):
     def test_arguments_and_ipv6(self):

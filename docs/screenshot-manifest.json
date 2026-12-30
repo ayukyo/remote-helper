@@ -6,22 +6,22 @@
       "path": "docs/workspace-real.png",
       "width": 1406,
       "height": 903,
-      "bytes": 236303,
-      "sha256": "abe578648147918fbbc09d1a9b74fd881daffb483f4c9629835193ea681dd6bd"
+      "bytes": 237008,
+      "sha256": "2b0d5ef9188c9def9d36a5032ac3dfed23037e10f057760fe431fa05f089dc08"
     },
     {
       "path": "docs/workspace-dark.png",
       "width": 1406,
       "height": 903,
-      "bytes": 302866,
-      "sha256": "71b4aa5f31a58e38c3fb57c4d8b86f4f868da88afb83e941d7d4637258729e19"
+      "bytes": 303542,
+      "sha256": "7093f63989e4af01f83157acad85aa60ebf26a884257b78628d4b84b453bdd1c"
     },
     {
       "path": "docs/workspace-en.png",
       "width": 1406,
       "height": 903,
-      "bytes": 308514,
-      "sha256": "0d65dafd31c29a131b3437c2fe25383050400117f86eb7b74fa30cac4ed16502"
+      "bytes": 309225,
+      "sha256": "afb52f8d0907b571ed779e9bfec191b079f2547c05de3c2cff2d1e12e4ec2ed5"
     },
     {
       "path": "docs/workspace-compact.png",

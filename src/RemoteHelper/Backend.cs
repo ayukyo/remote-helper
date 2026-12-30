@@ -85,7 +85,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.19.0";
+    public const string AppVersion = "1.20.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -541,6 +541,117 @@ public sealed class Backend
         _state.Records.Add(record);
         SaveState(_state);
         return record;
+    }
+
+    private ApiResponse ExportPortableConfig()
+    {
+        lock (_gate)
+        {
+            var records = _state.Records.Select(record => new Dictionary<string, object?>
+            {
+                ["kind"] = record.Kind,
+                ["alias"] = record.Alias,
+                ["host"] = record.Host,
+                ["port"] = record.Port,
+                ["username"] = record.Kind == AdbVncKind ? "" : record.Username,
+                ["group"] = record.Group,
+                ["pinned"] = record.Pinned,
+            }).ToList();
+            return Json(200, new
+            {
+                ok = true,
+                config = new
+                {
+                    format = "remote-helper-config",
+                    version = 1,
+                    exportedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                    containsSecrets = false,
+                    records,
+                },
+            });
+        }
+    }
+
+    private ApiResponse ImportPortableConfig(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) throw new ArgumentException("请粘贴要导入的 Remote Helper 配置。");
+        if (raw.Length > 512 * 1024) throw new ArgumentException("配置文本不能超过 512 KB。");
+        JsonDocument document;
+        try { document = JsonDocument.Parse(raw); }
+        catch (JsonException) { throw new ArgumentException("配置文本不是有效的 JSON。"); }
+        using (document)
+        {
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || GetString(root, "format", "") != "remote-helper-config"
+                || !root.TryGetProperty("version", out JsonElement versionElement)
+                || versionElement.ValueKind != JsonValueKind.Number
+                || !versionElement.TryGetInt32(out int version) || version != 1)
+                throw new ArgumentException("这不是受支持的 Remote Helper 无凭据配置（format=remote-helper-config, version=1）。");
+            if (root.TryGetProperty("containsSecrets", out JsonElement secretsElement)
+                && secretsElement.ValueKind != JsonValueKind.False)
+                throw new ArgumentException("便携配置导入只接受不含密码、私钥或口令的文本。");
+            if (!root.TryGetProperty("records", out JsonElement recordsElement) || recordsElement.ValueKind != JsonValueKind.Array)
+                throw new ArgumentException("配置缺少 records 列表。");
+            int sourceCount = recordsElement.GetArrayLength();
+            if (sourceCount > 500) throw new ArgumentException("一次最多导入 500 条连接配置。");
+            lock (_gate)
+            {
+                var pending = new HashSet<string>(_state.Records.Select(record => record.Kind + "\0" + record.Host.ToLowerInvariant() + "\0" + record.Port.ToString(CultureInfo.InvariantCulture)), StringComparer.Ordinal);
+                var added = new List<Record>();
+                int skipped = 0;
+                int index = 0;
+                foreach (JsonElement item in recordsElement.EnumerateArray())
+                {
+                    index++;
+                    try
+                    {
+                        if (item.ValueKind != JsonValueKind.Object) throw new ArgumentException("必须是对象。");
+                        foreach (string forbidden in new[] { "password", "secret", "sshPrivateKey", "sshKeyPassphrase", "passwordProtected", "sshPrivateKeyProtected", "sshKeyPassphraseProtected", "sshPrivateKeyEncrypted", "sshKeyPassphraseEncrypted" })
+                        {
+                            if (item.TryGetProperty(forbidden, out JsonElement credential)
+                                && credential.ValueKind is not JsonValueKind.Null
+                                && !(credential.ValueKind == JsonValueKind.String && credential.GetString() == ""))
+                                throw new ArgumentException("只接受无凭据配置，请先移除敏感字段。");
+                        }
+                        string kind = NormalizeKind(GetString(item, "kind", RdpKind));
+                        string host = GetString(item, "host", "").Trim();
+                        string alias = GetString(item, "alias", "").Trim();
+                        string username = kind == AdbVncKind ? "" : GetString(item, "username", "").Trim();
+                        string group = GetString(item, "group", "").Trim();
+                        var sanitized = new Dictionary<string, object?>
+                        {
+                            ["kind"] = kind, ["host"] = host, ["alias"] = alias, ["username"] = username,
+                            ["group"] = group, ["pinned"] = GetBool(item, "pinned", false), ["autoPrepare"] = false,
+                        };
+                        JsonElement safe = JsonSerializer.SerializeToElement(sanitized, ApiJson);
+                        Record candidate = NewRecordFromData(safe, NowMs(), null);
+                        AssertRecordFields(candidate);
+                        string identity = candidate.Kind + "\0" + candidate.Host.ToLowerInvariant() + "\0" + candidate.Port.ToString(CultureInfo.InvariantCulture);
+                        if (!pending.Add(identity)) { skipped++; continue; }
+                        added.Add(candidate);
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                    {
+                        throw new ArgumentException("第 " + index + " 条配置无效：" + ex.Message);
+                    }
+                }
+                if (added.Count > 0)
+                {
+                    int originalCount = _state.Records.Count;
+                    _state.Records.AddRange(added);
+                    try { SaveState(_state); }
+                    catch
+                    {
+                        // 保存失败时 API 返回错误；内存也不得留下未落盘的新增项。
+                        _state.Records.RemoveRange(originalCount, added.Count);
+                        throw;
+                    }
+                }
+                Log("CONFIG_IMPORT added=" + added.Count + " skipped=" + skipped);
+                return Json(200, new { ok = true, added = added.Count, skipped, records = _state.Records.Select(PublicRecord).ToList() });
+            }
+        }
     }
 
     private Record? Find(string id) => _state.Records.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal));
@@ -1575,6 +1686,18 @@ public sealed class Backend
         {
             var records = _state.Records.Select(PublicRecord).ToList();
             return Json(200, new { ok = true, app = "remote-helper", version = AppVersion, platform = "windows", engine = "mstsc", records, testMode = false });
+        }
+        if (method == "GET" && path == "/api/config/export")
+        {
+            return ExportPortableConfig();
+        }
+        if (method == "POST" && path == "/api/config/import")
+        {
+            string raw;
+            using (JsonDocument importDocument = ParseBody(body)) raw = GetString(importDocument.RootElement, "config", "");
+            ApiResponse imported = ImportPortableConfig(raw);
+            Log("POST /api/config/import -> 200");
+            return imported;
         }
         if (method == "POST" && path == "/api/records")
         {

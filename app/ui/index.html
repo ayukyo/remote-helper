@@ -412,6 +412,13 @@
   .about-meta > div:last-child { border-bottom: 0; padding-bottom: 0; }
   .about-meta dt { font-size: 12px; color: #7c8691; }
   .about-meta dd { margin: 0; font-size: 13px; color: #26303a; text-align: right; overflow-wrap: anywhere; }
+  .config-dialog { width: min(580px, 100%); }
+  .config-dialog .dlg-sub { line-height: 1.65; }
+  .config-label { display: block; margin: 14px 0 6px; font-size: 12px; font-weight: 600; color: #5d6874; }
+  .config-text { box-sizing: border-box; display: block; width: 100%; height: 220px; resize: vertical; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 11px; background: #f8f9fb; color: #26303a; font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; white-space: pre; overflow: auto; outline: none; }
+  .config-text:focus { border-color: #6e95ff; box-shadow: 0 0 0 3px rgba(54,103,244,.1); }
+  .config-status { min-height: 19px; margin: 8px 0 0; color: #687583; font-size: 12px; line-height: 1.55; }
+  .config-status.error { color: #c64a38; }
   @media (max-height: 600px) {
     .dialog { padding: 12px 22px 6px; }
     .dlg-top { margin-bottom: 7px; }
@@ -919,6 +926,10 @@
   html[data-theme="dark"] .failure-code { color: #8798ad; }
   html[data-theme="dark"] .about-meta > div { border-bottom-color: #2b3a4d; }
   html[data-theme="dark"] .about-meta dt { color: #9aaabd; }
+  html[data-theme="dark"] .config-label { color: #a3b1c4; }
+  html[data-theme="dark"] .config-text { background: #111a24; border-color: #304156; color: var(--ink); }
+  html[data-theme="dark"] .config-status { color: #9fb0c4; }
+  html[data-theme="dark"] .config-status.error { color: #ff9c8c; }
   html[data-theme="dark"] .kind-btn { background: #182230; border-color: #334256; color: var(--ink-2); }
   html[data-theme="dark"] .kind-btn:hover { border-color: #4a5e7a; }
   html[data-theme="dark"] .kind-btn.active { background: #1e3259; border-color: #6f9aff; box-shadow: 0 0 0 3px rgba(77,124,255,.12); }
@@ -1078,7 +1089,7 @@
           <span><kbd>/</kbd>搜索</span>
           <span><kbd>N</kbd>新建</span>
         </div>
-        <span class="ghost-foot"><button type="button" class="link-btn" id="about-btn">关于</button></span>
+        <span class="ghost-foot"><button type="button" class="link-btn" id="config-btn">配置迁移</button><button type="button" class="link-btn" id="about-btn">关于</button></span>
       </div>
     </main>
   </div>
@@ -1272,6 +1283,20 @@
     <div class="dlg-foot">
       <span></span>
       <div class="right"><button type="button" class="btn" id="about-close">关闭</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="config-layer" aria-hidden="true">
+  <div class="dialog config-dialog" role="dialog" aria-modal="true" aria-labelledby="config-title" aria-describedby="config-copy">
+    <h3 id="config-title">便携配置迁移</h3>
+    <p class="dlg-sub" id="config-copy">仅包含连接名称、地址、端口、用户名、分组和置顶设置。密码、私钥、口令、自动准备、跳板机、端口转发和主机指纹均不会导出。导入只新增卡片，不覆盖或删除本机已有配置。</p>
+    <label class="config-label" for="config-text">无密配置 JSON（可复制到其他电脑，或粘贴后导入）</label>
+    <textarea class="config-text" id="config-text" spellcheck="false" autocomplete="off" placeholder="点击“重新读取”导出本机配置，或粘贴从另一台电脑复制的无密配置。"></textarea>
+    <p class="config-status" id="config-status" role="status" aria-live="polite"></p>
+    <div class="dlg-foot">
+      <button type="button" class="btn subtle" id="config-refresh">重新读取</button>
+      <div class="right"><button type="button" class="btn" id="config-close">关闭</button><button type="button" class="btn" id="config-copy-btn">复制配置</button><button type="button" class="btn primary" id="config-import-btn">导入粘贴内容</button></div>
     </div>
   </div>
 </div>
