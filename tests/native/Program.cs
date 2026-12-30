@@ -611,7 +611,9 @@ internal static class Program
         Run("Orin 显示恢复：按内核连接器识别实体显示，只还原哈希确知的受管配置", () =>
         {
             string detect = RemoteProvisioner.BuildDetectScript();
-            Check(detect.Contains("for status in /sys/class/drm/card*-*/status") && detect.Contains("*-Writeback-*) continue ;;") && detect.Contains("if [ \"$(cat \"$status\" 2>/dev/null)\" = \"connected\" ]; then physical_display=1; fi") && detect.Contains("echo \"DETECT physical_display=$physical_display\""), "检测使用内核 DRM 连接器状态，排除回写连接器并追加独立字段");
+            Check(detect.Contains("for status in /sys/class/drm/card*-*/status") && detect.Contains("*-Writeback-*) continue ;;") && detect.Contains("if [ \"$(cat \"$status\" 2>/dev/null)\" = \"connected\" ]; then raw_display=1; fi") && detect.Contains("echo \"DETECT physical_display=$physical_display\""), "检测使用内核 DRM 连接器状态，排除回写连接器并追加独立字段");
+            Check(detect.Contains("raw_display=0") && detect.Contains("physical_display=$raw_display") && detect.Contains("if [ \"$raw_display\" = 1 ] && [ \"$xorg_state\" != \"managed\" ] && [ \"$monitors_xml\" != \"managed\" ]; then"), "保留原厂布局的物理连接基线，仅对非受管布局核实 RandR 状态");
+            Check(detect.Contains("outputs=\"$(DISPLAY=:0 XAUTHORITY=\"$runtime/gdm/Xauthority\" timeout 5 xrandr --query 2>/dev/null)\"") && detect.Contains("if [ \"$query_rc\" = 0 ]; then") && detect.Contains("grep -Eq '^[^[:space:]].* connected( primary)?[[:space:]]'"), "成功的 RandR 查询消除热拔除残留；查询失败或受管布局仍保守保留内核状态");
             string restore = HeadlessGnome42Scripts.BuildRestoreDisplay(1000);
             Check(!restore.Contains('@') && !restore.Contains('\r') && restore.StartsWith("#!/bin/bash\n", StringComparison.Ordinal), "显示恢复脚本无未替换占位符或 CRLF");
             Check(restore.Contains("[ \"$(id -u)\" = 0 ] || exit 70") && restore.Contains("uid=1000") && restore.Contains("actual_uid") && restore.Contains("[ -d \"$home\" ] && [ ! -L \"$home\" ]"), "只由 root 为已核实的桌面用户恢复，拒绝链接主目录");

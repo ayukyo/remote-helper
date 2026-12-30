@@ -1,1 +1,1 @@
-Remote Helper v1.15.4 — Windows/Linux remote desktop workbench: standard RDP, SSH/SFTP transfer and archives, read-only device info, RK3576 USB ADB/VNC preview without admin, and on-demand Ubuntu desktop preparation with Orin NX/Nano headless recovery and physical HDMI restoration.
+Remote Helper v1.15.5 — Windows/Linux remote desktop workbench: standard RDP, SSH/SFTP transfer and archives, read-only device info, RK3576 USB ADB/VNC preview without admin, and on-demand Ubuntu desktop preparation with Orin NX/Nano headless recovery and physical HDMI restoration.

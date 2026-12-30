@@ -25,7 +25,7 @@
 
 ## 快速开始
 
-当前版本 **1.15.4**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版修复 Orin NX / Nano 接入实体显示器后仍停留在虚拟输出的问题：自动准备会恢复先前由本工具写入的原厂 Xorg 与显示布局，并重新确认实际桌面输出。
+当前版本 **1.15.5**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版修复 Orin NX / Nano 原厂显示布局下拔除 HDMI 后仍被误判为有实体屏的问题：热拔出后内核连接器可能残留 `connected`，但 Xorg 已没有可用输出。检测现区分内核原始状态与可用物理输出，对非受管布局用成功的 RandR 查询核实实际输出；这样无屏时可按已知基线恢复虚拟桌面，同时保留接入实体显示器时的受管布局恢复能力。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。

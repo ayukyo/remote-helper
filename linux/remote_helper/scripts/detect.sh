@@ -109,7 +109,7 @@ if command -v xrandr >/dev/null 2>&1 && [ -r "$runtime/gdm/Xauthority" ]; then
     *) monitor_count="$count" ;;
   esac
 fi
-physical_display=0
+raw_display=0
 for status in /sys/class/drm/card*-*/status; do
   [ -r "$status" ] || continue
   connector="${status%/status}"
@@ -117,8 +117,25 @@ for status in /sys/class/drm/card*-*/status; do
   case "$connector" in
     *-Writeback-*) continue ;;
   esac
-  if [ "$(cat "$status" 2>/dev/null)" = "connected" ]; then physical_display=1; fi
+  if [ "$(cat "$status" 2>/dev/null)" = "connected" ]; then raw_display=1; fi
 done
+# HDMI 热拔出后，内核连接器状态可能短暂保留 connected。原厂布局可直接以
+# Xorg 的 RandR 输出为准；仅受管布局会用固定虚拟输出遮住实体屏，需保留
+# 内核状态来识别应还原的实体显示器。两者都无法确认时才按原厂逻辑判为无屏。
+physical_display=$raw_display
+if [ "$raw_display" = 1 ] && [ "$xorg_state" != "managed" ] && [ "$monitors_xml" != "managed" ]; then
+  case "$monitor_count" in
+    ''|*[!0-9]*) ;;
+    *)
+      outputs="$(DISPLAY=:0 XAUTHORITY="$runtime/gdm/Xauthority" timeout 5 xrandr --query 2>/dev/null)"
+      query_rc=$?
+      if [ "$query_rc" = 0 ]; then
+        physical_display=0
+        if printf '%s' "$outputs" | grep -Eq '^[^[:space:]].* connected( primary)?[[:space:]]'; then physical_display=1; fi
+      fi
+      ;;
+  esac
+fi
 keyring_locked=-1
 if command -v busctl >/dev/null 2>&1; then
   # 先确认 Secret Service 已有所有者，避免体检本身提前激活一个空密钥环实例。
