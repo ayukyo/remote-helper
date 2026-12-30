@@ -406,7 +406,8 @@ class DesktopApp:
         if "error" in result:
             raise RuntimeError("打开内置 VNC 远程桌面窗口失败：" + str(result["error"])) from result["error"]
 
-    def _open_ssh_workspace(self, record: dict, password: str, private_key: str = "", key_passphrase: str = "") -> None:
+    def _open_ssh_workspace(self, record: dict, password: str, private_key: str = "", key_passphrase: str = "",
+                            jumps: list[dict] | None = None) -> None:
         """Create an independent terminal/SFTP window on the GTK thread."""
         from .ssh_workspace import PythonSshWorkspace, SshEventRelay, SshKeyStore
 
@@ -493,6 +494,7 @@ class DesktopApp:
                     pick_folder=self._choose_ssh_folder,
                     key_store=SshKeyStore(self.backend.data_dir) if self.backend is not None else None,
                     private_key=private_key, key_passphrase=key_passphrase,
+                    jumps=jumps,
                 )
                 entry["session"] = session
 

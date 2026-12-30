@@ -289,6 +289,91 @@ class SshWorkspaceTests(unittest.TestCase):
         self.assertEqual((session._password, session._private_key, session._key_passphrase), ("", "", ""))
         session.close()
 
+    def test_jump_chain_uses_ordered_direct_tcpip_and_closes_tunnels(self):
+        class Channel:
+            def __init__(self, destination):
+                self.destination = destination
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+                self.destination = None
+
+        class Transport:
+            def __init__(self):
+                self.opened = []
+                self.channels = []
+
+            def open_channel(self, kind, destination, source, timeout=None):
+                self.opened.append((kind, destination, source, timeout))
+                channel = Channel(destination)
+                self.channels.append(channel)
+                return channel
+
+        class JumpClient(FakeClient):
+            def __init__(self, middleware, fingerprint):
+                super().__init__(middleware)
+                self.transport = Transport()
+                self.fingerprint = fingerprint
+                self.failed = False
+
+            def connect(self, **kwargs):
+                if self.failed:
+                    raise RuntimeError("simulated authentication failure")
+                super().connect(**kwargs)
+                self._rh_policy.missing_host_key(self, kwargs["hostname"], SimpleNamespace(asbytes=lambda: self.fingerprint))
+
+            def get_transport(self):
+                return None if self.closed else self.transport
+
+        first = JumpClient(self.sftp, b"first-jump-key")
+        second = JumpClient(self.sftp, b"second-jump-key")
+        target = FakeClient(self.sftp)
+        clients = [first, second, target]
+        accepted = []
+        jumps = [
+            {"label": "entry", "host": "10.9.150.41", "port": 22, "username": "edge", "password": "edge-password",
+             "acceptHostKey": lambda fp, index=0: accepted.append((index, fp))},
+            {"label": "lab", "host": "10.9.150.42", "port": 2222, "username": "labuser", "password": "lab-password",
+             "acceptHostKey": lambda fp, index=1: accepted.append((index, fp))},
+        ]
+        session = PythonSshWorkspace("10.9.150.47", "orbbec", "target-password", self.data, self.emit,
+                                     client_factory=lambda: clients.pop(0), jumps=jumps)
+        session._connect()
+        self.assertEqual(first.connected["hostname"], "10.9.150.41")
+        self.assertEqual(first.connected["password"], "edge-password")
+        self.assertNotIn("sock", first.connected)
+        self.assertEqual(first.transport.opened[0][:3], ("direct-tcpip", ("10.9.150.42", 2222), ("127.0.0.1", 0)))
+        self.assertEqual(second.connected["sock"], first.transport.channels[0])
+        self.assertEqual(second.connected["password"], "lab-password")
+        self.assertEqual(second.transport.opened[0][:3], ("direct-tcpip", ("10.9.150.47", 22), ("127.0.0.1", 0)))
+        self.assertEqual(target.connected["sock"], second.transport.channels[0])
+        self.assertEqual(target.connected["password"], "target-password")
+        self.assertEqual([item[0] for item in accepted], [0, 1])
+        self.assertTrue(all(item[1].startswith("SHA256:") for item in accepted))
+        self.assertEqual(session._jumps, [])
+        self.assertEqual(session._password, "")
+        session.close()
+        self.assertTrue(target.closed and first.closed and second.closed)
+        self.assertTrue(all(channel.closed for channel in (first.transport.channels[0], second.transport.channels[0])))
+
+        first = JumpClient(self.sftp, b"first-jump-key")
+        second = JumpClient(self.sftp, b"second-jump-key")
+        second.failed = True
+        clients[:] = [first, second]
+        failing = PythonSshWorkspace("10.9.150.47", "orbbec", "target-password", self.data, self.emit,
+                                     client_factory=lambda: clients.pop(0), jumps=[
+                                         {"label": "entry", "host": "10.9.150.41", "username": "edge", "password": "edge-password"},
+                                         {"label": "lab", "host": "10.9.150.42", "port": 2222, "username": "labuser", "password": "lab-password"},
+                                     ])
+        with self.assertRaises(SshWorkspaceError) as caught:
+            failing._connect()
+        self.assertEqual(caught.exception.code, "SSH_JUMP_FAILED")
+        self.assertIn("lab", str(caught.exception))
+        self.assertNotIn("lab-password", str(caught.exception))
+        self.assertTrue(first.closed and second.closed and first.transport.channels[0].closed)
+        self.assertEqual(failing._jumps, [])
+
     def test_handle_replies_and_validates_request_ids(self):
         session = self.make()
         session._connect()

@@ -37,8 +37,14 @@ internal sealed class Record
     [JsonPropertyName("sshHostKey")] public string? SshHostKey { get; set; }
     [JsonPropertyName("sshPrivateKeyProtected")] public string? SshPrivateKeyProtected { get; set; }
     [JsonPropertyName("sshKeyPassphraseProtected")] public string? SshKeyPassphraseProtected { get; set; }
+    [JsonPropertyName("sshJumpHostIds")] public List<string> SshJumpHostIds { get; set; } = new();
 
-    public Record Clone() => (Record)MemberwiseClone();
+    public Record Clone()
+    {
+        var copy = (Record)MemberwiseClone();
+        copy.SshJumpHostIds = new List<string>(SshJumpHostIds ?? new List<string>());
+        return copy;
+    }
 }
 
 internal sealed class VaultState
@@ -77,7 +83,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.17.0";
+    public const string AppVersion = "1.18.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -331,6 +337,24 @@ public sealed class Backend
         };
     }
 
+    private static List<string> GetStringList(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out JsonElement el) || el.ValueKind == JsonValueKind.Null) return new List<string>();
+        if (el.ValueKind != JsonValueKind.Array) throw new ArgumentException("SSH 跳板机列表格式不正确。");
+        var values = new List<string>();
+        foreach (JsonElement item in el.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) throw new ArgumentException("SSH 跳板机列表格式不正确。");
+            string id = (item.GetString() ?? "").Trim();
+            if (id.Length == 0 || id.Length > 80) throw new ArgumentException("SSH 跳板机标识格式不正确。");
+            values.Add(id);
+        }
+        if (values.Count > 8) throw new ArgumentException("SSH 跳板机最多支持 8 台。");
+        if (values.Distinct(StringComparer.Ordinal).Count() != values.Count)
+            throw new ArgumentException("同一个连接不能重复设为 SSH 跳板机。");
+        return values;
+    }
+
     private static ArgumentException InvalidPort() => new("端口必须是 1–65535 的整数。");
 
     private static int ParsePort(JsonElement el)
@@ -370,6 +394,14 @@ public sealed class Backend
             throw new ArgumentException("使用 SSH 私钥前，请填写设备登录用户名。");
         if (string.IsNullOrEmpty(record.SshPrivateKeyProtected) && !string.IsNullOrEmpty(record.SshKeyPassphraseProtected))
             throw new ArgumentException("SSH 私钥口令需要同时提供私钥。");
+        if (record.Kind == AdbVncKind && (record.SshJumpHostIds?.Count ?? 0) > 0)
+            throw new ArgumentException("USB ADB 远程连接不支持 SSH 跳板机。");
+        string[] jumpIds = record.SshJumpHostIds?.ToArray() ?? Array.Empty<string>();
+        if (jumpIds.Length > 8) throw new ArgumentException("SSH 跳板机最多支持 8 台。");
+        if (jumpIds.Any(string.IsNullOrWhiteSpace) || jumpIds.Any(id => id.Length > 80))
+            throw new ArgumentException("SSH 跳板机标识格式不正确。");
+        if (jumpIds.Distinct(StringComparer.Ordinal).Count() != jumpIds.Length)
+            throw new ArgumentException("SSH 跳板机列表包含重复的连接。");
     }
 
     private static void AssertAutoPrepare(Record record, bool hasPassword)
@@ -449,6 +481,7 @@ public sealed class Backend
             AutoPrepare = kind == AdbVncKind ? false : GetBool(data, "autoPrepare", false),
             SshPrivateKeyProtected = sshPrivateKey.Length > 0 ? ProtectSecret(sshPrivateKey) : null,
             SshKeyPassphraseProtected = sshKeyPassphrase.Length > 0 ? ProtectSecret(sshKeyPassphrase) : null,
+            SshJumpHostIds = GetStringList(data, "sshJumpHostIds"),
         };
         AssertRecordFields(record);
         AssertAutoPreparePassword(record, password);
@@ -462,6 +495,7 @@ public sealed class Backend
         var record = NewRecordFromData(data, NowMs(), null);
         if (!string.IsNullOrEmpty(aliasOverride)) { record.Alias = aliasOverride; AssertRecordFields(record); }
         AssertUnique(record);
+        AssertSshJumpHosts(record);
         _state.Records.Add(record);
         SaveState(_state);
         return record;
@@ -500,6 +534,7 @@ public sealed class Backend
         }
         if (patch.TryGetProperty("pinned", out _)) candidate.Pinned = GetBool(patch, "pinned", false);
         if (patch.TryGetProperty("autoPrepare", out _)) candidate.AutoPrepare = GetBool(patch, "autoPrepare", false);
+        if (patch.TryGetProperty("sshJumpHostIds", out _)) candidate.SshJumpHostIds = GetStringList(patch, "sshJumpHostIds");
         candidate.Alias = candidate.Alias.Trim();
         candidate.Host = candidate.Host.Trim();
         candidate.Username = candidate.Username.Trim();
@@ -557,6 +592,12 @@ public sealed class Backend
         AssertRecordFields(candidate);
         AssertAutoPrepare(candidate, !string.IsNullOrEmpty(candidate.PasswordProtected));
         AssertUnique(candidate, id);
+        AssertSshJumpHosts(candidate);
+        Record? dependent = _state.Records.FirstOrDefault(r => !string.Equals(r.Id, id, StringComparison.Ordinal)
+            && (r.SshJumpHostIds?.Contains(id) ?? false));
+        if (dependent is not null && (candidate.Kind != RdpKind || string.IsNullOrWhiteSpace(candidate.Username)
+            || (string.IsNullOrEmpty(candidate.PasswordProtected) && string.IsNullOrEmpty(candidate.SshPrivateKeyProtected))))
+            throw new ArgumentException("该连接正用作“" + dependent.Alias + "”的 SSH 跳板机，不能移除其用户名或全部登录凭据。");
         bool endpointChanged = !string.Equals(candidate.Host, original.Host, StringComparison.Ordinal) || candidate.Port != original.Port;
         if (!string.Equals(candidate.Host, original.Host, StringComparison.Ordinal)) candidate.SshHostKey = null;
         if (original.CredentialDeployed && (passwordChanged || endpointChanged))
@@ -575,6 +616,10 @@ public sealed class Backend
     {
         if (HasActivePrepare(id)) throw new ArgumentException("该连接正在准备远程桌面，请等待完成后再删除。");
         Record? record = Find(id) ?? throw new KeyNotFoundException("找不到这条连接。");
+        Record? dependent = _state.Records.FirstOrDefault(r => !string.Equals(r.Id, id, StringComparison.Ordinal)
+            && (r.SshJumpHostIds?.Contains(id) ?? false));
+        if (dependent is not null)
+            throw new ArgumentException("该连接正用作“" + dependent.Alias + "”的 SSH 跳板机，请先调整相关连接的跳板机设置。");
         if (record.CredentialDeployed)
         {
             TryCleanup(_credentialCleaner, record.CredentialTarget);
@@ -585,6 +630,22 @@ public sealed class Backend
         _state.Records.Remove(record);
         SaveState(_state);
         return record;
+    }
+
+    private void AssertSshJumpHosts(Record record)
+    {
+        AssertRecordFields(record);
+        if (record.Kind != RdpKind || record.SshJumpHostIds.Count == 0) return;
+        if (record.SshJumpHostIds.Contains(record.Id, StringComparer.Ordinal))
+            throw new ArgumentException("不能把当前连接本身设为 SSH 跳板机。");
+        foreach (string id in record.SshJumpHostIds)
+        {
+            Record? jump = Find(id);
+            if (jump is null) throw new ArgumentException("所选 SSH 跳板机连接不存在，请重新选择。");
+            if (jump.Kind != RdpKind) throw new ArgumentException("SSH 跳板机必须是已保存的远程桌面连接。");
+            if (string.IsNullOrWhiteSpace(jump.Username) || (string.IsNullOrEmpty(jump.PasswordProtected) && string.IsNullOrEmpty(jump.SshPrivateKeyProtected)))
+                throw new ArgumentException("跳板机“" + jump.Alias + "”缺少可用的用户名和登录凭据。");
+        }
     }
 
     private Record RestoreRecord(string id)
@@ -903,6 +964,7 @@ public sealed class Backend
         ["group"] = r.Group, ["pinned"] = r.Pinned, ["lastConnectedAt"] = r.LastConnectedAt, ["useCount"] = r.UseCount,
         ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected), ["autoPrepare"] = r.AutoPrepare,
         ["hasSshKey"] = !string.IsNullOrEmpty(r.SshPrivateKeyProtected), ["hasSshKeyPassphrase"] = !string.IsNullOrEmpty(r.SshKeyPassphraseProtected),
+        ["sshJumpHostIds"] = (r.SshJumpHostIds ?? new List<string>()).ToArray(),
     };
 
     private static void ValidateSshPrivateKey(string privateKey, string keyPassphrase)
@@ -1088,6 +1150,7 @@ public sealed class Backend
             string sessionPrivateKey = "";
             string sessionKeyPassphrase = "";
             string sessionId = "";
+            List<SshWorkspaceHop> sessionJumps = new();
             try
             {
                 lock (_gate)
@@ -1102,12 +1165,41 @@ public sealed class Backend
                     if (string.IsNullOrWhiteSpace(found.Username)
                         || (string.IsNullOrEmpty(found.PasswordProtected) && string.IsNullOrEmpty(found.SshPrivateKeyProtected)))
                         return Error(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。");
+                    if ((found.SshJumpHostIds ?? new List<string>()).Count > 0)
+                        return Error(409, "SSH_JUMP_UNSUPPORTED", "Windows 客户端暂不支持 SSH 跳板机，请使用 Linux 客户端，或先从连接中移除跳板机后直连目标设备。");
                     sessionRecord = found.Clone();
                     if (!string.IsNullOrEmpty(found.PasswordProtected)) sessionPassword = UnprotectSecret(found.PasswordProtected);
                     if (!string.IsNullOrEmpty(found.SshPrivateKeyProtected))
                     {
                         sessionPrivateKey = UnprotectSecret(found.SshPrivateKeyProtected);
                         if (!string.IsNullOrEmpty(found.SshKeyPassphraseProtected)) sessionKeyPassphrase = UnprotectSecret(found.SshKeyPassphraseProtected);
+                    }
+                    foreach (string jumpId in found.SshJumpHostIds ?? new List<string>())
+                    {
+                        Record? jump = Find(jumpId);
+                        if (jump is null || jump.Kind != RdpKind || string.Equals(jump.Id, found.Id, StringComparison.Ordinal)
+                            || string.IsNullOrWhiteSpace(jump.Username)
+                            || (string.IsNullOrEmpty(jump.PasswordProtected) && string.IsNullOrEmpty(jump.SshPrivateKeyProtected)))
+                        {
+                            rejected = Error(409, "SSH_JUMP_UNAVAILABLE", "SSH 跳板机连接不可用，请检查其地址、用户名和登录凭据。");
+                            return rejected;
+                        }
+                        string jumpPassword = string.IsNullOrEmpty(jump.PasswordProtected) ? "" : UnprotectSecret(jump.PasswordProtected);
+                        string jumpKey = string.IsNullOrEmpty(jump.SshPrivateKeyProtected) ? "" : UnprotectSecret(jump.SshPrivateKeyProtected);
+                        string jumpPassphrase = string.IsNullOrEmpty(jump.SshKeyPassphraseProtected) ? "" : UnprotectSecret(jump.SshKeyPassphraseProtected);
+                        string jumpHost = jump.Host;
+                        string jumpPin = jump.SshHostKey ?? "";
+                        sessionJumps.Add(new SshWorkspaceHop
+                        {
+                            Host = jumpHost,
+                            Username = jump.Username,
+                            Password = jumpPassword,
+                            PrivateKey = jumpKey,
+                            KeyPassphrase = jumpPassphrase,
+                            HostKey = jumpPin,
+                            Label = jump.Alias,
+                            AcceptHostKey = fp => AcceptHostKey(jumpId, jumpHost, fp),
+                        });
                     }
                 }
             }
@@ -1117,11 +1209,12 @@ public sealed class Backend
             }
             try
             {
-                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase,
+                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase, sessionJumps,
                     fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
                 sessionPassword = "";
                 sessionPrivateKey = "";
                 sessionKeyPassphrase = "";
+                sessionJumps.Clear();
                 Log("POST /api/records/" + sessionId + "/ssh-workspace -> 200");
                 return Json(200, new { ok = true });
             }
@@ -1130,6 +1223,10 @@ public sealed class Backend
                 int status = ex.Code.StartsWith("SSH_", StringComparison.Ordinal) ? 502 : 409;
                 Log("POST /api/records/" + sessionId + "/ssh-workspace failed code=" + ex.Code);
                 return Error(status, ex.Code, ex.Message);
+            }
+            catch (CredentialUnavailableException ex)
+            {
+                return Error(503, "CREDENTIAL_UNAVAILABLE", ex.Message);
             }
             catch (Exception ex)
             {

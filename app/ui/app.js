@@ -155,7 +155,9 @@
     primaryBtn: $('primary-btn'), cancelBtn: $('cancel-btn'), dlgClose: $('dlg-close'),
     clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password'), fAutoPrepare: $('f-auto-prepare'),
     sshKeyBox: $('ssh-key-box'), fSshKey: $('f-ssh-key'), fSshKeyPassphrase: $('f-ssh-key-passphrase'),
-    clearSshKeyRow: $('clear-ssh-key-row'), clearSshKey: $('f-clear-ssh-key'), sshKeyHint: $('ssh-key-hint'),
+    clearSshKeyRow: $('clear-ssh-key-row'), clearSshKey: $('f-clear-ssh-key'), sshKeyHint: $('ssh-key-hint'), sshKeyHeading: $('ssh-key-heading'),
+    sshJumpBox: $('ssh-jump-box'), sshJumpSelect: $('f-ssh-jump-select'), addSshJump: $('add-ssh-jump'),
+    sshJumpList: $('ssh-jump-list'), sshJumpHint: $('ssh-jump-hint'),
     kindRdp: $('kind-rdp'), kindAdb: $('kind-adb-vnc'), kindHint: $('kind-hint'),
     fAddressLabel: $('f-address-label'), fAliasLabel: $('f-alias-label'), fPortLabel: $('f-port-label'),
     credRow: $('cred-row'), autoPrepareBox: $('auto-prepare-box'), privacyBox: $('privacy-box'),
@@ -1539,6 +1541,8 @@
     els.kindAdb.disabled = !!locked;
     els.credRow.hidden = vnc;
     els.sshKeyBox.hidden = vnc;
+    els.sshKeyHeading.textContent = nativePlatform.linux ? 'SSH 密钥与跳板机' : 'SSH 密钥登录';
+    els.sshJumpBox.hidden = vnc || !nativePlatform.linux;
     els.autoPrepareBox.hidden = vnc;
     els.privacyBox.hidden = vnc;
     if (vnc) { els.clearPwRow.classList.remove('show'); els.clearSshKeyRow.classList.remove('show'); }
@@ -1619,6 +1623,76 @@
     els.primaryLabel.textContent = busy ? '处理中…' : els.primaryLabel.dataset.idle || '保存';
   }
 
+  function renderSshJumps() {
+    const form = state.form;
+    if (!form) return;
+    if (!nativePlatform.linux) {
+      els.sshJumpList.replaceChildren();
+      return;
+    }
+    const ids = Array.isArray(form.sshJumpHostIds) ? form.sshJumpHostIds : [];
+    const candidates = state.records.filter(r => r.kind !== 'adb-vnc' && r.id !== form.recordId
+      && !ids.includes(r.id) && r.username && (r.hasPassword || r.hasSshKey));
+    els.sshJumpSelect.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = candidates.length ? '选择已保存的连接…' : '没有可添加的已保存连接';
+    els.sshJumpSelect.append(placeholder);
+    for (const record of candidates) {
+      const option = document.createElement('option');
+      option.value = record.id;
+      option.textContent = record.alias + ' · ' + record.username + '@' + hostForDisplay(record.host) + ':' + record.port;
+      option.setAttribute('data-no-translate', '');
+      els.sshJumpSelect.append(option);
+    }
+    els.sshJumpSelect.disabled = !candidates.length || ids.length >= 8;
+    els.addSshJump.disabled = els.sshJumpSelect.disabled;
+    els.sshJumpHint.textContent = ids.length ? ids.length + ' 台 · 按顺序' : '可选 · 按顺序';
+    els.sshJumpList.replaceChildren();
+    ids.forEach((id, index) => {
+      const record = getRecord(id);
+      const item = document.createElement('li');
+      item.className = 'ssh-jump-item';
+      const order = document.createElement('span');
+      order.className = 'ssh-jump-order';
+      order.textContent = String(index + 1);
+      const name = document.createElement('span');
+      name.className = 'ssh-jump-name';
+      name.setAttribute('data-no-translate', '');
+      name.append(document.createTextNode(record ? record.alias : id));
+      const detail = document.createElement('small');
+      detail.textContent = record ? record.username + '@' + hostForDisplay(record.host) : '记录不可用';
+      name.append(detail);
+      const actions = document.createElement('span');
+      actions.className = 'ssh-jump-actions';
+      const addButton = (label, text, disabled, action) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ssh-jump-btn';
+        button.textContent = text;
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.disabled = disabled;
+        button.addEventListener('click', action);
+        actions.append(button);
+      };
+      addButton('上移跳板机', '↑', index === 0, () => {
+        [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]];
+        renderSshJumps();
+      });
+      addButton('下移跳板机', '↓', index === ids.length - 1, () => {
+        [ids[index + 1], ids[index]] = [ids[index], ids[index + 1]];
+        renderSshJumps();
+      });
+      addButton('移除跳板机', '×', false, () => {
+        ids.splice(index, 1);
+        renderSshJumps();
+      });
+      item.append(order, name, actions);
+      els.sshJumpList.append(item);
+    });
+  }
+
   function openForm(opts) {
     if (!state.ready || state.fatal || state.busy) return;
     const mode = opts.mode || 'add';
@@ -1626,7 +1700,7 @@
     const rec = recordId ? getRecord(recordId) : null;
     if (mode === 'edit' && !rec) return;
     const initialKind = mode === 'edit' && rec ? (isVncRecord(rec) ? 'adb-vnc' : 'rdp') : (opts.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp');
-    state.form = { mode: mode, recordId: recordId, kind: initialKind };
+    state.form = { mode: mode, recordId: recordId, kind: initialKind, sshJumpHostIds: mode === 'edit' && rec && Array.isArray(rec.sshJumpHostIds) ? rec.sshJumpHostIds.slice() : [] };
     // 每次打开都是独立表单：不沿用上次展开的帮助说明或滚动位置。
     els.form.querySelectorAll('details').forEach(details => { details.open = false; });
     els.form.scrollTop = 0;
@@ -1645,6 +1719,7 @@
     els.clearSshKey.checked = false;
     els.clearSshKeyRow.classList.remove('show');
     els.sshKeyHint.textContent = '可选';
+    renderSshJumps();
     els.fAutoPrepare.checked = false;
     setFormKind(initialKind, mode === 'edit');
     if (mode === 'edit' && rec) {
@@ -1754,6 +1829,8 @@
     const sshKeyFile = vnc ? null : (els.fSshKey.files && els.fSshKey.files[0]);
     const sshKeyPassphrase = vnc ? '' : els.fSshKeyPassphrase.value;
     const clearSshKey = vnc ? false : els.clearSshKey.checked;
+    const jumpEditable = !vnc && nativePlatform.linux;
+    const sshJumpHostIds = jumpEditable && state.form && Array.isArray(state.form.sshJumpHostIds) ? state.form.sshJumpHostIds.slice() : [];
     if (!vnc) {
       if (sshKeyPassphrase.length > 1024) { els.formErr.textContent = 'SSH 私钥口令过长'; els.fSshKeyPassphrase.focus(); return; }
       if (sshKeyFile && sshKeyFile.size > 65536) { els.formErr.textContent = 'SSH 私钥文件不能超过 64 KiB'; els.fSshKey.focus(); return; }
@@ -1806,6 +1883,7 @@
           ? { alias: alias || parsed.host, host: parsed.host, port: port }
           : { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare };
         if (!vnc) {
+          if (jumpEditable) patch.sshJumpHostIds = sshJumpHostIds;
           if (password) patch.password = password;
           else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
           if (sshKeyFile) { patch.sshPrivateKey = sshPrivateKey; patch.sshKeyPassphrase = sshKeyPassphrase; }
@@ -1820,6 +1898,7 @@
         simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub" data-no-translate>' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
       } else {
         const body = { alias: alias || parsed.host, host: parsed.host, port: port, kind: kind, username: username, password: password, group: '未分组', autoPrepare: autoPrepare };
+        if (jumpEditable) body.sshJumpHostIds = sshJumpHostIds;
         if (sshKeyFile) { body.sshPrivateKey = sshPrivateKey; body.sshKeyPassphrase = sshKeyPassphrase; }
         const data = await api('POST', '/api/records', body);
         saved = data.record;
@@ -1881,6 +1960,13 @@
   els.kindRdp.addEventListener('click', () => switchFormKind('rdp'));
   els.kindAdb.addEventListener('click', () => switchFormKind('adb-vnc'));
   els.fAddress.addEventListener('input', () => parsePreview({ sync: true }));
+  els.addSshJump.addEventListener('click', () => {
+    const form = state.form;
+    const id = els.sshJumpSelect.value;
+    if (!form || !id || form.sshJumpHostIds.includes(id) || form.sshJumpHostIds.length >= 8) return;
+    form.sshJumpHostIds.push(id);
+    renderSshJumps();
+  });
   els.peek.addEventListener('click', () => {
     const show = els.fPassword.type === 'password';
     els.fPassword.type = show ? 'text' : 'password';

@@ -111,14 +111,20 @@ class SshEventRelay:
             self._pending.clear()
 
 
+_HOST_KEY_FROM_OWNER = object()
+
+
 class _PinPolicy:
-    def __init__(self, owner: "PythonSshWorkspace", client: Any):
+    def __init__(self, owner: "PythonSshWorkspace", client: Any, *, host: str | None = None,
+                 known: Any = _HOST_KEY_FROM_OWNER):
         self.owner = owner
         self.client = client
+        self.host = host or owner.host
+        self.known = known
 
     def missing_host_key(self, _client: Any, _hostname: str, key: Any) -> None:
         fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode("ascii").rstrip("=")
-        known = self.owner.host_keys.get(self.owner.host)
+        known = self.owner.host_keys.get(self.host) if self.known is _HOST_KEY_FROM_OWNER else self.known
         if known is not None and not hmac.compare_digest(str(known), fingerprint):
             raise SshWorkspaceError("SSH_HOST_KEY_CHANGED", "设备 SSH 主机指纹已变化，连接被拒绝。")
         if known is None:
@@ -173,12 +179,14 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                   pick_download: Callable[[str], str | None] | None = None,
                   pick_folder: Callable[[str], str | None] | None = None,
                   key_store: SshKeyStore | None = None, client_factory: Any = None,
-                  private_key: str = "", key_passphrase: str = ""):
+                  private_key: str = "", key_passphrase: str = "",
+                  jumps: list[dict[str, Any]] | None = None):
         self.host = host.strip("[]")
         self.username = username.strip()
         self._password = password
         self._private_key = private_key
         self._key_passphrase = key_passphrase
+        self._jumps = [dict(hop) for hop in (jumps or [])]
         self.emit = emit
         self.log = log or (lambda _message: None)
         self.pick_upload = pick_upload or (lambda: [])
@@ -190,6 +198,8 @@ class PythonSshWorkspace(ArchiveJobsMixin):
         self._gate = threading.RLock()
         self._closed = False
         self._client: Any = None
+        self._jump_clients: list[Any] = []
+        self._jump_channels: list[Any] = []
         self._shell: Any = None
         self._sftp: Any = None
         self.home = "/"
@@ -215,12 +225,75 @@ class PythonSshWorkspace(ArchiveJobsMixin):
             self._emit_failure(exc, "connect")
 
     def _connect(self) -> None:
+        jump_clients: list[Any] = []
+        jump_channels: list[Any] = []
+        client: Any = None
+        sftp: Any = None
+        owned = False
         try:
-            if self.client_factory is None:
+            for index, hop in enumerate(self._jumps):
+                jump_host = str(hop.get("host") or "").strip()
+                jump_user = str(hop.get("username") or "").strip()
+                jump_label = str(hop.get("label") or jump_host)
+                jump_client = self.client_factory() if self.client_factory is not None else None
+                if jump_client is None:
+                    import paramiko
+                    jump_client = paramiko.SSHClient()
+                jump_clients.append(jump_client)
+                jump_pin = str(hop.get("hostKey") or "")
+                policy = _PinPolicy(self, jump_client, host=jump_host, known=jump_pin or None)
+                if self.client_factory is None:
+                    jump_client.set_missing_host_key_policy(policy)
+                else:
+                    jump_client._rh_policy = policy
+                try:
+                    if not jump_host or not jump_user:
+                        raise SshWorkspaceError("SSH_JUMP_UNAVAILABLE", "SSH 跳板机缺少地址或用户名。")
+                    jump_key_material = str(hop.get("privateKey") or "")
+                    jump_key = (load_private_key(jump_key_material, str(hop.get("keyPassphrase") or ""))
+                                if jump_key_material else None)
+                    authentication = ({"pkey": jump_key, "password": None} if jump_key is not None
+                                      else {"password": str(hop.get("password") or "")})
+                    jump_args: dict[str, Any] = {
+                        "hostname": jump_host, "port": int(hop.get("port") or 22), "username": jump_user,
+                        **authentication, "timeout": 15, "banner_timeout": 15,
+                        "auth_timeout": 15, "look_for_keys": False, "allow_agent": False,
+                    }
+                    if jump_channels:
+                        jump_args["sock"] = jump_channels[-1]
+                    jump_client.connect(**jump_args)
+                except SshWorkspaceError:
+                    raise
+                except Exception as exc:
+                    name = type(exc).__name__
+                    if "BadHostKey" in name or "HostKeyChanged" in name:
+                        raise SshWorkspaceError("SSH_HOST_KEY_CHANGED", "SSH 跳板机主机指纹已变化，连接被拒绝。") from exc
+                    if "Authentication" in name:
+                        raise SshWorkspaceError("SSH_AUTH_FAILED", "SSH 跳板机登录失败，请检查其用户名以及密码或私钥。") from exc
+                    raise SshWorkspaceError("SSH_JUMP_FAILED", "无法连接 SSH 跳板机“" + jump_label + "”，请检查其地址、端口和网络。") from exc
+                new_fingerprint = getattr(jump_client, "_rh_new_fingerprint", "")
+                if new_fingerprint:
+                    try:
+                        hop.get("acceptHostKey", lambda _fp: None)(new_fingerprint)
+                    except Exception as exc:
+                        raise SshWorkspaceError("SSH_HOST_KEY_CHANGED", "无法保存 SSH 跳板机主机指纹，连接已取消。") from exc
+                transport = jump_client.get_transport()
+                if transport is None:
+                    raise SshWorkspaceError("SSH_JUMP_FAILED", "SSH 跳板机“" + jump_label + "”未建立可用隧道。")
+                next_hop = self._jumps[index + 1] if index + 1 < len(self._jumps) else {"host": self.host, "port": 22}
+                try:
+                    tunnel = transport.open_channel("direct-tcpip", (str(next_hop.get("host") or ""), int(next_hop.get("port") or 22)),
+                                                    ("127.0.0.1", 0), timeout=15)
+                except Exception as exc:
+                    raise SshWorkspaceError("SSH_JUMP_FAILED", "SSH 跳板机“" + jump_label + "”无法转发到下一跳，请检查路径与端口。") from exc
+                if tunnel is None:
+                    raise SshWorkspaceError("SSH_JUMP_FAILED", "SSH 跳板机“" + jump_label + "”未建立可用隧道。")
+                jump_channels.append(tunnel)
+
+            client = self.client_factory() if self.client_factory is not None else None
+            if client is None:
                 import paramiko
                 client = paramiko.SSHClient()
-            else:
-                client = self.client_factory()
             policy = _PinPolicy(self, client)
             if self.client_factory is None:
                 client.set_missing_host_key_policy(policy)
@@ -230,9 +303,14 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                 key = load_private_key(self._private_key, self._key_passphrase) if self._private_key else None
                 authentication = ({"pkey": key, "password": None} if key is not None
                                   else {"password": self._password})
-                client.connect(hostname=self.host, port=22, username=self.username,
-                               **authentication, timeout=15, banner_timeout=15,
-                               auth_timeout=15, look_for_keys=False, allow_agent=False)
+                connect_args: dict[str, Any] = {
+                    "hostname": self.host, "port": 22, "username": self.username,
+                    **authentication, "timeout": 15, "banner_timeout": 15,
+                    "auth_timeout": 15, "look_for_keys": False, "allow_agent": False,
+                }
+                if jump_channels:
+                    connect_args["sock"] = jump_channels[-1]
+                client.connect(**connect_args)
             except SshWorkspaceError:
                 raise
             except Exception as exc:
@@ -244,7 +322,6 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                 raise SshWorkspaceError("SSH_CONNECT_FAILED", "无法连接设备的 SSH 服务，请检查网络或稍后重试。") from exc
             fingerprint = getattr(client, "_rh_new_fingerprint", "")
             self.key_store.accept(self.host, fingerprint)
-            sftp = None
             try:
                 sftp = client.open_sftp()
             except Exception as exc:
@@ -252,13 +329,12 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                 self.log("SSH_SFTP_UNAVAILABLE host=%s type=%s" % (self.host, type(exc).__name__))
             with self._gate:
                 if self._closed:
-                    try:
-                        client.close()
-                    except Exception:
-                        pass
                     return
                 self._client = client
                 self._sftp = sftp
+                self._jump_clients = list(jump_clients)
+                self._jump_channels = list(jump_channels)
+                owned = True
                 if sftp is not None:
                     try:
                         self.home = posixpath.normpath(sftp.normalize("."))
@@ -268,8 +344,18 @@ class PythonSshWorkspace(ArchiveJobsMixin):
             self._private_key = ""
             self._key_passphrase = ""
             self.log("SSH_CONNECTED host=%s" % self.host)
-        except Exception:
-            raise
+        finally:
+            self._jumps = []
+            self._password = ""
+            self._private_key = ""
+            self._key_passphrase = ""
+            if not owned:
+                for resource in [sftp, client, *reversed(jump_channels), *reversed(jump_clients)]:
+                    if resource is not None:
+                        try:
+                            resource.close()
+                        except Exception:
+                            pass
 
     def close(self) -> None:
         with self._gate:
@@ -279,8 +365,10 @@ class PythonSshWorkspace(ArchiveJobsMixin):
             if self._cancel is not None:
                 self._cancel.set()
             shell, sftp, client = self._shell, self._sftp, self._client
+            jump_channels, jump_clients = self._jump_channels, self._jump_clients
             self._shell = self._sftp = self._client = None
-        for resource in (shell, sftp, client):
+            self._jump_channels, self._jump_clients = [], []
+        for resource in (shell, sftp, client, *reversed(jump_channels), *reversed(jump_clients)):
             if resource is not None:
                 try:
                     resource.close()

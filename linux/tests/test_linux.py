@@ -210,7 +210,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
         opened = []
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase: opened.append((record, password, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps: opened.append((record, password, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result), (200, {"ok": True}))
         self.assertEqual(len(opened), 1)
@@ -224,7 +224,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_UI_UNAVAILABLE"))
         self.assertEqual(opened, [])
 
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (500, "SSH_WORKSPACE_FAILED"))
         self.assertNotIn(secret, json.dumps(result))
@@ -239,7 +239,7 @@ class BackendTests(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase: opened.append((record, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps: opened.append((record, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
         status, created = self.request("POST", "/api/records", {
@@ -294,7 +294,7 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("BEGIN PRIVATE KEY", json.dumps(stored))
         self.assertNotIn("key phrase", json.dumps(stored))
         opened = []
-        self.backend.ssh_opener = lambda rec, password, private_key, key_passphrase: opened.append((rec, password, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda rec, password, private_key, key_passphrase, jumps: opened.append((rec, password, private_key, key_passphrase))
         status, opened_result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, opened_result), (200, {"ok": True}))
         self.assertEqual(len(opened), 1)
@@ -312,6 +312,64 @@ class BackendTests(unittest.TestCase):
         status, error = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, error["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
         self.assertNotIn(private_pem, self.backend.log_path.read_text(encoding="utf-8"))
+
+
+    def test_ssh_jump_hosts_validation_order_and_credentials(self):
+        def create(alias, host, username="orbbec", password="pw"):
+            body = {"alias": alias, "host": host, "username": username}
+            if password is not None:
+                body["password"] = password
+            status, data = self.request("POST", "/api/records", body)
+            self.assertEqual(status, 201, data)
+            return data["record"]["id"]
+
+        first = create("entry", "192.0.2.41", "edge", "edge-secret")
+        second = create("lab", "192.0.2.42", "labuser", "lab-secret")
+        target = create("target", "192.0.2.47", "orbbec", "target-secret")
+        status, data = self.request("PUT", f"/api/records/{target}", {"sshJumpHostIds": [first, second]})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["record"]["sshJumpHostIds"], [first, second])
+        records_path = Path(self.backend.data_dir) / "records.json"
+        disk = records_path.read_text(encoding="utf-8")
+        self.assertNotIn("edge-secret", disk)
+        self.assertNotIn("lab-secret", disk)
+
+        opened = []
+        self.backend.ssh_opener = lambda record, password, key, phrase, jumps: opened.append((record, password, key, phrase, jumps))
+        status, data = self.request("POST", f"/api/records/{target}/ssh-workspace")
+        self.assertEqual((status, data), (200, {"ok": True}))
+        session_record, password, _key, _phrase, jumps = opened.pop()
+        self.assertEqual(password, "target-secret")
+        self.assertEqual([hop["label"] for hop in jumps], ["entry", "lab"])
+        self.assertEqual([hop["host"] for hop in jumps], ["192.0.2.41", "192.0.2.42"])
+        self.assertEqual([hop["password"] for hop in jumps], ["edge-secret", "lab-secret"])
+        self.assertTrue(all(hop["hostKey"] == "" for hop in jumps))
+        jumps[0]["acceptHostKey"]("SHA256:entry-pin")
+        with self.assertRaises(ValueError):
+            jumps[0]["acceptHostKey"]("SHA256:changed")
+        status, data = self.request("POST", f"/api/records/{target}/ssh-workspace")
+        self.assertEqual(status, 200)
+        self.assertEqual(opened.pop()[4][0]["hostKey"], "SHA256:entry-pin")
+        logs = self.backend.log_path.read_text(encoding="utf-8")
+        self.assertNotIn("edge-secret", logs)
+        self.assertNotIn("lab-secret", logs)
+
+        orphan = create("no-login", "192.0.2.48", "orbbec", None)
+        for bad in ([target], [first, first], [orphan], ["missing" + "x" * 80], "bad"):
+            status, data = self.request("PUT", f"/api/records/{target}", {"sshJumpHostIds": bad})
+            self.assertEqual(status, 400, (bad, data))
+        status, data = self.request("DELETE", f"/api/records/{first}")
+        self.assertEqual((status, data["error"]["code"]), (400, "INVALID_ARGUMENT"))
+        self.assertIn("跳板机", data["error"]["message"])
+        for protected_patch in ({"password": ""}, {"username": ""}):
+            status, data = self.request("PUT", f"/api/records/{first}", protected_patch)
+            self.assertEqual(status, 400, (protected_patch, data))
+            self.assertIn("跳板机", data["error"]["message"])
+        status, data = self.request("PUT", f"/api/records/{target}", {"sshJumpHostIds": []})
+        self.assertEqual((status, data["record"]["sshJumpHostIds"]), (200, []))
+        for record_id in (first, second, orphan):
+            status, _ = self.request("DELETE", f"/api/records/{record_id}")
+            self.assertEqual(status, 200)
 
 
 class RdpTests(unittest.TestCase):

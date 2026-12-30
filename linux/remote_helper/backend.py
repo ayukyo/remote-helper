@@ -95,6 +95,7 @@ def public_record(record: dict[str, Any]) -> dict[str, Any]:
         "hasPassword": bool(record.get("secret")), "autoPrepare": bool(record.get("autoPrepare", False)),
         "hasSshKey": bool(record.get("sshPrivateKeyEncrypted")),
         "hasSshKeyPassphrase": bool(record.get("sshKeyPassphraseEncrypted")),
+        "sshJumpHostIds": list(record.get("sshJumpHostIds") or []),
     }
 
 
@@ -290,6 +291,8 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用密码，请留空。")
             if record.get("sshPrivateKeyEncrypted") or record.get("sshKeyPassphraseEncrypted"):
                 raise ValueError("USB ADB 远程连接不使用 SSH 私钥。")
+            if record.get("sshJumpHostIds"):
+                raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
             if record.get("autoPrepare"):
                 raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
         if record.get("sshPrivateKeyEncrypted") and not record.get("username", "").strip():
@@ -312,6 +315,44 @@ class Backend:
             load_private_key(private_key, passphrase)
         except SshWorkspaceError as exc:
             raise ValueError(str(exc)) from exc
+
+    @staticmethod
+    def _parse_ssh_jumps(value: Any) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("SSH 跳板机列表格式不正确。")
+        result: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("SSH 跳板机列表格式不正确。")
+            record_id = item.strip()
+            if not record_id or len(record_id) > 80:
+                raise ValueError("SSH 跳板机标识格式不正确。")
+            result.append(record_id)
+        if len(result) > 8:
+            raise ValueError("SSH 跳板机最多支持 8 台。")
+        return result
+
+    def _assert_ssh_jumps(self, record: dict[str, Any]) -> None:
+        jump_ids = record.get("sshJumpHostIds") or []
+        if record.get("kind", RDP_KIND) != RDP_KIND:
+            if jump_ids:
+                raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
+            return
+        if record["id"] in jump_ids:
+            raise ValueError("不能把当前连接本身设为 SSH 跳板机。")
+        if len(set(jump_ids)) != len(jump_ids):
+            raise ValueError("SSH 跳板机不能重复。")
+        for jump_id in jump_ids:
+            try:
+                jump = self._find(jump_id)
+            except BackendError as exc:
+                raise ValueError("找不到选定的 SSH 跳板机，请重新选择。") from exc
+            if (jump.get("kind", RDP_KIND) != RDP_KIND
+                    or not str(jump.get("username") or "").strip()
+                    or (not jump.get("secret") and not jump.get("sshPrivateKeyEncrypted"))):
+                raise ValueError("SSH 跳板机“" + str(jump.get("alias") or jump.get("host")) + "”不可用，请为它保存用户名及密码或私钥。")
 
     def _assert_auto_prepare(self, record: dict[str, Any]) -> None:
         if not record.get("autoPrepare"):
@@ -340,6 +381,7 @@ class Backend:
         username = self._text(data, "username").strip()
         ssh_key = self._text(data, "sshPrivateKey")
         ssh_passphrase = self._text(data, "sshKeyPassphrase")
+        ssh_jump_ids = self._parse_ssh_jumps(data.get("sshJumpHostIds"))
         auto_prepare = bool(data.get("autoPrepare", False))
         if len(password) > 1024:
             raise ValueError("密码过长。")
@@ -352,6 +394,8 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
             if ssh_key or ssh_passphrase:
                 raise ValueError("USB ADB 远程连接不需要 SSH 私钥。")
+            if ssh_jump_ids:
+                raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
         if ssh_key and not username:
             raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
         self._validate_ssh_key(ssh_key, ssh_passphrase)
@@ -365,6 +409,7 @@ class Backend:
             "createdAt": now_ms(), "secret": None, "autoPrepare": auto_prepare if kind == RDP_KIND else False,
             "sshPrivateKeyEncrypted": self.vault.protect(ssh_key) if ssh_key else None,
             "sshKeyPassphraseEncrypted": self.vault.protect(ssh_passphrase) if ssh_passphrase else None,
+            "sshJumpHostIds": ssh_jump_ids,
         }
         self._assert_fields(record)
         if password:
@@ -375,6 +420,7 @@ class Backend:
     def _add(self, data: dict[str, Any]) -> dict[str, Any]:
         record = self._new_record(data)
         self._assert_unique(record)
+        self._assert_ssh_jumps(record)
         self._state["records"].append(record)
         self._save()
         return record
@@ -407,8 +453,11 @@ class Backend:
             candidate["secret"] = None
             if any(self._text(patch, field) for field in ("sshPrivateKey", "sshKeyPassphrase")):
                 raise ValueError("USB ADB 远程连接不使用 SSH 私钥。")
+            if "sshJumpHostIds" in patch and self._parse_ssh_jumps(patch["sshJumpHostIds"]):
+                raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
             candidate["sshPrivateKeyEncrypted"] = None
             candidate["sshKeyPassphraseEncrypted"] = None
+            candidate["sshJumpHostIds"] = []
         else:
             for field in ("alias", "host", "username", "group"):
                 if field in patch:
@@ -446,6 +495,8 @@ class Backend:
                     ssh_key = self.vault.unprotect(record["sshPrivateKeyEncrypted"])
                     self._validate_ssh_key(ssh_key, ssh_passphrase)
                     candidate["sshKeyPassphraseEncrypted"] = self.vault.protect(ssh_passphrase) if ssh_passphrase else None
+            if "sshJumpHostIds" in patch:
+                candidate["sshJumpHostIds"] = self._parse_ssh_jumps(patch["sshJumpHostIds"])
         if not candidate["alias"]:
             candidate["alias"] = candidate["host"]
         if not candidate["group"]:
@@ -455,6 +506,15 @@ class Backend:
             candidate.pop("sshHostKey", None)
         self._assert_auto_prepare(candidate)
         self._assert_unique(candidate, exclude_id=record["id"])
+        self._assert_ssh_jumps(candidate)
+        used_as_jump = next((other for other in self._state["records"]
+                             if other["id"] != record_id and record_id in (other.get("sshJumpHostIds") or [])), None)
+        if used_as_jump is not None and (
+                candidate.get("kind", RDP_KIND) != RDP_KIND
+                or not str(candidate.get("username") or "").strip()
+                or (not candidate.get("secret") and not candidate.get("sshPrivateKeyEncrypted"))):
+            raise ValueError("该连接正用作“" + str(used_as_jump.get("alias") or used_as_jump.get("host"))
+                             + "”的 SSH 跳板机，不能移除其用户名或全部登录凭据。")
         index = self._state["records"].index(record)
         self._state["records"][index] = candidate
         self._save()
@@ -464,6 +524,9 @@ class Backend:
         if self._active_prepare(record_id):
             raise ValueError("该连接正在准备远程桌面，请等待完成后再删除。")
         record = self._find(record_id)
+        used_by = next((other for other in self._state["records"] if other["id"] != record_id and record_id in (other.get("sshJumpHostIds") or [])), None)
+        if used_by is not None:
+            raise ValueError("该连接正用作其他连接的 SSH 跳板机，请先调整“" + str(used_by.get("alias") or used_by.get("host")) + "”的跳板机设置。")
         self._state["records"].remove(record)
         self._save()
         return record
@@ -568,6 +631,21 @@ class Backend:
             return self.vault.unprotect(token)
         except VaultUnavailable as exc:
             raise BackendError(503, "CREDENTIAL_UNAVAILABLE", str(exc)) from exc
+
+    def _accept_ssh_jump_hostkey(self, record_id: str, host: str, fingerprint: str) -> None:
+        if not fingerprint:
+            raise ValueError("SSH 跳板机未提供主机指纹。")
+        with self._gate:
+            record = self._find(record_id)
+            if record.get("host") != host:
+                raise ValueError("SSH 跳板机地址已变化，请重新连接。")
+            existing = record.get("sshHostKey")
+            if not existing:
+                record["sshHostKey"] = fingerprint
+                self._save()
+                return
+            if not hmac.compare_digest(str(existing), fingerprint):
+                raise ValueError("SSH 跳板机主机指纹已变化，连接被拒绝。")
 
     @staticmethod
     def _parse_body(body: Any) -> dict[str, Any]:
@@ -837,11 +915,28 @@ class Backend:
                     password = self._optional_secret(record, "secret")
                     private_key = self._optional_secret(record, "sshPrivateKeyEncrypted")
                     key_passphrase = self._optional_secret(record, "sshKeyPassphraseEncrypted") if private_key else ""
+                    try:
+                        self._assert_ssh_jumps(record)
+                    except ValueError as exc:
+                        raise BackendError(409, "SSH_JUMP_UNAVAILABLE", str(exc)) from exc
+                    session_jumps = []
+                    for jump_id in record.get("sshJumpHostIds") or []:
+                        jump = self._find(jump_id)
+                        jump_key = self._optional_secret(jump, "sshPrivateKeyEncrypted")
+                        session_jumps.append({
+                            "label": str(jump.get("alias") or jump.get("host")),
+                            "host": jump["host"], "port": 22, "username": jump.get("username", ""),
+                            "password": self._optional_secret(jump, "secret"),
+                            "privateKey": jump_key,
+                            "keyPassphrase": self._optional_secret(jump, "sshKeyPassphraseEncrypted") if jump_key else "",
+                            "hostKey": jump.get("sshHostKey") or "",
+                            "acceptHostKey": lambda fp, rid=jump["id"], expected=jump["host"]: self._accept_ssh_jump_hostkey(rid, expected, fp),
+                        })
                     session_record = dict(record)
                 if self.ssh_opener is None:
                     raise BackendError(409, "SSH_UI_UNAVAILABLE", "当前客户端未启用 SSH 工作台。")
                 try:
-                    self.ssh_opener(session_record, password, private_key, key_passphrase)
+                    self.ssh_opener(session_record, password, private_key, key_passphrase, session_jumps)
                 except BackendError:
                     raise
                 except Exception as exc:

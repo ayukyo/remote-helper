@@ -207,7 +207,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/records') {
-      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, lastConnectedAt: null, createdAt: Date.now() };
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, sshJumpHostIds: Array.isArray(body.sshJumpHostIds) ? body.sshJumpHostIds.slice() : [], lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -253,6 +253,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
       ['alias', 'host', 'port', 'username', 'group', 'pinned', 'autoPrepare'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
+      if (Array.isArray(body.sshJumpHostIds)) record.sshJumpHostIds = body.sshJumpHostIds.slice();
       if (Object.prototype.hasOwnProperty.call(body, 'password')) record.hasPassword = body.password !== '';
       if (Object.prototype.hasOwnProperty.call(body, 'sshPrivateKey')) {
         record.hasSshKey = body.sshPrivateKey !== '';
@@ -989,6 +990,97 @@ async function main() {
     await ev(c, `document.querySelector('#kind-adb-vnc').click()`);
     assert.equal(await ev(c, `document.querySelector('#ssh-key-box').hidden`), true, 'RK 连接不显示不适用的 SSH 密钥字段');
     await click(c, '#cancel-btn');
+  });
+
+  await scenario('SSH 跳板机：只选可用已存连接，按顺序调整并随记录保存', async open => {
+    const c = await open({ platform: 'linux' });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    await setInput(c, '#f-address', 'target@192.0.2.70');
+    await setInput(c, '#f-password', 'target-ui-password');
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-box').open`), false, '跳板区默认收起');
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-box').open`), false, '展开高级登录后跳板区仍默认收起');
+    await ev(c, `document.querySelector('#ssh-jump-box > summary').click()`);
+    const candidateIds = await ev(c, `Array.from(document.querySelectorAll('#f-ssh-jump-select option')).map(o => o.value)`);
+    assert.deepEqual(candidateIds, ['', 'seed-orin-nx', 'seed-perception', 'seed-win-build', 'seed-usb-direct'], '只列出有凭据的其他 RDP 连接');
+    assert.match(await text(c, '#f-ssh-jump-select option:last-child'), /USB 直连备份机/);
+
+    await ev(c, `document.querySelector('#f-ssh-jump-select').value = 'seed-orin-nx'; document.querySelector('#add-ssh-jump').click()`);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-jump-list .ssh-jump-item')).map(li => li.querySelector('.ssh-jump-name').childNodes[0].nodeValue.trim())`), ['Orin NX · 工位'], '添加第一台跳板机');
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('#f-ssh-jump-select option')).some(o => o.value === 'seed-orin-nx')`), false, '已选跳板机不再出现在候选');
+    await ev(c, `document.querySelector('#f-ssh-jump-select').value = 'seed-perception'; document.querySelector('#add-ssh-jump').click()`);
+    assert.equal(await ev(c, `document.querySelectorAll('#ssh-jump-list .ssh-jump-item').length`), 2, '可添加第二台跳板机');
+    assert.match(await text(c, '#ssh-jump-hint'), /2 台 · 按顺序/);
+    await ev(c, `document.querySelector('#ssh-jump-list .ssh-jump-item:first-child button[title="下移跳板机"]').click()`);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-jump-list .ssh-jump-name')).map(n => n.childNodes[0].nodeValue.trim())`), ['感知算法机', 'Orin NX · 工位'], '下移按钮调整跳转顺序');
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-list .ssh-jump-item:first-child .ssh-jump-order').textContent`), '1', '顺序编号随调整更新');
+    await ev(c, `document.querySelector('#ssh-jump-list .ssh-jump-item:last-child button[title="上移跳板机"]').click()`);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-jump-list .ssh-jump-name')).map(n => n.childNodes[0].nodeValue.trim())`), ['Orin NX · 工位', '感知算法机'], '上移按钮调整跳转顺序');
+    await switchLanguage(c, 'en');
+    assert.match(await text(c, '#ssh-jump-box > summary'), /SSH jump hosts[\s\S]*2 jump hosts · in order/);
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-list .ssh-jump-item:first-child button[title="Move jump host down"]') !== null`), true, '跳板操作在英文界面有可读标题');
+    assert.deepEqual(await untranslated(c), [], '跳板机表单英文无遗漏');
+    await switchLanguage(c, 'zh');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'record with jump hosts saved');
+    const post = (await calls(c)).find(x => x.method === 'POST' && x.url === '/api/records');
+    assert.deepEqual(post.body.sshJumpHostIds, ['seed-orin-nx', 'seed-perception'], '按界面顺序只提交跳板机记录标识');
+    assert.equal(post.body.password, 'target-ui-password');
+    let record = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.deepEqual(record.sshJumpHostIds, ['seed-orin-nx', 'seed-perception']);
+
+    await waitMs(c, 60);
+    await click(c, '[data-action="edit"][data-id="new-1"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit saved jumps');
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').open || document.querySelector('#ssh-jump-box').open`), false, '再次编辑时跳板区随高级区默认收起');
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('#ssh-jump-list .ssh-jump-name')).map(n => n.childNodes[0].nodeValue.trim())`), ['Orin NX · 工位', '感知算法机'], '编辑时恢复保存的顺序');
+    await ev(c, `document.querySelector('#ssh-jump-list .ssh-jump-item:first-child button[title="移除跳板机"]').click()`);
+    await ev(c, `document.querySelector('#ssh-jump-list .ssh-jump-item:first-child button[title="移除跳板机"]').click()`);
+    assert.equal(await ev(c, `document.querySelectorAll('#ssh-jump-list .ssh-jump-item').length`), 0, '可逐一移除跳板机');
+    assert.match(await text(c, '#ssh-jump-hint'), /可选 · 按顺序/);
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'jumps cleared');
+    const put = (await calls(c)).filter(x => x.method === 'PUT').at(-1);
+    assert.deepEqual(put.body.sshJumpHostIds, [], '清空跳板机时显式提交空列表');
+    record = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.deepEqual(record.sshJumpHostIds, []);
+    await click(c, '#new-btn');
+    await ev(c, `document.querySelector('#kind-adb-vnc').click()`);
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-box').hidden`), true, 'RK 连接不显示跳板机设置');
+    await click(c, '#cancel-btn');
+  });
+
+  await scenario('SSH 跳板机：Windows 界面隐藏，编辑旧记录不会误清空或提交顺序', async open => {
+    const c = await open({ mockOptions: { records: [
+      { id: 'legacy-jumps', alias: '旧跨网记录', host: '192.0.2.71', port: 3389, username: 'ops', group: '实验室',
+        pinned: false, hasPassword: true, hasSshKey: false, sshJumpHostIds: ['seed-orin-nx'], lastConnectedAt: null, createdAt: 1 }
+    ] } });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 6`, 'cards with legacy jumps');
+    await click(c, '#new-btn');
+    await ev(c, "document.querySelector('#kind-rdp').click()");
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-box').hidden`), true, 'Windows 不展示尚未支持的跳板机设置');
+    await click(c, '#cancel-btn');
+    await ev(c, `document.querySelector('[data-action="edit"][data-id="legacy-jumps"]').click()`);
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'legacy record edit open');
+    assert.equal(await ev(c, `document.querySelector('#ssh-jump-box').hidden`), true, 'Windows 编辑带历史引用的记录仍隐藏跳板机设置');
+    await setInput(c, '#f-alias', '旧跨网记录 · 已修改');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'legacy record saved');
+    const put = (await calls(c)).filter(x => x.method === 'PUT').at(-1);
+    assert.equal(Object.prototype.hasOwnProperty.call(put.body, 'sshJumpHostIds'), false, 'Windows 保存编辑不提交跳板机字段');
+    const record = (await mockRecords(c)).find(r => r.id === 'legacy-jumps');
+    assert.deepEqual(record.sshJumpHostIds, ['seed-orin-nx'], '已有跳板机引用不会被 Windows 界面静默清空');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'new Windows record');
+    await setInput(c, '#f-address', 'plain@192.0.2.72');
+    await setInput(c, '#f-password', 'pw');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'new Windows record saved');
+    const post = (await calls(c)).filter(x => x.method === 'POST' && x.url === '/api/records').at(-1);
+    assert.equal(Object.prototype.hasOwnProperty.call(post.body, 'sshJumpHostIds'), false, 'Windows 新建记录不提交跳板机字段');
   });
 
   await scenario('自动准备：保存选项，先校验凭据与端口，再轮询到 RDP 启动成功', async open => {

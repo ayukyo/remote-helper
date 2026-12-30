@@ -344,6 +344,24 @@
   .ssh-key-clear.show { display: flex; }
   .ssh-key-clear input { accent-color: var(--blue); margin: 0; }
   .ssh-key-body .ssh-key-note { margin: 7px 0 0; font-size: 10.5px; color: #8491a2; }
+  .ssh-jump-details { margin-top: 8px; padding-top: 7px; border-top: 1px solid #e5ebf3; }
+  .ssh-jump-details > summary { display: flex; align-items: center; gap: 7px; width: fit-content; cursor: pointer; font-weight: 650; color: #4f5e71; border-radius: 4px; }
+  .ssh-jump-details > summary small { margin-left: 4px; font-size: 10.5px; font-weight: 500; color: #8593a4; }
+  .ssh-jump-add { display: flex; gap: 6px; margin-top: 8px; }
+  .ssh-jump-add select { flex: 1; min-width: 0; height: 30px; padding: 3px 8px; border: 1px solid #dce4ee; border-radius: 8px; background: #fff; color: #46576d; font: inherit; }
+  .ssh-jump-add select:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .ssh-jump-btn { height: 26px; padding: 0 8px; border: 1px solid #d5dfeb; border-radius: 7px; background: #fff; color: #4e6179; font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1.1; cursor: pointer; }
+  .ssh-jump-btn:hover:not(:disabled) { background: #eef4fc; color: #245b96; }
+  .ssh-jump-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .ssh-jump-btn:disabled { opacity: .45; cursor: default; }
+  .ssh-jump-add .ssh-jump-btn { height: 30px; padding: 0 12px; }
+  .ssh-jump-list { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; }
+  .ssh-jump-list:empty { display: none; }
+  .ssh-jump-item { display: flex; align-items: center; gap: 7px; padding: 5px 7px; border: 1px solid #e2e9f3; border-radius: 8px; background: #fff; }
+  .ssh-jump-order { display: grid; place-items: center; flex: none; width: 19px; height: 19px; border-radius: 50%; background: #eaf2fd; color: #356ca7; font-size: 10.5px; font-weight: 700; }
+  .ssh-jump-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #3e5067; font-weight: 600; }
+  .ssh-jump-name small { margin-left: 5px; color: #8492a5; font-weight: 400; }
+  .ssh-jump-actions { display: flex; flex: none; gap: 4px; }
   .auto-prepare { display: flex; align-items: flex-start; gap: 9px; margin-top: 10px; padding: 8px 10px; border: 1px solid #e4e9f2; border-radius: 11px; background: #f8faff; }
   .auto-prepare input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--blue); flex: none; cursor: pointer; }
   .auto-prepare-copy { min-width: 0; }
@@ -856,6 +874,13 @@
   html[data-theme="dark"] .ssh-key-box > summary small, html[data-theme="dark"] .ssh-key-grid label small,
   html[data-theme="dark"] .ssh-key-body .ssh-key-note { color: #8396ad; }
   html[data-theme="dark"] .ssh-key-grid input[type="file"], html[data-theme="dark"] .ssh-key-grid input[type="password"] { background: #0f1823; border-color: #33455c; color: #c0cedf; }
+  html[data-theme="dark"] .ssh-jump-add select, html[data-theme="dark"] .ssh-jump-item, html[data-theme="dark"] .ssh-jump-btn { background: #0f1823; border-color: #33455c; color: #c0cedf; }
+  html[data-theme="dark"] .ssh-jump-name { color: #c0cedf; }
+  html[data-theme="dark"] .ssh-jump-name small { color: #8396ad; }
+  html[data-theme="dark"] .ssh-jump-order { background: #243a55; color: #a9c8ea; }
+  html[data-theme="dark"] .ssh-jump-details { border-top-color: #2d4058; }
+  html[data-theme="dark"] .ssh-jump-details > summary { color: #c0cedf; }
+  html[data-theme="dark"] .ssh-jump-details > summary small { color: #8396ad; }
   html[data-theme="dark"] .btn { background: #253347; border-color: #3a4c64; color: #d4deeb; }
   html[data-theme="dark"] .btn:hover { background: #2d3e54; border-color: #4d617e; }
   html[data-theme="dark"] .btn.primary { background: #4b78ff; border-color: #4b78ff; color: #fff; box-shadow: 0 10px 18px -10px rgba(35,86,255,.9); }
@@ -1105,7 +1130,7 @@
 
     <label class="clear-pw" id="clear-pw-row" for="f-clear-password"><input type="checkbox" id="f-clear-password"><span>清除已保存的密码</span></label>
     <details class="ssh-key-box" id="ssh-key-box">
-      <summary><span>SSH 密钥登录</span><small id="ssh-key-hint">可选</small></summary>
+      <summary><span id="ssh-key-heading">SSH 密钥登录</span><small id="ssh-key-hint">可选</small></summary>
       <div class="ssh-key-body">
         <p>用于 SSH 终端与 SFTP。配置密钥后无需再向设备发送密码；RDP 与自动准备仍使用上方密码。</p>
         <div class="ssh-key-grid">
@@ -1116,6 +1141,16 @@
         </div>
         <label class="ssh-key-clear" id="clear-ssh-key-row" for="f-clear-ssh-key"><input type="checkbox" id="f-clear-ssh-key"><span>移除已保存的 SSH 私钥与口令</span></label>
         <p class="ssh-key-note">私钥和口令经加密保存在本机，界面不会回显。每次编辑如重新选择文件，将以新私钥及口令替换已保存内容。</p>
+        <details class="ssh-jump-details" id="ssh-jump-box">
+          <summary><span>SSH 跳板机</span><small id="ssh-jump-hint">可选 · 按顺序</small></summary>
+          <p>SSH 终端与 SFTP 会依次经已保存的连接登录目标设备；每台跳板机使用自己的凭据与主机指纹。</p>
+          <div class="ssh-jump-add">
+            <select id="f-ssh-jump-select" aria-label="选择已保存的跳板机"><option value="">选择已保存的连接…</option></select>
+            <button type="button" class="ssh-jump-btn" id="add-ssh-jump">添加</button>
+          </div>
+          <ol id="ssh-jump-list" class="ssh-jump-list"></ol>
+          <p class="ssh-key-note">仅影响 SSH 会话，RDP 仍直连目标设备。最多 8 台；被引用的跳板机记录需先从此处移除才能删除。</p>
+        </details>
       </div>
     </details>
     <div class="auto-prepare" id="auto-prepare-box">

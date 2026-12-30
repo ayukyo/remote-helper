@@ -177,6 +177,19 @@
     '隐藏': 'Hide',
     '清除已保存的密码': 'Clear saved password',
     'SSH 密钥登录': 'SSH key sign-in',
+    'SSH 密钥与跳板机': 'SSH key sign-in & jump hosts',
+    'SSH 跳板机': 'SSH jump hosts',
+    '可选 · 按顺序': 'Optional · in order',
+    'SSH 终端与 SFTP 会依次经已保存的连接登录目标设备；每台跳板机使用自己的凭据与主机指纹。': 'SSH terminal and SFTP sign in to the target through the saved connections in order; each jump host uses its own credentials and host fingerprint.',
+    '选择已保存的连接…': 'Choose a saved connection…',
+    '没有可添加的已保存连接': 'No saved connection available to add',
+    '仅影响 SSH 会话，RDP 仍直连目标设备。最多 8 台；被引用的跳板机记录需先从此处移除才能删除。': 'Affects SSH sessions only; RDP still connects directly to the target. Up to 8 jump hosts. A referenced jump-host record must be removed here before it can be deleted.',
+    '选择已保存的跳板机': 'Choose a saved jump host',
+    '添加': 'Add',
+    '上移跳板机': 'Move jump host up',
+    '下移跳板机': 'Move jump host down',
+    '移除跳板机': 'Remove jump host',
+    '记录不可用': 'Record unavailable',
     '可选': 'Optional',
     '用于 SSH 终端与 SFTP。配置密钥后无需再向设备发送密码；RDP 与自动准备仍使用上方密码。': 'Used for the SSH terminal and SFTP. With a key configured, no password is sent to the device for these sessions; RDP and automatic setup still use the password above.',
     '私钥文件': 'Private key file',
@@ -527,6 +540,7 @@
   };
 
   const patterns = [
+    [/^(\d+) 台 · 按顺序$/, (m) => m[1] + (m[1] === '1' ? ' jump host · in order' : ' jump hosts · in order')],
     [/^截取远端屏幕 (.+)$/, (m) => 'Capture screen for ' + m[1]],
     [/^重启远端设备 (.+)$/, (m) => 'Restart remote device ' + m[1]],
     [/^打开 SSH 工作台 (.+)$/, (m) => 'Open SSH Workspace for ' + m[1]],

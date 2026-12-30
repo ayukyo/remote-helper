@@ -7,30 +7,72 @@ using Renci.SshNet.Sftp;
 
 namespace RemoteHelper;
 
+/// <summary>One authenticated SSH jump used only to reach the selected workspace host.</summary>
+internal sealed class SshWorkspaceHop
+{
+    public string Host { get; init; } = "";
+    public string Username { get; init; } = "";
+    public string Password { get; init; } = "";
+    public string PrivateKey { get; init; } = "";
+    public string KeyPassphrase { get; init; } = "";
+    public string HostKey { get; init; } = "";
+    public Action<string> AcceptHostKey { get; init; } = _ => { };
+    public string Label { get; init; } = "";
+}
+
+internal sealed class SshJumpTunnel : IDisposable
+{
+    public SshClient Client { get; }
+    public ForwardedPortDynamic Port { get; }
+
+    public SshJumpTunnel(SshClient client, ForwardedPortDynamic port)
+    {
+        Client = client;
+        Port = port;
+    }
+
+    public void Dispose()
+    {
+        try { Port.Stop(); } catch { }
+        try { Client.RemoveForwardedPort(Port); } catch { }
+        try { Port.Dispose(); } catch { }
+        try { Client.Dispose(); } catch { }
+    }
+}
+
 /// <summary>Creates independent, authenticated SSH sessions for the embedded workspace.</summary>
 internal sealed class SshWorkspaceManager
 {
     private readonly Action<string> _log;
     private readonly Func<string, int, string, string, string?, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? _factory;
+    private readonly Func<string, int, string, string, string?, IReadOnlyList<SshWorkspaceHop>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? _jumpFactory;
 
     internal SshWorkspaceManager(Action<string>? log = null,
-        Func<string, int, string, string, string?, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? factory = null)
+        Func<string, int, string, string, string?, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? factory = null,
+        Func<string, int, string, string, string?, IReadOnlyList<SshWorkspaceHop>, Action<string>, CancellationToken, Task<ISshWorkspaceSession>>? jumpFactory = null)
     {
         _log = log ?? (_ => { });
         _factory = factory;
+        _jumpFactory = jumpFactory;
     }
 
     public Action<ISshWorkspaceSession>? Opener { get; set; }
 
     public Task OpenAsync(Record record, string password, Action<string> acceptHostKey, CancellationToken cancellationToken = default) =>
-        OpenAsync(record, password, "", "", acceptHostKey, cancellationToken);
+        OpenAsync(record, password, "", "", Array.Empty<SshWorkspaceHop>(), acceptHostKey, cancellationToken);
+
+    public Task OpenAsync(Record record, string password, string privateKey, string keyPassphrase,
+        Action<string> acceptHostKey, CancellationToken cancellationToken = default) =>
+        OpenAsync(record, password, privateKey, keyPassphrase, Array.Empty<SshWorkspaceHop>(), acceptHostKey, cancellationToken);
 
     public async Task OpenAsync(Record record, string password, string privateKey, string keyPassphrase,
+        IReadOnlyList<SshWorkspaceHop> jumps,
         Action<string> acceptHostKey, CancellationToken cancellationToken = default)
     {
         if (record.Kind != Backend.RdpKind || string.IsNullOrWhiteSpace(record.Username)
             || (string.IsNullOrEmpty(password) && string.IsNullOrEmpty(privateKey)))
             throw new SshWorkspaceException("SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。");
+        if (jumps.Count > 8) throw new SshWorkspaceException("SSH_JUMP_LIMIT", "SSH 跳板机最多支持 8 台。");
         if (Opener is null) throw new SshWorkspaceException("SSH_UI_UNAVAILABLE", "当前窗口无法打开 SSH 工作台。");
         string host = record.Host.Trim();
         string pin = record.SshHostKey ?? "";
@@ -40,9 +82,11 @@ internal sealed class SshWorkspaceManager
             // This method is awaited by both the desktop bridge and the Linux client
             // through synchronous wrappers. Never resume on the caller's UI context:
             // the desktop request pump must not be needed to finish an SSH handshake.
-            session = _factory is null
-                ? await Task.Run(() => Connect(host, 22, record.Username, password, privateKey, keyPassphrase, pin, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
-                : await _factory(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken).ConfigureAwait(false);
+            session = _jumpFactory is not null
+                ? await _jumpFactory(host, 22, record.Username, password, pin, jumps, acceptHostKey, cancellationToken).ConfigureAwait(false)
+                : _factory is null
+                    ? await Task.Run(() => Connect(host, 22, record.Username, password, privateKey, keyPassphrase, pin, jumps, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
+                    : await _factory(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken).ConfigureAwait(false);
         }
         catch (SshWorkspaceException ex)
         {
@@ -102,43 +146,135 @@ internal sealed class SshWorkspaceManager
         GC.KeepAlive(key);
     }
 
-    private static ISshWorkspaceSession Connect(string host, int port, string username, string password, string privateKey, string keyPassphrase, string pin,
-        Action<string> acceptHostKey, CancellationToken ct)
+    private ISshWorkspaceSession Connect(string host, int port, string username, string password, string privateKey, string keyPassphrase, string pin,
+        IReadOnlyList<SshWorkspaceHop> jumps, Action<string> acceptHostKey, CancellationToken ct)
     {
-        var info = new ConnectionInfo(host, port, username, BuildAuthentication(username, password, privateKey, keyPassphrase))
-        {
-            Timeout = TimeSpan.FromSeconds(12)
-        };
-        var client = new SshClient(info);
-        string accepted = pin;
-        bool changed = false;
-        client.HostKeyReceived += (_, e) =>
-        {
-            string fp = e.FingerPrintSHA256 ?? "";
-            if (fp.Length == 0) { e.CanTrust = false; return; }
-            if (accepted.Length == 0)
-            {
-                // TOFU is committed by Backend only after authentication succeeds.
-                accepted = fp;
-                changed = true;
-                e.CanTrust = true;
-                return;
-            }
-            e.CanTrust = string.Equals(accepted, fp, StringComparison.Ordinal);
-            if (!e.CanTrust) throw new SshWorkspaceException("SSH_HOST_KEY_CHANGED", "设备 SSH 主机密钥发生变化，已拒绝连接。请先核实设备身份。");
-        };
+        var tunnels = new List<SshJumpTunnel>();
+        string proxyHost = "";
+        uint proxyPort = 0;
         try
         {
-            ct.ThrowIfCancellationRequested();
-            client.Connect();
-            if (!client.IsConnected) throw new SshException("SSH connection was not established.");
-            if (changed) acceptHostKey(accepted);
-            return new SshWorkspaceSession(client, host, port, username, password, accepted, privateKey, keyPassphrase);
+            foreach (SshWorkspaceHop hop in jumps)
+            {
+                ct.ThrowIfCancellationRequested();
+                string label = string.IsNullOrWhiteSpace(hop.Label) ? hop.Host : hop.Label;
+                _log("SSH-JUMP connecting index=" + (tunnels.Count + 1));
+                SshClient jumpClient;
+                try
+                {
+                    jumpClient = CreateClient(hop.Host, 22, hop.Username, hop.Password, hop.PrivateKey, hop.KeyPassphrase, proxyHost, proxyPort);
+                    var jumpPin = new HostKeyPin(hop.HostKey);
+                    jumpPin.Attach(jumpClient);
+                    jumpClient.Connect();
+                    if (!jumpClient.IsConnected) throw new SshException("SSH jump connection was not established.");
+                    _log("SSH-JUMP authenticated index=" + (tunnels.Count + 1));
+                    jumpPin.Commit(hop.AcceptHostKey);
+                    var forward = new ForwardedPortDynamic("127.0.0.1", 0);
+                    jumpClient.AddForwardedPort(forward);
+                    forward.Start();
+                    if (!forward.IsStarted || forward.BoundPort == 0) throw new SshException("SSH jump forwarding did not start.");
+                    tunnels.Add(new SshJumpTunnel(jumpClient, forward));
+                    _log("SSH-JUMP tunnel ready index=" + tunnels.Count);
+                    proxyHost = "127.0.0.1";
+                    proxyPort = forward.BoundPort;
+                }
+                catch (SshWorkspaceException ex) when (ex.Code is "SSH_HOST_KEY_CHANGED" or "SSH_KEY_INVALID")
+                {
+                    throw new SshWorkspaceException(ex.Code, "跳板机“" + label + "”：" + ex.Message);
+                }
+                catch (Exception ex) when (ex is SshAuthenticationException or AuthenticationException)
+                {
+                    throw new SshWorkspaceException("SSH_JUMP_FAILED", "跳板机“" + label + "”登录失败，请检查用户名以及密码或私钥。");
+                }
+                catch (SshWorkspaceException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    throw new SshWorkspaceException("SSH_JUMP_FAILED", "无法连接跳板机“" + label + "”，请检查地址、跳板链路与登录凭据。");
+                }
+            }
+
+            var info = CreateClientInfo(host, port, username, password, privateKey, keyPassphrase, proxyHost, proxyPort);
+            var client = new SshClient(info);
+            _log("SSH-WORKSPACE connecting target via_jumps=" + tunnels.Count);
+            var targetPin = new HostKeyPin(pin);
+            targetPin.Attach(client);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                client.Connect();
+                if (!client.IsConnected) throw new SshException("SSH connection was not established.");
+                _log("SSH-WORKSPACE target authenticated");
+                targetPin.Commit(acceptHostKey);
+                string verified = targetPin.Accepted;
+                var session = new SshWorkspaceSession(client, host, port, username, password, verified, privateKey, keyPassphrase,
+                    tunnels, proxyHost, (int)proxyPort);
+                tunnels = new List<SshJumpTunnel>();
+                return session;
+            }
+            catch
+            {
+                try { client.Dispose(); } catch { }
+                throw;
+            }
         }
-        catch
+        finally
         {
-            try { client.Dispose(); } catch { }
-            throw;
+            for (int i = tunnels.Count - 1; i >= 0; i--) tunnels[i].Dispose();
+        }
+    }
+
+    internal static ConnectionInfo CreateClientInfo(string host, int port, string username, string password, string privateKey, string keyPassphrase,
+        string proxyHost, uint proxyPort)
+    {
+        AuthenticationMethod auth = BuildAuthentication(username, password, privateKey, keyPassphrase);
+        ConnectionInfo info = proxyPort > 0
+            ? new ConnectionInfo(host, port, username, ProxyTypes.Socks5, proxyHost, (int)proxyPort, null, null, auth)
+            : new ConnectionInfo(host, port, username, auth);
+        info.Timeout = TimeSpan.FromSeconds(12);
+        return info;
+    }
+
+    private static SshClient CreateClient(string host, int port, string username, string password, string privateKey, string keyPassphrase,
+        string proxyHost, uint proxyPort) =>
+        new(CreateClientInfo(host, port, username, password, privateKey, keyPassphrase, proxyHost, proxyPort));
+
+    private sealed class HostKeyPin
+    {
+        private readonly string _pin;
+        public string Accepted { get; private set; }
+        public bool Changed { get; private set; }
+
+        public HostKeyPin(string pin)
+        {
+            _pin = pin;
+            Accepted = pin;
+        }
+
+        public void Attach(SshClient client)
+        {
+            client.HostKeyReceived += (_, e) =>
+            {
+                string fp = e.FingerPrintSHA256 ?? "";
+                if (fp.Length == 0) { e.CanTrust = false; return; }
+                if (_pin.Length == 0)
+                {
+                    // TOFU is committed by Backend only after this hop authenticates.
+                    Accepted = fp;
+                    Changed = true;
+                    e.CanTrust = true;
+                    return;
+                }
+                e.CanTrust = string.Equals(_pin, fp, StringComparison.Ordinal);
+                if (!e.CanTrust) throw new SshWorkspaceException("SSH_HOST_KEY_CHANGED", "设备 SSH 主机密钥发生变化，已拒绝连接。请先核实设备身份。");
+            };
+        }
+
+        public void Commit(Action<string> acceptHostKey)
+        {
+            if (Changed) acceptHostKey(Accepted);
         }
     }
 }
@@ -150,6 +286,9 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
     private readonly string _host, _username, _password, _privateKey, _keyPassphrase;
     private readonly int _port;
     private readonly string _acceptedFingerprint;
+    private readonly IReadOnlyList<SshJumpTunnel> _jumpTunnels;
+    private readonly string _proxyHost;
+    private readonly int _proxyPort;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _sftpGate = new(1, 1);
     private readonly SemaphoreSlim _transferGate = new(1, 1);
@@ -169,21 +308,22 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
     public event Action<string, string>? ShellClosed;
 
     public SshWorkspaceSession(SshClient client, string host, int port, string username, string password, string acceptedFingerprint,
-        string privateKey = "", string keyPassphrase = "")
+        string privateKey = "", string keyPassphrase = "", IReadOnlyList<SshJumpTunnel>? jumpTunnels = null,
+        string proxyHost = "", int proxyPort = 0)
     {
         _client = client;
         _host = host; _port = port; _username = username; _password = password; _acceptedFingerprint = acceptedFingerprint;
         _privateKey = privateKey; _keyPassphrase = keyPassphrase;
+        _jumpTunnels = jumpTunnels ?? Array.Empty<SshJumpTunnel>();
+        _proxyHost = proxyHost; _proxyPort = proxyPort;
         _sftp = ConnectSftp();
         _home = string.IsNullOrEmpty(_sftp.WorkingDirectory) ? "/" : SshWorkspacePaths.Normalize("/", _sftp.WorkingDirectory);
     }
 
     private SftpClient ConnectSftp()
     {
-        var info = new ConnectionInfo(_host, _port, _username, SshWorkspaceManager.BuildAuthentication(_username, _password, _privateKey, _keyPassphrase))
-        {
-            Timeout = TimeSpan.FromSeconds(12)
-        };
+        var info = SshWorkspaceManager.CreateClientInfo(_host, _port, _username, _password, _privateKey, _keyPassphrase,
+            _proxyHost, (uint)_proxyPort);
         var sftp = new SftpClient(info);
         sftp.HostKeyReceived += (_, e) =>
         {
@@ -534,6 +674,7 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
             try { _shell?.Dispose(); } catch { }
             try { _sftp?.Dispose(); } catch { }
             try { _client.Dispose(); } catch { }
+            for (int i = _jumpTunnels.Count - 1; i >= 0; i--) _jumpTunnels[i].Dispose();
             _terminalCts?.Dispose();
             _transferCts?.Dispose();
             _sftpGate.Dispose();
