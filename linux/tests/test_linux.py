@@ -615,6 +615,9 @@ class RdpTests(unittest.TestCase):
                 time.sleep(0.05)
             else:
                 self.fail("closed FreeRDP child remained a zombie until another launch")
+            # 内核回收与观察线程从列表移除是两个相邻事件，给移除一次有界的调度机会。
+            while time.monotonic() < deadline and any(child.pid == pid for child in launcher._children):
+                time.sleep(0.02)
             self.assertEqual(launcher._children, [])
 
 
