@@ -42,6 +42,7 @@ _REBOOT_SCRIPT = (
     "else sudo -S -p '' systemctl reboot; fi"
 )
 _SAFE_NAME = re.compile(r"^remote-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.png$")
+_SAFE_DIAGNOSTIC = re.compile(r"^diagnostic-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\.md$")
 
 
 class DeviceActions:
@@ -108,6 +109,30 @@ class DeviceActions:
                                  stderr=subprocess.DEVNULL, start_new_session=True)
         except Exception as exc:
             raise DeviceOperationError(500, "OPEN_SCREENSHOT_FAILED", "无法打开截图，请检查系统默认图片查看器是否可用。") from exc
+        return {"ok": True}
+
+    def open_diagnostic(self, raw_path: Any, folder: bool) -> dict[str, Any]:
+        if not isinstance(raw_path, str) or not raw_path or len(raw_path) > 4096:
+            raise DeviceOperationError(404, "DIAGNOSTIC_NOT_FOUND", "诊断报告不存在或已被移动。")
+        root = (self._directory.parent / "diagnostics").resolve()
+        candidate = Path(raw_path)
+        try:
+            if not _SAFE_DIAGNOSTIC.fullmatch(candidate.name) or candidate.resolve().parent != root:
+                raise FileNotFoundError(raw_path)
+            target = candidate.resolve()
+            if not target.is_file():
+                raise FileNotFoundError(raw_path)
+            launch_target = str(root) if folder else str(target)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise DeviceOperationError(404, "DIAGNOSTIC_NOT_FOUND", "诊断报告不存在或已被移动。") from exc
+        try:
+            if self._opener is not None:
+                self._opener(launch_target)
+            else:
+                subprocess.Popen(["xdg-open", launch_target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        except Exception as exc:
+            raise DeviceOperationError(500, "OPEN_DIAGNOSTIC_FAILED", "无法打开诊断报告，请检查系统默认文本查看器是否可用。") from exc
         return {"ok": True}
 
 

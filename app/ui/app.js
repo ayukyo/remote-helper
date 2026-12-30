@@ -118,7 +118,7 @@
   });
 
   const GROUP_COLORS = ['#2456f0', '#ff6a4d', '#109a6e', '#8b5cf6', '#e2a11a', '#2c9bc7'];
-  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, infoId: null, form: null, ready: false, busy: false, fatal: false,
+  const state = { records: [], query: '', filter: { type: 'all' }, selectedId: null, launchingId: null, preparingId: null, inspectingId: null, diagnosingId: null, infoId: null, form: null, ready: false, busy: false, fatal: false,
     ops: { screenshotId: null, rebootId: null, workspaceId: null, rebooting: false },
     update: { status: 'idle', latestVersion: '', releaseUrl: '', checking: false, opening: false, generation: 0 } };
   // Windows is the default; the native Linux shell supplies its default
@@ -173,7 +173,7 @@
   };
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
   const lanLookup = { candidate: null, busy: false, error: '', username: '' };
-  const report = { open: false, loading: false, record: null, mode: 'inspect', generation: 0, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label') };
+  const report = { open: false, loading: false, exporting: false, record: null, mode: 'inspect', generation: 0, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label'), exportBtn: $('report-export') };
   // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
   const STATUS_INTERVAL_MS = 60000;
   const presence = { byId: Object.create(null), timer: null, busy: false, attempted: false, lastAttemptAt: 0 };
@@ -264,6 +264,7 @@
     camera: '<path d="M4 7h3l1.5-2h7L17 7h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7Z"/><circle cx="12" cy="13" r="3.5"/>',
     power: '<path d="M12 3v9"/><path d="M6.3 6.4a8 8 0 1 0 11.4 0"/>',
     terminal: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+    report: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h5M10 12h5M10 16h5"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.3h.01"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
@@ -332,6 +333,7 @@
         '<div class="card-actions">' +
           '<button type="button" class="icon-btn" data-action="info" data-id="' + esc(r.id) + '" title="设备信息" aria-label="设备信息 ' + esc(r.alias) + '"' + (r.id === state.infoId ? ' disabled' : '') + '>' + (r.id === state.infoId ? '<span class="spin"></span>' : icon('info', 14)) + '</button>' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
+          '<button type="button" class="icon-btn" data-action="diagnose" data-id="' + esc(r.id) + '" title="连接诊断" aria-label="连接诊断 ' + esc(r.alias) + '"' + (r.id === state.diagnosingId ? ' disabled' : '') + '>' + (r.id === state.diagnosingId ? '<span class="spin"></span>' : icon('report', 14)) + '</button>' +
           (isVnc ? '' : '<button type="button" class="icon-btn" data-action="inspect" data-id="' + esc(r.id) + '" title="远程桌面体检" aria-label="远程桌面体检 ' + esc(r.alias) + '"' + (r.id === state.inspectingId ? ' disabled' : '') + '>' + (r.id === state.inspectingId ? '<span class="spin"></span>' : icon('activity', 14)) + '</button>') +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(r.id) + '" title="编辑" aria-label="编辑 ' + esc(r.alias) + '">' + icon('edit', 14) + '</button>' +
@@ -1206,6 +1208,7 @@
     if (!record) return;
     if (action === 'connect') { connectRecord(record); return; }
     if (action === 'info') { infoRecord(record); return; }
+    if (action === 'diagnose') { diagnoseRecord(record); return; }
     if (action === 'inspect') { inspectRecord(record); return; }
     if (action === 'screenshot') { captureRecord(record); return; }
     if (action === 'workspace') { openWorkspace(record); return; }
@@ -1246,7 +1249,7 @@
     report.layer.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = els.overlay.classList.contains('open') || els.failureLayer.classList.contains('open') ? 'hidden' : '';
     if (restoreFocus && state.ready) {
-      const action = report.mode === 'info' ? 'info' : 'inspect';
+      const action = report.mode === 'info' ? 'info' : report.mode === 'diagnose' ? 'diagnose' : 'inspect';
       const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(report.record ? report.record.id : '') + '"] [data-action="' + action + '"]');
       if (btn) btn.focus();
     }
@@ -1297,6 +1300,107 @@
       }
       if (state.inspectingId === record.id) state.inspectingId = null;
       if (state.ready) render();
+    }
+  }
+
+  // ── 连接诊断：只读检查 + 本机连接历史 ─────────────────
+  const DIAG_CHECK_LABELS = { credentials: '已保存登录凭据', 'auto-prepare': '自动准备远程桌面', 'rdp-tcp': '远程桌面端口可达', 'ssh-tcp': 'SSH 端口可达', 'adb-device': 'USB ADB 设备状态' };
+  const DIAG_STATUS_LABELS = { ok: '通过', warn: '需关注', warning: '需关注', error: '异常', info: '提示' };
+  const DIAG_OUTCOME_LABELS = { success: '成功', failure: '失败' };
+  const DIAG_MODE_LABELS = { direct: '直接连接', prepare: '自动准备', adb: 'ADB' };
+
+  function diagnosticTime(ms) {
+    const date = new Date(Number(ms));
+    if (!Number.isFinite(date.getTime()) || date.getTime() <= 0) return '—';
+    return date.toLocaleString(I18n.language === 'en' ? 'en-GB' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  }
+
+  function renderDiagnosis(r) {
+    const checks = Array.isArray(r.checks) ? r.checks : [];
+    const history = Array.isArray(r.history) ? r.history : [];
+    const summary = r.summary === 'ok' ? 'ok' : r.summary === 'error' ? 'error' : 'warn';
+    const summaryText = summary === 'ok' ? '基础检查通过' : summary === 'error' ? '发现异常项目' : '有需要关注的项目';
+    const summaryNote = summary === 'ok'
+      ? (r.kind === 'adb-vnc' ? '当前状态检查通过。ADB 已就绪不代表 VNC 服务一定可用。' : '当前基础检查通过。端口可达不等同于远程登录成功。')
+      : '以下结果来自本机当前探测。修改网络或设备环境后，可重新检查。';
+    const rows = checks.map(c => {
+      const status = ['ok', 'warn', 'error', 'info'].includes(c.status) ? c.status : 'warn';
+      return '<li class="cap-row diag-row ' + status + '"><span class="cap-dot"></span><span class="cap-name">' + esc(tr(DIAG_CHECK_LABELS[c.id] || '未知检查项')) + '</span><span class="cap-status">' + esc(tr(DIAG_STATUS_LABELS[c.status] || '未知')) + '</span></li>';
+    }).join('');
+    const historyRows = history.map(item => {
+      const success = item.outcome === 'success';
+      const duration = Math.max(0, Number(item.durationMs) || 0);
+      const details = (item.code ? '<code data-no-translate>' + esc(item.code) + '</code>' : '') + (item.stage ? '<small data-no-translate>' + esc(item.stage) + '</small>' : '');
+      return '<li class="diag-history-item"><span class="diag-outcome ' + (success ? 'success' : 'failure') + '">' + esc(tr(success ? '成功' : '失败')) + '</span><div><b>' + esc(tr(DIAG_MODE_LABELS[item.mode] || '连接')) + ' · ' + esc(diagnosticTime(item.at)) + '</b><p>' + (details || '<span>' + esc(tr('未提供错误信息')) + '</span>') + '<em>' + esc(duration + ' ms') + '</em></p></div></li>';
+    }).join('');
+    report.body.innerHTML =
+      '<div class="report-summary ' + summary + '">' + icon(summary === 'ok' ? 'check' : 'activity', 18, 2.2) + '<p><strong>' + esc(tr(summaryText)) + '</strong><br>' + esc(tr(summaryNote)) + '</p></div>' +
+      '<section><h4>' + esc(tr('基础检查')) + '</h4><ul class="cap-list">' + rows + '</ul></section>' +
+      '<section><h4>' + esc(tr('最近连接（最多 10 条）')) + '</h4>' + (history.length ? '<ul class="diag-history-list">' + historyRows + '</ul>' : '<p class="diag-empty">' + esc(tr('暂无连接记录。连接失败或自动准备结束后，结果会显示在这里。')) + '</p>') + '</section>' +
+      '<div class="report-notes">' + esc(tr('诊断只读取状态与本机历史，不会重启、安装或修改远端设置。导出的报告会脱敏，不包含密码、私钥、令牌、完整地址或用户名。')) + '</div>';
+  }
+
+  async function diagnoseRecord(record) {
+    if (!record || state.diagnosingId) return;
+    const generation = ++report.generation;
+    report.open = true;
+    report.loading = true;
+    report.exporting = false;
+    report.record = record;
+    report.mode = 'diagnose';
+    state.diagnosingId = record.id;
+    report.layer.classList.add('open');
+    report.layer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    report.title.textContent = tr('连接诊断');
+    report.retryLabel.textContent = tr('重新检查');
+    report.sub.textContent = record.alias + ' · ' + hostForDisplay(record.host) + ':' + record.port;
+    report.sub.setAttribute('data-no-translate', '');
+    report.body.innerHTML = '<div class="report-state"><div class="discover-spinner"></div><b>' + esc(tr('正在检查连接状态')) + '</b><p>' + esc(tr('读取已保存的配置、端口可达性与本机连接历史；不安装、不重启、不改设置。')) + '</p></div>';
+    report.retry.disabled = true;
+    report.exportBtn.hidden = true;
+    report.exportBtn.disabled = true;
+    render();
+    report.close.focus();
+    try {
+      const data = await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/diagnose', undefined, 15000);
+      if (!data || !data.report) throw new Error(tr('后台没有返回诊断结果。'));
+      if (report.open && generation === report.generation) {
+        renderDiagnosis(data.report);
+        report.exportBtn.hidden = false;
+        report.exportBtn.disabled = false;
+      }
+    } catch (err) {
+      if (report.open && generation === report.generation) {
+        report.body.innerHTML = '<div class="report-state error"><div class="discover-state-icon warn">' + icon('report', 22, 1.8) + '</div><b>' + esc(tr('诊断未完成')) + '</b><p>' + esc((err && err.message) || tr('无法读取诊断结果，请确认设备在线后重试。')) + '</p></div>';
+      }
+    } finally {
+      if (generation === report.generation) {
+        report.loading = false;
+        report.retry.disabled = false;
+      }
+      if (state.diagnosingId === record.id) state.diagnosingId = null;
+      if (state.ready) render();
+    }
+  }
+
+  async function exportDiagnosis() {
+    if (!report.open || report.mode !== 'diagnose' || report.loading || report.exporting || !report.record) return;
+    const generation = report.generation;
+    report.exporting = true;
+    report.exportBtn.disabled = true;
+    try {
+      const data = await api('POST', '/api/records/' + encodeURIComponent(report.record.id) + '/diagnostic-export', undefined, 20000);
+      if (!data || !data.path || typeof data.text !== 'string') throw new Error(tr('后台没有返回诊断报告。'));
+      if (report.open && report.mode === 'diagnose' && generation === report.generation) {
+        await copyText(data.text);
+        simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">' + esc(tr('已导出并复制脱敏报告')) + '</div><div class="toast-sub" data-no-translate>' + esc(data.path) + '</div></div></div>', 3800);
+      }
+    } catch (err) {
+      showError(err, '导出诊断报告失败');
+    } finally {
+      report.exporting = false;
+      if (report.open && report.mode === 'diagnose') report.exportBtn.disabled = false;
     }
   }
 
@@ -1841,8 +1945,9 @@
   report.closeX.addEventListener('click', () => closeReport(true));
     report.retry.addEventListener('click', () => {
       if (report.loading || !report.record) return;
-      if (report.mode === 'info') infoRecord(report.record); else inspectRecord(report.record);
+      if (report.mode === 'info') infoRecord(report.record); else if (report.mode === 'diagnose') diagnoseRecord(report.record); else inspectRecord(report.record);
     });
+    report.exportBtn.addEventListener('click', exportDiagnosis);
   discover.layer.addEventListener('mousedown', e => { if (e.target === discover.layer) closeDiscovery(true); });
   discover.body.addEventListener('click', e => {
     const action = e.target.closest('[data-discovery-action]');

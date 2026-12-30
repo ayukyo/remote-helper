@@ -75,7 +75,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.15.5";
+    public const string AppVersion = "1.16.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -137,6 +137,7 @@ public sealed class Backend
     private readonly Dictionary<string, Record> _undo = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PrepareJob> _prepares = new(StringComparer.Ordinal);
     private readonly VaultState _state;
+    private readonly ConnectionDiagnostics _diagnostics;
 
     public string DataDir { get; }
     public string LogPath => Path.Combine(DataDir, "logs", "host.log");
@@ -157,7 +158,8 @@ public sealed class Backend
         DeviceActions? deviceActions = null,
         SshWorkspaceManager? sshWorkspace = null,
         DeviceInfoCollector? deviceInfo = null,
-        RdpDesktopWake? desktopWake = null)
+        RdpDesktopWake? desktopWake = null,
+        ConnectionDiagnostics? diagnostics = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -174,6 +176,7 @@ public sealed class Backend
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
         AdbVnc = adbVnc ?? new AdbVncConnector(DataDir);
         AdbVnc.Log = Log;
+        _diagnostics = diagnostics ?? new ConnectionDiagnostics(DataDir, _tcpProbe, record => AdbVnc.ProbeState(record.Host));
         _deviceActions = deviceActions ?? new DeviceActions(DataDir, AdbVnc);
         _sshWorkspace = sshWorkspace ?? new SshWorkspaceManager(Log);
         _deviceInfo = deviceInfo ?? new DeviceInfoCollector(AdbVnc, Log);
@@ -191,6 +194,12 @@ public sealed class Backend
             }
         }
         catch { /* 日志不可写不能阻断连接 */ }
+    }
+
+    private void RememberAttempt(string recordId, bool success, string? code, string? stage, long durationMs, string mode)
+    {
+        try { _diagnostics.RecordAttempt(recordId, success, code, stage, durationMs, mode); }
+        catch (Exception ex) { Log("DIAGNOSTIC history failed type=" + ex.GetType().Name); }
     }
 
     private VaultState LoadState(string? seedPath)
@@ -724,6 +733,7 @@ public sealed class Backend
     private async Task RunPrepareJob(PrepareJob job)
     {
         string? password = null;
+        Stopwatch historyTimer = Stopwatch.StartNew();
         try
         {
             PrepareOutcome outcome;
@@ -763,15 +773,18 @@ public sealed class Backend
             Log("PREPARE succeeded job=" + job.Id + " record=" + job.RecordId + " target=" + remote +
                 " alreadyReady=" + outcome.AlreadyReady.ToString() + " changed=" + outcome.Changed.ToString());
             CompletePrepare(job, outcome, launch);
+            RememberAttempt(job.RecordId, true, "", "", historyTimer.ElapsedMilliseconds, "prepare");
         }
         catch (ProvisionException ex)
         {
             FailPrepare(job, ex.Code, ex.Message);
+            RememberAttempt(job.RecordId, false, ex.Code, job.Stage, historyTimer.ElapsedMilliseconds, "prepare");
             Log("PREPARE failed job=" + job.Id + " code=" + ex.Code + " stage=" + job.Stage);
         }
         catch (CredentialUnavailableException ex)
         {
             FailPrepare(job, "CREDENTIAL_UNAVAILABLE", ex.Message);
+            RememberAttempt(job.RecordId, false, "CREDENTIAL_UNAVAILABLE", job.Stage, historyTimer.ElapsedMilliseconds, "prepare");
             Log("PREPARE failed job=" + job.Id + " code=CREDENTIAL_UNAVAILABLE");
         }
         catch (Exception ex)
@@ -796,6 +809,7 @@ public sealed class Backend
                 message = "准备或启动远程桌面时发生内部错误，请稍后重试。";
             }
             FailPrepare(job, code, message, stage);
+            RememberAttempt(job.RecordId, false, code, stage ?? job.Stage, historyTimer.ElapsedMilliseconds, "prepare");
             Log("PREPARE failed job=" + job.Id + " code=" + code + " type=" + ex.GetType().Name);
         }
         finally
@@ -985,6 +999,19 @@ public sealed class Backend
                 return Error(500, "DEVICE_INFO_FAILED", "读取设备信息时发生内部错误，请稍后重试。");
             }
         }
+        // 连接诊断仅探测 TCP/ADB 并读取本地历史；不进行 SSH 登录、不改设备。
+        if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) &&
+            (path.EndsWith("/diagnose", StringComparison.Ordinal) || path.EndsWith("/diagnostic-export", StringComparison.Ordinal)))
+        {
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+            }
+            return path.EndsWith("/diagnostic-export", StringComparison.Ordinal)
+                ? ExportDiagnosticRecord(path, token)
+                : DiagnoseRecord(path, token);
+        }
         // SSH authenticates and negotiates host keys outside the vault lock. The
         // terminal/SFTP window owns its session and closes it when dismissed.
         if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) && path.EndsWith("/ssh-workspace", StringComparison.Ordinal))
@@ -1116,6 +1143,54 @@ public sealed class Backend
             return Json(200, new { ok = true, info });
         }
         finally { password = null; }
+    }
+
+    private (Record? Record, ApiResponse? Error) DiagnosticRecordSnapshot(string path, string suffix, string? token)
+    {
+        const string prefix = "/api/records/";
+        string id = Uri.UnescapeDataString(path[prefix.Length..^suffix.Length]);
+        if (id.Length == 0 || id.Contains('/')) return (null, Error(404, "NOT_FOUND", "没有这个连接记录。"));
+        lock (_gate)
+        {
+            if (!FixedEquals(token, _token)) return (null, Error(401, "UNAUTHORIZED", "会话已失效，请重新运行 RemoteHelper。"));
+            Record? record = Find(id);
+            return record is null ? (null, Error(404, "NOT_FOUND", "没有这个连接记录。")) : (record.Clone(), null);
+        }
+    }
+
+    private ApiResponse DiagnoseRecord(string path, string? token)
+    {
+        var (record, failure) = DiagnosticRecordSnapshot(path, "/diagnose", token);
+        if (failure is not null) return failure;
+        try
+        {
+            DiagnosticReport report = _diagnostics.DiagnoseAsync(record!).GetAwaiter().GetResult();
+            Log("DIAGNOSE ok record=" + record!.Id + " summary=" + report.Summary + " checks=" + report.Checks.Count);
+            return Json(200, new { ok = true, report });
+        }
+        catch (Exception ex)
+        {
+            Log("DIAGNOSE failed record=" + record!.Id + " type=" + ex.GetType().Name);
+            return Error(502, "DIAGNOSE_FAILED", "暂时无法完成连接诊断，请稍后重试。");
+        }
+    }
+
+    private ApiResponse ExportDiagnosticRecord(string path, string? token)
+    {
+        var (record, failure) = DiagnosticRecordSnapshot(path, "/diagnostic-export", token);
+        if (failure is not null) return failure;
+        try
+        {
+            DiagnosticReport report = _diagnostics.DiagnoseAsync(record!).GetAwaiter().GetResult();
+            DiagnosticExport exported = _diagnostics.Export(record!, report, AppVersion);
+            Log("DIAGNOSTIC export record=" + record!.Id + " chars=" + exported.Text.Length);
+            return Json(200, new { ok = true, path = exported.Path, text = exported.Text });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log("DIAGNOSTIC export failed record=" + record!.Id + " type=" + ex.GetType().Name);
+            return Error(500, "DIAGNOSTIC_EXPORT_FAILED", "无法保存脱敏报告，请检查应用数据目录的写入权限。");
+        }
     }
 
     private ApiResponse CompleteUsbDiscovery(UsbDiscoveryResult result)
@@ -1369,10 +1444,21 @@ public sealed class Backend
                 if (record.Kind == AdbVncKind)
                 {
                     string language = GetString(connectDoc.RootElement, "lang", "zh").StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en" : "zh";
-                    string adbCommand = AdbVnc.Connect(record.Host, record.Port, record.Alias, language);
+                    Stopwatch started = Stopwatch.StartNew();
+                    string adbCommand;
+                    try
+                    {
+                        adbCommand = AdbVnc.Connect(record.Host, record.Port, record.Alias, language);
+                    }
+                    catch (Exception ex)
+                    {
+                        RememberAttempt(record.Id, false, ConnectionDiagnostics.Classify(ex), "", started.ElapsedMilliseconds, "adb");
+                        throw;
+                    }
                     record.LastConnectedAt = NowMs();
                     record.UseCount++;
                     SaveState(_state);
+                    RememberAttempt(record.Id, true, "", "", started.ElapsedMilliseconds, "adb");
                     Log("POST /api/records/" + id + "/connect -> 200 adb-vnc serial=" + record.Host);
                     return Json(200, new { ok = true, record = PublicRecord(record), command = adbCommand, target = record.Host });
                 }
@@ -1383,7 +1469,18 @@ public sealed class Backend
                     Log("POST /api/records/" + id + "/connect -> 202 job=" + job.Id);
                     return Json(202, new { ok = true, preparing = true, jobId = job.Id, record = PublicRecord(record) });
                 }
-                Record connected = ConnectRecord(id);
+                Stopwatch directStarted = Stopwatch.StartNew();
+                Record connected;
+                try
+                {
+                    connected = ConnectRecord(id);
+                }
+                catch (Exception ex)
+                {
+                    RememberAttempt(id, false, ConnectionDiagnostics.Classify(ex), "", directStarted.ElapsedMilliseconds, "direct");
+                    throw;
+                }
+                RememberAttempt(id, true, "", "", directStarted.ElapsedMilliseconds, "direct");
                 string remote = FormatRemoteTarget(connected.Host, connected.Port);
                 Log("POST /api/records/" + id + "/connect -> 200 target=" + remote);
                 return Json(200, new { ok = true, record = PublicRecord(connected), command = "mstsc /v:" + remote, target = remote });
@@ -1434,6 +1531,16 @@ public sealed class Backend
             try { _deviceActions.Open(file, folder); }
             catch (DeviceOperationException ex) { return Error(ex.Status, ex.Code, ex.Message); }
             catch (Exception ex) { Log("POST /api/screenshots/open failed " + ex.GetType().Name); return Error(500, "OPEN_SCREENSHOT_FAILED", "无法打开截图，请检查文件是否仍存在以及系统默认图片查看器是否可用。"); }
+            return Json(200, new { ok = true });
+        }
+        if (method == "POST" && path == "/api/diagnostics/open")
+        {
+            using JsonDocument openDoc = ParseBody(body);
+            string file = GetString(openDoc.RootElement, "path", "");
+            bool folder = openDoc.RootElement.TryGetProperty("folder", out JsonElement asFolder) && asFolder.ValueKind == JsonValueKind.True;
+            try { _deviceActions.OpenDiagnostic(file, folder); }
+            catch (DeviceOperationException ex) { return Error(ex.Status, ex.Code, ex.Message); }
+            catch (Exception ex) { Log("POST /api/diagnostics/open failed " + ex.GetType().Name); return Error(500, "OPEN_DIAGNOSTIC_FAILED", "无法打开诊断目录，请检查文件是否仍存在。"); }
             return Json(200, new { ok = true });
         }
         if (path.StartsWith("/api/records", StringComparison.Ordinal))

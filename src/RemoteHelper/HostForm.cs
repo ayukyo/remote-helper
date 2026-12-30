@@ -530,7 +530,9 @@ public sealed class HostForm : Form
                                           uri.AbsolutePath == "/api/usb-lan-address" ||
                                           uri.AbsolutePath.StartsWith("/api/records/", StringComparison.Ordinal) &&
                                           (uri.AbsolutePath.EndsWith("/ssh-workspace", StringComparison.Ordinal) ||
-                                           uri.AbsolutePath.EndsWith("/device-info", StringComparison.Ordinal)))) ||
+                                           uri.AbsolutePath.EndsWith("/device-info", StringComparison.Ordinal) ||
+                                           uri.AbsolutePath.EndsWith("/diagnose", StringComparison.Ordinal) ||
+                                           uri.AbsolutePath.EndsWith("/diagnostic-export", StringComparison.Ordinal)))) ||
                     (method == "GET" && (uri.AbsolutePath == "/api/update-check" || uri.AbsolutePath == "/api/statuses")))
                 {
                     // Keep the native window responsive while ADB enumeration,

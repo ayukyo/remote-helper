@@ -6,36 +6,36 @@
       "path": "docs/workspace-real.png",
       "width": 1406,
       "height": 903,
-      "bytes": 229828,
-      "sha256": "ba860b0c39816fdb19f1899b425c76bc635fac2e20605406af9db725e56960a3"
+      "bytes": 236303,
+      "sha256": "abe578648147918fbbc09d1a9b74fd881daffb483f4c9629835193ea681dd6bd"
     },
     {
       "path": "docs/workspace-dark.png",
       "width": 1406,
       "height": 903,
-      "bytes": 293602,
-      "sha256": "f8bfad8de994c7f928b497277862714cb3300bf5603502b56d1fec743a80ea3e"
+      "bytes": 302859,
+      "sha256": "7899058cabcd1096850e89bfce461c53709ae780e589062ed32f3aabce2cabf2"
     },
     {
       "path": "docs/workspace-en.png",
       "width": 1406,
       "height": 903,
-      "bytes": 307016,
-      "sha256": "4f9f2f3d5bbc6d86c78956a13761c70e8097cb30a94f8759f2d3e6a27979875a"
+      "bytes": 308514,
+      "sha256": "0d65dafd31c29a131b3437c2fe25383050400117f86eb7b74fa30cac4ed16502"
     },
     {
       "path": "docs/workspace-compact.png",
       "width": 760,
       "height": 520,
-      "bytes": 132408,
-      "sha256": "7cb0b334225200d06db89eedd9c61078711033edf4a7e4bf8036fee385e46e65"
+      "bytes": 132837,
+      "sha256": "2ad334c3d8607e9a6ef00b5b1aab78a89d03c75a02e717bcf4926980352c1ee6"
     },
     {
       "path": "docs/form-compact.png",
       "width": 760,
       "height": 520,
-      "bytes": 89940,
-      "sha256": "d04f3e2a3bcdb0015eb91fa001879ca8aa5043c7ee3097b0f9144a7e1d41a843"
+      "bytes": 89938,
+      "sha256": "804fed1af77aee3b94ddc8013f16473de559e3bd9a2712f5c673914855afad63"
     },
     {
       "path": "docs/failure-compact.png",

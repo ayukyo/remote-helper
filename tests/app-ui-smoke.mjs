@@ -38,7 +38,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const isLinux = platform === 'linux';
   const minute = 60000, hour = 60 * minute, day = 24 * hour, now = Date.now();
   const store = {
-    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
+    nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, diagnoseDelay: 0, diagnoseFail: null, diagnoseReport: null, exportFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
@@ -103,6 +103,33 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
         ['configure', true, false], ['credentials', true, false], ['start', true, false]
       ].map(([id, selected, requiresSudo]) => ({ id, selected, requiresSudo }));
       return reply(200, { ok: true, report: clone(store.inspectReport || { supported: true, remoteReady: false, ready: false, portReachable: false, capabilities: caps, actions }) });
+    }
+    m = /^\/api\/records\/([^/]+)\/diagnose$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (store.diagnoseDelay) await new Promise(resolve => setTimeout(resolve, store.diagnoseDelay));
+      if (store.diagnoseFail) return fail(store.diagnoseFail.status || 503, store.diagnoseFail.code || 'DIAGNOSE_FAILED', store.diagnoseFail.message || '诊断服务暂时不可用');
+      return reply(200, { ok: true, report: clone(store.diagnoseReport || {
+        recordId: record.id, generatedAt: now, kind: record.kind || 'rdp', summary: 'warning',
+        checks: [{ id: 'credentials', status: 'warn' }, { id: 'auto-prepare', status: 'info' }, { id: 'rdp-tcp', status: 'ok' }, { id: 'ssh-tcp', status: 'warn' }],
+        history: [
+          { at: now - 120000, outcome: 'failure', mode: 'prepare', code: 'LAUNCH_FAILED', stage: 'launch', durationMs: 4200 },
+          { at: now - 3600000, outcome: 'success', mode: 'direct', code: '', stage: '', durationMs: 850 }
+        ]
+      }) });
+    }
+    m = /^\/api\/records\/([^/]+)\/diagnostic-export$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (store.exportFail) return fail(store.exportFail.status || 500, store.exportFail.code || 'DIAGNOSTIC_EXPORT_FAILED', store.exportFail.message || '无法保存诊断报告');
+      const reportPath = 'C:\\Users\\demo\\AppData\\Local\\RemoteHelper\\diagnostics\\diagnostic-20261231-012500-a1b2c3.md';
+      return reply(200, { ok: true, path: reportPath, text: '# Remote Helper 连接诊断报告（脱敏）\n\n- 设备别名：O***\n- 目标：192.0.2.*:3389\n- 用户名：d***\n' });
+    }
+    if (method === 'POST' && url === '/api/diagnostics/open') {
+      store.actionCalls.push({ method, url, body: clone(body) });
+      return reply(200, { ok: true });
     }
     if (method === 'GET' && url === '/api/bootstrap') return reply(200, {
       ok: true,
@@ -2520,6 +2547,118 @@ async function main() {
     await waitFor(c, `document.querySelector('#report-layer.open .info-row') !== null && !document.querySelector('#report-retry').disabled`, 'info completes on its own');
     await click(c, '#report-close');
     await ev(c, 'window.__mock.infoDelay = 0; window.__mock.inspectDelay = 0');
+  });
+
+  await scenario('连接诊断：只读报告、重试、脱敏导出与失败恢复，不触碰连接状态', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'diagnostic cards');
+    await switchLanguage(c, 'zh');
+    const calls = () => ev(c, `window.__mock.calls.filter(call => call.url.includes('/diagnose') || call.url.includes('/diagnostic-export')).map(call => ({ method: call.method, url: call.url, body: call.body, token: call.token, credentials: call.credentials }))`);
+    const target = '.card[data-id="seed-orin-nx"] [data-action="diagnose"]';
+    await ev(c, `window.__mock.diagnoseDelay = 120; window.__copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copied = text; } } });`);
+    await click(c, target);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state b') && document.querySelector('#report-title').textContent === '连接诊断'`, 'diagnostic loading dialog');
+    assert.equal(await text(c, '.report-state b'), '正在检查连接状态');
+    assert.equal(await text(c, '#report-retry-label'), '重新检查');
+    assert.equal(await ev(c, `document.querySelector('${target}').disabled && !!document.querySelector('${target} .spin')`), true, 'diagnosing locks only its own card');
+    assert.equal(await ev(c, `document.querySelector('.card[data-id="seed-perception"] [data-action="diagnose"]').disabled`), false);
+    assert.equal(await ev(c, `document.querySelector('#report-export').hidden && document.querySelector('#report-export').disabled && document.querySelector('#report-retry').disabled`), true, 'loading hides export and blocks retry');
+    await waitFor(c, `document.querySelector('#report-layer.open .diag-row') !== null`, 'diagnostic rows');
+    assert.match(await text(c, '#report-sub'), /Orin NX · 工位.*192\.0\.2\.47:3389/);
+    assert.equal(await ev(c, `document.querySelector('.report-summary').classList.contains('warn')`), true);
+    assert.match(await text(c, '.report-summary'), /有需要关注的项目[\s\S]*以下结果来自本机当前探测/);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.diag-row .cap-name')).map(n => n.textContent)`), ['已保存登录凭据', '自动准备远程桌面', '远程桌面端口可达', 'SSH 端口可达']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.diag-row .cap-status')).map(n => n.textContent)`), ['需关注', '提示', '通过', '需关注']);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.diag-row')).map(n => n.className)`), ['cap-row diag-row warn', 'cap-row diag-row info', 'cap-row diag-row ok', 'cap-row diag-row warn']);
+    assert.equal(await count(c, '.diag-history-item'), 2);
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.diag-history-item .diag-outcome')).map(n => n.textContent)`), ['失败', '成功']);
+    assert.match(await text(c, '.diag-history-item'), /自动准备[\s\S]*LAUNCH_FAILED[\s\S]*launch[\s\S]*4200 ms/);
+    assert.match(await ev(c, `document.querySelectorAll('.diag-history-item')[1].innerText`), /成功[\s\S]*直接连接[\s\S]*未提供错误信息[\s\S]*850 ms/);
+    assert.equal(await ev(c, `Array.from(document.querySelectorAll('.diag-history-item code, .diag-history-item small')).every(n => n.hasAttribute('data-no-translate'))`), true, 'fixed code and stage are not passed through localization');
+    assert.match(await text(c, '.report-notes'), /不会重启、安装或修改远端设置[\s\S]*不包含密码、私钥、令牌、完整地址或用户名/);
+    assert.deepEqual(await calls(), [{ method: 'POST', url: '/api/records/seed-orin-nx/diagnose', body: null, token: TOKEN, credentials: 'omit' }]);
+    assert.deepEqual(await ev(c, 'window.__mock.actionCalls'), [], 'diagnostics do not connect, inspect, prepare, capture or reboot');
+    assert.equal(await ev(c, `document.querySelector('${target}').disabled`), false, 'card unlocks after report loads');
+    assert.equal(await ev(c, `document.querySelector('#report-export').hidden || document.querySelector('#report-export').disabled || document.querySelector('#report-retry').disabled`), false, 'completed report enables retry and export');
+
+    await ev(c, `window.__mock.exportFail = null; window.__mock.calls.length = 0;`);
+    const expectedText = '# Remote Helper 连接诊断报告（脱敏）\n\n- 设备别名：O***\n- 目标：192.0.2.*:3389\n- 用户名：d***\n';
+    await click(c, '#report-export');
+    await waitFor(c, `window.__copied !== null && window.__mock.calls.some(call => call.url.endsWith('/diagnostic-export')) && /已导出并复制脱敏报告/.test(document.querySelector('#toast-layer').innerText)`, 'redacted export copied');
+    assert.equal(await ev(c, 'window.__copied'), expectedText, 'clipboard receives the report returned by backend');
+    assert.match(await ev(c, `document.querySelector('#toast-layer').innerText`), /已导出并复制脱敏报告[\s\S]*diagnostic-20261231-012500-a1b2c3\.md/);
+    assert.deepEqual(await calls(), [{ method: 'POST', url: '/api/records/seed-orin-nx/diagnostic-export', body: null, token: TOKEN, credentials: 'omit' }]);
+    await waitFor(c, `!document.querySelector('#report-export').disabled`, 'export button restored');
+    assert.equal(await ev(c, `document.querySelector('#report-export').hidden`), false);
+    await ev(c, `window.__mock.exportFail = { status: 500, code: 'DIAGNOSTIC_EXPORT_FAILED', message: '无法保存诊断报告（模拟）' };`);
+    const exported = (await calls()).length;
+    await click(c, '#report-export');
+    await waitFor(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnostic-export')).length === ${exported + 1} && /无法保存诊断报告（模拟）/.test(document.querySelector('#toast-layer').innerText)`, 'export failure visible');
+    assert.match(await ev(c, `document.querySelector('#toast-layer').innerText`), /导出诊断报告失败[\s\S]*无法保存诊断报告（模拟）/);
+    await waitFor(c, `!document.querySelector('#report-export').disabled`, 'export failure unlocks export');
+    assert.equal(await ev(c, `document.querySelector('#report-layer').classList.contains('open') && document.querySelectorAll('.diag-row').length === 4`), true, 'export failure leaves the report intact');
+    await ev(c, 'window.__mock.exportFail = null');
+
+    await ev(c, `window.__mock.diagnoseDelay = 0; window.__mock.diagnoseReport = { recordId: 'seed-orin-nx', generatedAt: Date.now(), kind: 'rdp', summary: 'ok', checks: [{ id: 'credentials', status: 'ok' }, { id: 'auto-prepare', status: 'ok' }, { id: 'rdp-tcp', status: 'ok' }, { id: 'ssh-tcp', status: 'ok' }], history: [] };`);
+    const beforeRetry = await ev(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnose')).length`);
+    await click(c, '#report-retry');
+    await waitFor(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnose')).length === ${beforeRetry + 1} && document.querySelector('#report-layer.open .report-summary.ok') !== null && !document.querySelector('#report-retry').disabled`, 'diagnostic retry result');
+    assert.equal(await text(c, '#report-title'), '连接诊断', 'retry remains a diagnostic report');
+    assert.match(await text(c, '.report-summary', ), /基础检查通过[\s\S]*端口可达不等同于远程登录成功/);
+    assert.equal(await count(c, '.diag-row.ok'), 4);
+    assert.equal(await count(c, '.diag-history-item'), 0);
+    assert.match(await text(c, '.diag-empty'), /暂无连接记录/);
+    assert.equal(await ev(c, `document.querySelector('#report-export').hidden`), false);
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'diagnostics closed with escape');
+    assert.equal(await ev(c, 'document.activeElement && document.activeElement.dataset.action'), 'diagnose', 'focus returns to diagnostics button');
+
+    await ev(c, `window.__mock.diagnoseReport = null; window.__mock.diagnoseFail = { status: 503, code: 'DIAGNOSE_FAILED', message: '诊断服务暂时不可用（模拟）' };`);
+    await click(c, '.card[data-id="seed-perception"] [data-action="diagnose"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state.error') !== null && !document.querySelector('#report-retry').disabled`, 'diagnostic backend failure');
+    assert.equal(await text(c, '#report-title'), '连接诊断');
+    assert.match(await text(c, '.report-state.error'), /诊断未完成[\s\S]*诊断服务暂时不可用（模拟）/);
+    assert.equal(await count(c, '.diag-row, .diag-history-item'), 0, 'failure never keeps stale rows from a previous record');
+    assert.equal(await ev(c, `document.querySelector('#report-export').disabled`), true, 'failure does not offer export');
+    await ev(c, 'window.__mock.diagnoseFail = null');
+    const retriedFailure = await ev(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnose')).length`);
+    await click(c, '#report-retry');
+    await waitFor(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnose')).length === ${retriedFailure + 1} && document.querySelector('#report-layer.open .diag-row') !== null && !document.querySelector('#report-retry').disabled`, 'diagnostic retry after failure');
+    assert.match(await text(c, '#report-sub'), /感知算法机.*192\.0\.2\.82:3389/);
+    assert.match(await text(c, '.report-summary'), /有需要关注的项目/);
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'diagnostics close after recovery');
+
+    // Closing during a request must ignore its late result and release the card lock.
+    await ev(c, `window.__mock.diagnoseDelay = 240; window.__mock.diagnoseReport = { recordId: 'seed-win-build', generatedAt: Date.now(), kind: 'rdp', summary: 'error', checks: [{ id: 'rdp-tcp', status: 'error' }], history: [] };`);
+    const staleTarget = '.card[data-id="seed-win-build"] [data-action="diagnose"]';
+    await click(c, staleTarget);
+    await waitFor(c, `document.querySelector('#report-layer.open .report-state') !== null`, 'delayed diagnostics opened');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'delayed diagnostics closed');
+    await waitMs(c, 330);
+    assert.equal(await ev(c, `document.querySelector('#report-layer').classList.contains('open') || document.querySelector('${staleTarget}').disabled`), false, 'expired response does not reopen or keep card locked');
+    assert.equal(await ev(c, `document.querySelector('#report-title').textContent`), '连接诊断');
+    await ev(c, 'window.__mock.diagnoseDelay = 0; window.__mock.diagnoseReport = null');
+    // The mock backend's previous Chinese error text is not a UI label; dismiss its toast before checking the English interface.
+    await ev(c, `Array.from(document.querySelectorAll('#toast-layer .toast-close')).forEach(button => button.click())`);
+    await waitMs(c, 250);
+
+    await switchLanguage(c, 'en');
+    await click(c, '.card[data-id="seed-agx-eval"] [data-action="diagnose"]');
+    await waitFor(c, `document.querySelector('#report-layer.open .diag-row') !== null && document.querySelector('#report-title').textContent === 'Connection diagnostics'`, 'English diagnostics');
+    assert.equal(await text(c, '#report-retry-label'), 'Check again');
+    assert.deepEqual(await ev(c, `Array.from(document.querySelectorAll('.diag-row .cap-status')).map(n => n.textContent)`), ['Attention', 'Info', 'Passed', 'Attention']);
+    assert.match(await text(c, '.report-summary'), /Some checks need attention[\s\S]*current local checks/);
+    assert.match(await ev(c, `document.querySelector('.diag-history-item').innerText`), /Auto setup[\s\S]*LAUNCH_FAILED[\s\S]*launch[\s\S]*4200 ms/);
+    assert.deepEqual(await untranslated(c), [], 'diagnostic English interface contains no leftover Chinese');
+    await ev(c, 'window.__copied = null');
+    const englishExports = (await calls()).filter(call => call.url.endsWith('/diagnostic-export')).length;
+    await click(c, '#report-export');
+    await waitFor(c, `window.__mock.calls.filter(call => call.url.endsWith('/diagnostic-export')).length === ${englishExports + 1} && window.__copied !== null && /Redacted report exported and copied/.test(document.querySelector('#toast-layer').innerText)`, 'English export toast');
+    assert.deepEqual(await untranslated(c), [], 'diagnostic English export feedback contains no leftover Chinese');
+    await click(c, '#report-close');
+    await waitFor(c, `!document.querySelector('#report-layer').classList.contains('open')`, 'English diagnostics closed');
   });
 
   await scenario('Linux 英文冷启动：默认用户名取 Linux 本机用户，不退回 Windows Administrator', async open => {

@@ -116,9 +116,13 @@ class SshProvisioner:
         self._jobs_gate = threading.RLock()
         self._jobs: dict[str, PrepareJob] = {}
         self._on_success: Callable[[str], dict[str, Any]] | None = None
+        self._on_attempt: Callable[..., None] | None = None
 
     def set_completion(self, callback: Callable[[str], dict[str, Any]]) -> None:
         self._on_success = callback
+
+    def set_attempt_observer(self, callback: Callable[..., None]) -> None:
+        self._on_attempt = callback
 
     def has_active(self, record_id: str) -> bool:
         with self._jobs_gate:
@@ -208,19 +212,39 @@ class SshProvisioner:
                 pass
 
     def _run(self, job: PrepareJob, values: dict[str, Any]) -> None:
+        started = time.monotonic()
+        prepared = False
         try:
             message = self._prepare(job, values["host"], values["port"], values["username"], values["password"])
+            prepared = True
             if self._on_success is None:
                 raise ProvisionFailure("PREPARE_FAILED", "本机后台缺少连接回调，未能打开远程桌面。")
             launch = self._on_success(job.record_id)
             job.succeed(message, launch)
+            self._report_attempt(job.record_id, True, None, None, started, "prepare")
         except ProvisionFailure as exc:
             job.fail(exc.code, str(exc))
+            self._report_attempt(job.record_id, False, exc.code, job.stage, started, "prepare")
         except BackendError as exc:
             job.fail(exc.code, str(exc))
+            stage = "launch" if prepared else job.stage
+            self._report_attempt(job.record_id, False, exc.code, stage, started, "prepare")
         except Exception:
             traceback.print_exc()
             job.fail("PREPARE_FAILED", "准备远程桌面时发生错误，设备可能只完成了部分配置。请查看本机日志后重试。")
+            stage = "launch" if prepared else job.stage
+            self._report_attempt(job.record_id, False, "CONNECT_FAILED" if prepared else "PREPARE_FAILED",
+                                 stage, started, "prepare")
+
+    def _report_attempt(self, record_id: str, success: bool, code: str | None, stage: str | None,
+                        started: float, mode: str) -> None:
+        if self._on_attempt is None:
+            return
+        try:
+            self._on_attempt(record_id, success, code, stage, max(0, int((time.monotonic() - started) * 1000)), mode)
+        except Exception:
+            # Diagnostics are optional history and must never alter the job result.
+            pass
 
     @staticmethod
     def _quote(value: str) -> str:

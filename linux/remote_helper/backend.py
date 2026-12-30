@@ -30,6 +30,7 @@ from .adb_vnc import AdbVncConnector, AdbVncError
 from .discovery import UsbDiscovery
 from .device_actions import DeviceActions, DeviceOperationError
 from .device_info import DeviceInfoError, DeviceInfoService
+from .diagnostics import ConnectionDiagnostics
 from .rdp import FreeRdpLauncher, LaunchError, display_host
 from .rdp_wake import RdpDesktopWake
 from .vault import SecretVault, VaultUnavailable
@@ -47,6 +48,7 @@ _HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
 _ADB_SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
 _RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect|screenshot|reboot|ssh-workspace))?$")
 _PREPARE_ROUTE = re.compile(r"^/api/prepares/([^/]+)$")
+_DIAGNOSTIC_ROUTE = re.compile(r"^/api/records/([^/]+)/(diagnose|diagnostic-export)$")
 
 
 def _normalize_kind(value: Any) -> str:
@@ -73,6 +75,10 @@ class ApiResponse:
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, int((time.monotonic() - started) * 1000))
 
 
 def _json(status: int, payload: Any, shutdown: bool = False) -> ApiResponse:
@@ -110,6 +116,7 @@ class Backend:
                  opener: Any = None, adb_vnc: Any = None, discovery: Any = None,
                  device_actions: Any = None,
                  device_info: Any = None,
+                 diagnostics: Any = None,
                  update_feed: Callable[[], str] | None = None,
                  status_probe: Callable[[str, int], bool] | None = None,
                  ssh_opener: Any = None,
@@ -147,6 +154,10 @@ class Backend:
         self.adb_vnc = adb_vnc if adb_vnc is not None else AdbVncConnector(self.data_dir, log=self.log)
         self.discovery = discovery if discovery is not None else UsbDiscovery(self.adb_vnc, log=self.log)
         self.device_actions = device_actions if device_actions is not None else DeviceActions(self.data_dir, self.adb_vnc)
+        self.diagnostics = diagnostics if diagnostics is not None else ConnectionDiagnostics(
+            self.data_dir, self._status_probe,
+            adb_probe=lambda record: getattr(self.adb_vnc, "probe_state", lambda _host: "unknown")(str(record.get("host", ""))),
+            log=self.log)
         if provisioner is None:
             from .provisioner import SshProvisioner
             provisioner = SshProvisioner(self.data_dir)
@@ -159,6 +170,9 @@ class Backend:
         completion = getattr(self.provisioner, "set_completion", None)
         if completion:
             completion(self._complete_prepare_launch)
+        observer = getattr(self.provisioner, "set_attempt_observer", None)
+        if observer:
+            observer(self._remember_attempt)
         self._load()
         self.log("START version=%s platform=linux vault=%s" % (__version__, self.vault.label))
 
@@ -180,6 +194,13 @@ class Backend:
                     stream.write(stamp + " " + message.replace("\r", " ").replace("\n", " ")[:2000] + "\n")
             except OSError:
                 pass
+
+    def _remember_attempt(self, record_id: str, success: bool, code: str | None = None,
+                          stage: str | None = None, duration_ms: int = 0, mode: str = "direct") -> None:
+        try:
+            self.diagnostics.record_attempt(record_id, success, code, stage, duration_ms, mode)
+        except Exception as exc:
+            self.log("DIAGNOSTIC history failed type=" + type(exc).__name__)
 
     def _load(self) -> None:
         if not self.records_path.exists():
@@ -395,11 +416,17 @@ class Backend:
         if record.get("kind") == ADB_VNC_KIND:
             requested = (body or {}).get("lang", "")
             language = "en" if isinstance(requested, str) and requested.lower().startswith("en") else "zh"
+            started = time.monotonic()
             try:
                 command = self.adb_vnc.connect(record["host"], int(record["port"]), record["alias"], language)
             except AdbVncError as exc:
+                self._remember_attempt(record["id"], False, exc.code, "connect", _elapsed_ms(started), "adb")
                 self.log("ADB-VNC_CONNECT_FAILED record=%s code=%s status=%s" % (record["id"], exc.code, exc.status))
                 raise BackendError(exc.status, exc.code, str(exc)) from exc
+            except Exception:
+                self._remember_attempt(record["id"], False, "CONNECT_FAILED", "connect", _elapsed_ms(started), "adb")
+                raise
+            self._remember_attempt(record["id"], True, None, None, _elapsed_ms(started), "adb")
             record["lastConnectedAt"] = now_ms()
             record["useCount"] = int(record.get("useCount", 0)) + 1
             self._save()
@@ -418,28 +445,41 @@ class Backend:
         """Called on the preparation worker after SSH has made RDP ready."""
         with self._gate:
             record = self._find(record_id)
-            response = self._launch_record(record)
+            response = self._launch_record(record, mode="prepare")
             result = json.loads(response.body)
             if response.status != 200 or not result.get("ok"):
                 error = result.get("error") or {}
                 raise BackendError(response.status, error.get("code", "LAUNCH_FAILED"), error.get("message", "远程桌面客户端启动失败。"))
             return result
 
-    def _launch_record(self, record: dict[str, Any]) -> ApiResponse:
+    def _launch_record(self, record: dict[str, Any], *, mode: str = "direct") -> ApiResponse:
         if record.get("kind") == ADB_VNC_KIND:
             raise BackendError(400, "INVALID_ARGUMENT", "USB ADB 连接需要通过内置 VNC 远程桌面打开。")
-        password = self._password(record, required=False)
-        username = record.get("username", "").strip() or getpass.getuser()
-        if self.rdp_wake is not None and password and username:
-            try:
-                outcome = self.rdp_wake.try_wake(record["host"], username, password)
-            except Exception:
-                outcome = "SSH_ERROR"
-            self.log("RDP_WAKE host=%s outcome=%s" % (record["host"], outcome))
+        started = time.monotonic()
         try:
+            password = self._password(record, required=False)
+            username = record.get("username", "").strip() or getpass.getuser()
+            if self.rdp_wake is not None and password and username:
+                try:
+                    outcome = self.rdp_wake.try_wake(record["host"], username, password)
+                except Exception:
+                    outcome = "SSH_ERROR"
+                self.log("RDP_WAKE host=%s outcome=%s" % (record["host"], outcome))
             self.launcher.launch(record["host"], int(record["port"]), username, password)
+        except BackendError as exc:
+            if mode == "direct":
+                self._remember_attempt(record["id"], False, exc.code, "launch", _elapsed_ms(started), mode)
+            raise
         except LaunchError as exc:
+            if mode == "direct":
+                self._remember_attempt(record["id"], False, exc.code, "launch", _elapsed_ms(started), mode)
             raise BackendError(502, exc.code, str(exc)) from exc
+        except Exception:
+            if mode == "direct":
+                self._remember_attempt(record["id"], False, "CONNECT_FAILED", "launch", _elapsed_ms(started), mode)
+            raise
+        if mode == "direct":
+            self._remember_attempt(record["id"], True, None, None, _elapsed_ms(started), mode)
         record["lastConnectedAt"] = now_ms()
         record["useCount"] = int(record.get("useCount", 0)) + 1
         self._save()
@@ -656,6 +696,36 @@ class Backend:
             except DeviceOperationError as exc:
                 self.log("OPEN_SCREENSHOT_FAILED code=%s" % exc.code)
                 raise BackendError(exc.status, exc.code, str(exc)) from exc
+        if method == "POST" and path == "/api/diagnostics/open":
+            try:
+                return _json(200, self.device_actions.open_diagnostic(body.get("path"), body.get("folder") is True))
+            except DeviceOperationError as exc:
+                self.log("OPEN_DIAGNOSTIC_FAILED code=%s" % exc.code)
+                raise BackendError(exc.status, exc.code, str(exc)) from exc
+        diagnostic_match = _DIAGNOSTIC_ROUTE.fullmatch(path)
+        if diagnostic_match:
+            if method != "POST":
+                return _json(405, {"ok": False, "error": {"code": "METHOD_NOT_ALLOWED", "message": "不支持这个请求方法。"}})
+            record_id = urllib.parse.unquote(diagnostic_match.group(1))
+            action = diagnostic_match.group(2)
+            with self._gate:
+                snapshot = dict(self._find(record_id))
+            try:
+                report = self.diagnostics.diagnose(snapshot)
+            except Exception as exc:
+                self.log("DIAGNOSE failed record=%s type=%s" % (record_id, type(exc).__name__))
+                raise BackendError(502, "DIAGNOSE_FAILED", "暂时无法完成连接诊断，请稍后重试。") from exc
+            if action == "diagnose":
+                self.log("DIAGNOSE ok record=%s summary=%s checks=%d" %
+                         (record_id, report.get("summary", ""), len(report.get("checks", []))))
+                return _json(200, {"ok": True, "report": report})
+            try:
+                exported = self.diagnostics.export(snapshot, report, __version__)
+            except OSError as exc:
+                self.log("DIAGNOSTIC export failed record=%s type=%s" % (record_id, type(exc).__name__))
+                raise BackendError(500, "DIAGNOSTIC_EXPORT_FAILED", "无法保存脱敏报告，请检查应用数据目录的写入权限。") from exc
+            self.log("DIAGNOSTIC export record=%s chars=%d" % (record_id, len(exported.get("text", ""))))
+            return _json(200, {"ok": True, "path": exported["path"], "text": exported["text"]})
         if method == "POST" and path == "/api/usb-discovery":
             # Probing ADB and USB network adapters can wait on a disconnected board.
             # Keep it outside the vault lock so saving, editing and searching records

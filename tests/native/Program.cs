@@ -758,6 +758,8 @@ internal static class Program
         DeviceInfoTests.RunAll(Run);
         RdpWakeTests.RunAll(Run);
         RemoteScriptTests.RunAll(Run);
+        DiagnosticsTests.RunAll(Run);
+        LiveDiagnosticsTests.RunAll(Run);
         LiveDeviceInfoTests.RunAll(Run);
 
         Console.WriteLine();

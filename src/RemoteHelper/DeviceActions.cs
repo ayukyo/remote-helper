@@ -80,6 +80,18 @@ internal sealed class DeviceActions
         Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
     }
 
+    public void OpenDiagnostic(string path, bool folder)
+    {
+        string diagnosticDir = Path.Combine(Path.GetDirectoryName(_directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))!, "diagnostics");
+        string root = Path.GetFullPath(diagnosticDir) + Path.DirectorySeparatorChar;
+        string full = Path.GetFullPath(path);
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+            throw new DeviceOperationException(404, "DIAGNOSTIC_NOT_FOUND", "诊断报告不存在或已被移动。");
+        string target = folder ? Path.GetDirectoryName(full)! : full;
+        if (_opener is not null) { _opener(target); return; }
+        Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+    }
+
     private static SshClient Connect(string host, string username, string password)
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
