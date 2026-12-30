@@ -22,10 +22,15 @@ internal sealed class SshWorkspaceManager
 
     public Action<ISshWorkspaceSession>? Opener { get; set; }
 
-    public async Task OpenAsync(Record record, string password, Action<string> acceptHostKey, CancellationToken cancellationToken = default)
+    public Task OpenAsync(Record record, string password, Action<string> acceptHostKey, CancellationToken cancellationToken = default) =>
+        OpenAsync(record, password, "", "", acceptHostKey, cancellationToken);
+
+    public async Task OpenAsync(Record record, string password, string privateKey, string keyPassphrase,
+        Action<string> acceptHostKey, CancellationToken cancellationToken = default)
     {
-        if (record.Kind != Backend.RdpKind || string.IsNullOrWhiteSpace(record.Username) || string.IsNullOrEmpty(password))
-            throw new SshWorkspaceException("SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要已保存用户名和密码的远程桌面连接。");
+        if (record.Kind != Backend.RdpKind || string.IsNullOrWhiteSpace(record.Username)
+            || (string.IsNullOrEmpty(password) && string.IsNullOrEmpty(privateKey)))
+            throw new SshWorkspaceException("SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。");
         if (Opener is null) throw new SshWorkspaceException("SSH_UI_UNAVAILABLE", "当前窗口无法打开 SSH 工作台。");
         string host = record.Host.Trim();
         string pin = record.SshHostKey ?? "";
@@ -36,7 +41,7 @@ internal sealed class SshWorkspaceManager
             // through synchronous wrappers. Never resume on the caller's UI context:
             // the desktop request pump must not be needed to finish an SSH handshake.
             session = _factory is null
-                ? await Task.Run(() => Connect(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
+                ? await Task.Run(() => Connect(host, 22, record.Username, password, privateKey, keyPassphrase, pin, acceptHostKey, cancellationToken), cancellationToken).ConfigureAwait(false)
                 : await _factory(host, 22, record.Username, password, pin, acceptHostKey, cancellationToken).ConfigureAwait(false);
         }
         catch (SshWorkspaceException ex)
@@ -47,7 +52,7 @@ internal sealed class SshWorkspaceManager
         catch (Exception ex) when (ex is SshAuthenticationException or AuthenticationException)
         {
             _log("SSH-WORKSPACE authentication failed host=" + host + " type=" + ex.GetType().Name);
-            throw new SshWorkspaceException("SSH_AUTH_FAILED", "SSH 登录失败，请检查设备上的用户名和密码。");
+            throw new SshWorkspaceException("SSH_AUTH_FAILED", "SSH 登录失败，请检查设备上的用户名以及密码或私钥。");
         }
         catch (Exception ex) when (ex is SocketException or TimeoutException or SshOperationTimeoutException or OperationCanceledException)
         {
@@ -70,10 +75,37 @@ internal sealed class SshWorkspaceManager
         }
     }
 
-    private static ISshWorkspaceSession Connect(string host, int port, string username, string password, string pin,
+    internal static AuthenticationMethod BuildAuthentication(string username, string password, string privateKey, string keyPassphrase)
+    {
+        if (string.IsNullOrEmpty(privateKey)) return new PasswordAuthenticationMethod(username, password);
+        return new PrivateKeyAuthenticationMethod(username, LoadPrivateKey(privateKey, keyPassphrase));
+    }
+
+    private static PrivateKeyFile LoadPrivateKey(string privateKey, string keyPassphrase)
+    {
+        try
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(privateKey);
+            return new PrivateKeyFile(new MemoryStream(bytes, writable: false),
+                string.IsNullOrEmpty(keyPassphrase) ? null : keyPassphrase);
+        }
+        catch (Exception)
+        {
+            // Library parse errors can include fragments of the input. Never log them.
+            throw new SshWorkspaceException("SSH_KEY_INVALID", "无法读取 SSH 私钥，请检查私钥文件格式与口令。");
+        }
+    }
+
+    internal static void ValidatePrivateKey(string privateKey, string keyPassphrase)
+    {
+        var key = LoadPrivateKey(privateKey, keyPassphrase);
+        GC.KeepAlive(key);
+    }
+
+    private static ISshWorkspaceSession Connect(string host, int port, string username, string password, string privateKey, string keyPassphrase, string pin,
         Action<string> acceptHostKey, CancellationToken ct)
     {
-        var info = new ConnectionInfo(host, port, username, new PasswordAuthenticationMethod(username, password))
+        var info = new ConnectionInfo(host, port, username, BuildAuthentication(username, password, privateKey, keyPassphrase))
         {
             Timeout = TimeSpan.FromSeconds(12)
         };
@@ -101,7 +133,7 @@ internal sealed class SshWorkspaceManager
             client.Connect();
             if (!client.IsConnected) throw new SshException("SSH connection was not established.");
             if (changed) acceptHostKey(accepted);
-            return new SshWorkspaceSession(client, host, port, username, password, accepted);
+            return new SshWorkspaceSession(client, host, port, username, password, accepted, privateKey, keyPassphrase);
         }
         catch
         {
@@ -115,7 +147,7 @@ internal sealed class SshWorkspaceManager
 internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
 {
     private readonly SshClient _client;
-    private readonly string _host, _username, _password;
+    private readonly string _host, _username, _password, _privateKey, _keyPassphrase;
     private readonly int _port;
     private readonly string _acceptedFingerprint;
     private readonly object _gate = new();
@@ -136,17 +168,19 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
     public event Action<byte[]>? Output;
     public event Action<string, string>? ShellClosed;
 
-    public SshWorkspaceSession(SshClient client, string host, int port, string username, string password, string acceptedFingerprint)
+    public SshWorkspaceSession(SshClient client, string host, int port, string username, string password, string acceptedFingerprint,
+        string privateKey = "", string keyPassphrase = "")
     {
         _client = client;
         _host = host; _port = port; _username = username; _password = password; _acceptedFingerprint = acceptedFingerprint;
+        _privateKey = privateKey; _keyPassphrase = keyPassphrase;
         _sftp = ConnectSftp();
         _home = string.IsNullOrEmpty(_sftp.WorkingDirectory) ? "/" : SshWorkspacePaths.Normalize("/", _sftp.WorkingDirectory);
     }
 
     private SftpClient ConnectSftp()
     {
-        var info = new ConnectionInfo(_host, _port, _username, new PasswordAuthenticationMethod(_username, _password))
+        var info = new ConnectionInfo(_host, _port, _username, SshWorkspaceManager.BuildAuthentication(_username, _password, _privateKey, _keyPassphrase))
         {
             Timeout = TimeSpan.FromSeconds(12)
         };

@@ -210,12 +210,13 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
         opened = []
-        self.backend.ssh_opener = lambda record, password: opened.append((record, password))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase: opened.append((record, password, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result), (200, {"ok": True}))
         self.assertEqual(len(opened), 1)
-        session_record, session_password = opened.pop()
+        session_record, session_password, session_key, session_passphrase = opened.pop()
         self.assertEqual((session_record["id"], session_password), (rid, secret))
+        self.assertEqual((session_key, session_passphrase), ("", ""))
         self.assertNotIn(secret, self.backend.log_path.read_text(encoding="utf-8"))
 
         self.backend.ssh_opener = None
@@ -223,7 +224,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_UI_UNAVAILABLE"))
         self.assertEqual(opened, [])
 
-        self.backend.ssh_opener = lambda record, password: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase: (_ for _ in ()).throw(RuntimeError("private opener failure " + password))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (500, "SSH_WORKSPACE_FAILED"))
         self.assertNotIn(secret, json.dumps(result))
@@ -238,7 +239,7 @@ class BackendTests(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
-        self.backend.ssh_opener = lambda record, password: opened.append(record)
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase: opened.append((record, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
         status, created = self.request("POST", "/api/records", {
@@ -251,6 +252,66 @@ class BackendTests(unittest.TestCase):
         status, result = self.request("POST", "/api/records/missing/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (404, "NOT_FOUND"))
         self.assertEqual(opened, [])
+
+    def test_ssh_private_key_is_encrypted_hidden_and_used_for_key_only_login(self):
+        try:
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric import rsa
+        except ImportError:
+            self.skipTest("cryptography unavailable")
+        source = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        private_pem = source.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        ).decode("ascii")
+        protected_pem = source.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"key phrase"),
+        ).decode("ascii")
+        status, error = self.request("POST", "/api/records", {
+            "host": "192.0.2.60", "sshPrivateKey": private_pem, "sshKeyPassphrase": "",
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("用户名", error["error"]["message"])
+        status, error = self.request("POST", "/api/records", {
+            "host": "192.0.2.60", "username": "orbbec", "sshPrivateKey": private_pem, "sshKeyPassphrase": "wrong",
+        })
+        self.assertEqual(status, 400)
+        status, error = self.request("POST", "/api/records", {
+            "host": "192.0.2.60", "username": "orbbec", "sshPrivateKey": "not a private key",
+        })
+        self.assertEqual(status, 400)
+        status, created = self.request("POST", "/api/records", {
+            "host": "192.0.2.60", "username": "orbbec", "sshPrivateKey": protected_pem, "sshKeyPassphrase": "key phrase",
+        })
+        self.assertEqual(status, 201)
+        record = created["record"]
+        rid = record["id"]
+        self.assertEqual((record["hasSshKey"], record["hasSshKeyPassphrase"], record["hasPassword"]), (True, True, False))
+        self.assertNotIn(private_pem, json.dumps(created))
+        self.assertNotIn("key phrase", json.dumps(created))
+        raw = json.loads(self.backend.records_path.read_text(encoding="utf-8"))
+        stored = raw["records"][0]
+        self.assertNotIn("BEGIN PRIVATE KEY", json.dumps(stored))
+        self.assertNotIn("key phrase", json.dumps(stored))
+        opened = []
+        self.backend.ssh_opener = lambda rec, password, private_key, key_passphrase: opened.append((rec, password, private_key, key_passphrase))
+        status, opened_result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, opened_result), (200, {"ok": True}))
+        self.assertEqual(len(opened), 1)
+        _, password, key, phrase = opened.pop()
+        self.assertEqual((password, key, phrase), ("", protected_pem, "key phrase"))
+        status, updated = self.request("PUT", f"/api/records/{rid}", {"sshPrivateKey": private_pem})
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["record"]["hasSshKeyPassphrase"], False)
+        status, listed = self.request("GET", "/api/bootstrap")
+        self.assertEqual(status, 200)
+        self.assertNotIn("key phrase", json.dumps(listed))
+        status, cleared = self.request("PUT", f"/api/records/{rid}", {"sshPrivateKey": ""})
+        self.assertEqual(status, 200)
+        self.assertEqual((cleared["record"]["hasSshKey"], cleared["record"]["hasSshKeyPassphrase"]), (False, False))
+        status, error = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, error["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
+        self.assertNotIn(private_pem, self.backend.log_path.read_text(encoding="utf-8"))
 
 
 class RdpTests(unittest.TestCase):

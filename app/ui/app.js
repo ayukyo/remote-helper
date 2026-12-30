@@ -154,6 +154,8 @@
     formErr: $('form-err'), primaryLabel: $('primary-label'), saveOnly: $('save-only'), toastLayer: $('toast-layer'),
     primaryBtn: $('primary-btn'), cancelBtn: $('cancel-btn'), dlgClose: $('dlg-close'),
     clearPwRow: $('clear-pw-row'), clearPw: $('f-clear-password'), fAutoPrepare: $('f-auto-prepare'),
+    sshKeyBox: $('ssh-key-box'), fSshKey: $('f-ssh-key'), fSshKeyPassphrase: $('f-ssh-key-passphrase'),
+    clearSshKeyRow: $('clear-ssh-key-row'), clearSshKey: $('f-clear-ssh-key'), sshKeyHint: $('ssh-key-hint'),
     kindRdp: $('kind-rdp'), kindAdb: $('kind-adb-vnc'), kindHint: $('kind-hint'),
     fAddressLabel: $('f-address-label'), fAliasLabel: $('f-alias-label'), fPortLabel: $('f-port-label'),
     credRow: $('cred-row'), autoPrepareBox: $('auto-prepare-box'), privacyBox: $('privacy-box'),
@@ -1536,9 +1538,10 @@
     els.kindRdp.disabled = !!locked;
     els.kindAdb.disabled = !!locked;
     els.credRow.hidden = vnc;
+    els.sshKeyBox.hidden = vnc;
     els.autoPrepareBox.hidden = vnc;
     els.privacyBox.hidden = vnc;
-    if (vnc) els.clearPwRow.classList.remove('show');
+    if (vnc) { els.clearPwRow.classList.remove('show'); els.clearSshKeyRow.classList.remove('show'); }
     els.fAddressLabel.textContent = vnc ? 'ADB 序列号' : '设备地址';
     els.fAddress.placeholder = vnc ? '例如 0123456789ABCDEF' : '用户名@192.0.2.47 或 用户名:密码@192.0.2.47';
     els.fPortLabel.textContent = vnc ? 'VNC 端口' : '端口';
@@ -1562,6 +1565,9 @@
     els.fPort.value = '';
     els.fUser.value = '';
     els.fPassword.value = '';
+    els.fSshKey.value = '';
+    els.fSshKeyPassphrase.value = '';
+    els.clearSshKey.checked = false;
     els.fAutoPrepare.checked = false;
     els.fPassword.type = 'password';
     els.peek.textContent = '显示';
@@ -1607,6 +1613,9 @@
     els.saveOnly.disabled = busy;
     els.cancelBtn.disabled = busy;
     els.dlgClose.disabled = busy;
+    els.fSshKey.disabled = busy;
+    els.fSshKeyPassphrase.disabled = busy;
+    els.clearSshKey.disabled = busy;
     els.primaryLabel.textContent = busy ? '处理中…' : els.primaryLabel.dataset.idle || '保存';
   }
 
@@ -1631,6 +1640,11 @@
     els.fPassword.value = '';
     els.clearPw.checked = false;
     els.clearPwRow.classList.remove('show');
+    els.fSshKey.value = '';
+    els.fSshKeyPassphrase.value = '';
+    els.clearSshKey.checked = false;
+    els.clearSshKeyRow.classList.remove('show');
+    els.sshKeyHint.textContent = '可选';
     els.fAutoPrepare.checked = false;
     setFormKind(initialKind, mode === 'edit');
     if (mode === 'edit' && rec) {
@@ -1643,6 +1657,8 @@
       els.pwHint.textContent = rec.hasPassword ? '已加密保存' : '';
       els.fPassword.placeholder = rec.hasPassword ? '留空保持不变' : '可留空';
       els.clearPwRow.classList.toggle('show', !isVncRecord(rec) && !!rec.hasPassword);
+      els.clearSshKeyRow.classList.toggle('show', !isVncRecord(rec) && !!rec.hasSshKey);
+      els.sshKeyHint.textContent = !isVncRecord(rec) && rec.hasSshKey ? '已加密保存' : '可选';
       els.fAutoPrepare.checked = !!rec.autoPrepare;
       els.primaryLabel.dataset.idle = '保存并连接';
       els.saveOnly.style.display = '';
@@ -1676,6 +1692,9 @@
   function closeForm(force) {
     if (state.fatal || (state.busy && force !== true)) return;
     state.form = null;
+    els.fSshKey.value = '';
+    els.fSshKeyPassphrase.value = '';
+    els.clearSshKey.checked = false;
     els.overlay.classList.remove('open');
     els.overlay.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = els.failureLayer.classList.contains('open') ? 'hidden' : '';
@@ -1732,6 +1751,19 @@
     const autoPrepare = vnc ? false : els.fAutoPrepare.checked;
     const existing = mode === 'edit' ? getRecord(recordId) : null;
     if (mode === 'edit' && !existing) { closeForm(); return; }
+    const sshKeyFile = vnc ? null : (els.fSshKey.files && els.fSshKey.files[0]);
+    const sshKeyPassphrase = vnc ? '' : els.fSshKeyPassphrase.value;
+    const clearSshKey = vnc ? false : els.clearSshKey.checked;
+    if (!vnc) {
+      if (sshKeyPassphrase.length > 1024) { els.formErr.textContent = 'SSH 私钥口令过长'; els.fSshKeyPassphrase.focus(); return; }
+      if (sshKeyFile && sshKeyFile.size > 65536) { els.formErr.textContent = 'SSH 私钥文件不能超过 64 KiB'; els.fSshKey.focus(); return; }
+      if (clearSshKey && sshKeyFile) { els.formErr.textContent = '请二选一：移除已保存的私钥，或选择新私钥文件'; els.fSshKey.focus(); return; }
+      if (sshKeyPassphrase && !sshKeyFile && !(mode === 'edit' && existing && existing.hasSshKey && existing.hasSshKeyPassphrase)) {
+        els.formErr.textContent = mode === 'edit' && existing && existing.hasSshKey
+          ? '当前保存的 SSH 私钥未设置口令，请重新选择私钥文件并填写口令'
+          : '填写私钥口令时，请同时选择私钥文件'; els.fSshKey.focus(); return;
+      }
+    }
     if (autoPrepare) {
       const hasPasswordAfter = !!password || (mode === 'edit' && !!existing && existing.hasPassword && !els.clearPw.checked);
       if (!username) {
@@ -1755,6 +1787,19 @@
     els.formErr.textContent = '';
     setFormBusy(true);
     let saved = null;
+    let sshPrivateKey = '';
+    if (sshKeyFile) {
+      try {
+        sshPrivateKey = await sshKeyFile.text();
+        if (!sshPrivateKey.trim()) throw new Error('SSH 私钥文件为空');
+      } catch (err) {
+        state.busy = false;
+        setFormBusy(false);
+        els.formErr.textContent = err && err.message ? err.message : '无法读取 SSH 私钥文件';
+        els.fSshKey.focus();
+        return;
+      }
+    }
     try {
       if (mode === 'edit') {
         const patch = vnc
@@ -1763,6 +1808,9 @@
         if (!vnc) {
           if (password) patch.password = password;
           else if (els.clearPw.checked && existing.hasPassword) patch.password = '';
+          if (sshKeyFile) { patch.sshPrivateKey = sshPrivateKey; patch.sshKeyPassphrase = sshKeyPassphrase; }
+          else if (clearSshKey && existing.hasSshKey) patch.sshPrivateKey = '';
+          else if (sshKeyPassphrase && existing.hasSshKey) patch.sshKeyPassphrase = sshKeyPassphrase;
         }
         const data = await api('PUT', '/api/records/' + encodeURIComponent(recordId), patch);
         saved = data.record;
@@ -1771,7 +1819,9 @@
         render();
         simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub" data-no-translate>' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
       } else {
-        const data = await api('POST', '/api/records', { alias: alias || parsed.host, host: parsed.host, port: port, kind: kind, username: username, password: password, group: '未分组', autoPrepare: autoPrepare });
+        const body = { alias: alias || parsed.host, host: parsed.host, port: port, kind: kind, username: username, password: password, group: '未分组', autoPrepare: autoPrepare };
+        if (sshKeyFile) { body.sshPrivateKey = sshPrivateKey; body.sshKeyPassphrase = sshKeyPassphrase; }
+        const data = await api('POST', '/api/records', body);
         saved = data.record;
         replaceRecord(saved);
         state.query = '';

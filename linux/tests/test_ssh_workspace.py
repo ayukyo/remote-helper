@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import os
 import socket
 import stat
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from remote_helper.ssh_workspace import PythonSshWorkspace, SshEventRelay, SshKeyStore, SshWorkspaceError, _PinPolicy
+from remote_helper.ssh_workspace import PythonSshWorkspace, SshEventRelay, SshKeyStore, SshWorkspaceError, _PinPolicy, load_private_key
 
 
 class LocalSftp:
@@ -266,6 +267,27 @@ class SshWorkspaceTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(output), b"ok\r\n")
         session.close()
         self.assertTrue(self.client.closed)
+
+    def test_private_key_auth_uses_pkey_only_and_clears_key_material_after_connect(self):
+        try:
+            import paramiko
+            key = paramiko.RSAKey.generate(2048)
+            source = io.StringIO()
+            key.write_private_key(source)
+            private_pem = source.getvalue()
+        except ImportError:
+            self.skipTest("paramiko unavailable")
+        with self.assertRaises(SshWorkspaceError) as caught:
+            load_private_key("not a private key")
+        self.assertEqual(caught.exception.code, "SSH_KEY_INVALID")
+        session = self.make(private_key=private_pem, key_passphrase="")
+        session._connect()
+        self.assertIsNotNone(self.client.connected["pkey"])
+        self.assertIsNone(self.client.connected["password"])
+        self.assertFalse(self.client.connected["look_for_keys"])
+        self.assertFalse(self.client.connected["allow_agent"])
+        self.assertEqual((session._password, session._private_key, session._key_passphrase), ("", "", ""))
+        session.close()
 
     def test_handle_replies_and_validates_request_ids(self):
         session = self.make()

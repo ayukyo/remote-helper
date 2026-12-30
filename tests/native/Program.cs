@@ -755,6 +755,7 @@ internal static class Program
         ProvisioningTests.RunAll(Run);
         UpdaterTests.RunAll(Run);
         SshWorkspaceTests.RunAll(Run);
+        SshKeyTests.RunAll(Run);
         DeviceInfoTests.RunAll(Run);
         RdpWakeTests.RunAll(Run);
         RemoteScriptTests.RunAll(Run);

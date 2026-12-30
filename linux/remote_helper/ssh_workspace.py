@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import posixpath
@@ -30,6 +31,46 @@ class SshWorkspaceError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+def load_private_key(private_key: str, passphrase: str = "") -> Any:
+    """Parse an in-memory PEM/OpenSSH private key without writing it to disk."""
+    try:
+        import paramiko
+        candidates = [getattr(paramiko, name) for name in ("RSAKey", "ECDSAKey", "Ed25519Key", "DSSKey")
+                      if hasattr(paramiko, name)]
+        for key_type in candidates:
+            try:
+                return key_type.from_private_key(io.StringIO(private_key), password=passphrase or None)
+            except Exception:
+                continue
+        # Older Paramiko releases only parse PKCS#1 keys directly. Convert a
+        # valid PKCS#8 PEM in memory so its RSA/EC/Ed25519 key remains usable.
+        try:
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+            loaded = serialization.load_pem_private_key(
+                private_key.encode("utf-8"), password=passphrase.encode("utf-8") if passphrase else None)
+            if isinstance(loaded, ec.EllipticCurvePrivateKey):
+                converted, key_type = loaded.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption()), paramiko.ECDSAKey
+            elif isinstance(loaded, rsa.RSAPrivateKey):
+                converted, key_type = loaded.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption()), paramiko.RSAKey
+            elif isinstance(loaded, ed25519.Ed25519PrivateKey) and hasattr(paramiko, "Ed25519Key"):
+                converted, key_type = loaded.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
+                    serialization.NoEncryption()), paramiko.Ed25519Key
+            else:
+                raise ValueError("unsupported key")
+            return key_type.from_private_key(io.StringIO(converted.decode("ascii")), password=None)
+        except Exception:
+            pass
+    except ImportError:
+        pass
+    raise SshWorkspaceError("SSH_KEY_INVALID", "无法读取 SSH 私钥，请检查私钥文件格式与口令。")
 
 
 _SYSTEM_ROOTS = frozenset({
@@ -131,10 +172,13 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                   *, pick_upload: Callable[[], list[str]] | None = None,
                   pick_download: Callable[[str], str | None] | None = None,
                   pick_folder: Callable[[str], str | None] | None = None,
-                  key_store: SshKeyStore | None = None, client_factory: Any = None):
+                  key_store: SshKeyStore | None = None, client_factory: Any = None,
+                  private_key: str = "", key_passphrase: str = ""):
         self.host = host.strip("[]")
         self.username = username.strip()
         self._password = password
+        self._private_key = private_key
+        self._key_passphrase = key_passphrase
         self.emit = emit
         self.log = log or (lambda _message: None)
         self.pick_upload = pick_upload or (lambda: [])
@@ -183,15 +227,18 @@ class PythonSshWorkspace(ArchiveJobsMixin):
             else:
                 client._rh_policy = policy
             try:
+                key = load_private_key(self._private_key, self._key_passphrase) if self._private_key else None
+                authentication = ({"pkey": key, "password": None} if key is not None
+                                  else {"password": self._password})
                 client.connect(hostname=self.host, port=22, username=self.username,
-                               password=self._password, timeout=15, banner_timeout=15,
+                               **authentication, timeout=15, banner_timeout=15,
                                auth_timeout=15, look_for_keys=False, allow_agent=False)
             except SshWorkspaceError:
                 raise
             except Exception as exc:
                 name = type(exc).__name__
                 if "Authentication" in name:
-                    raise SshWorkspaceError("SSH_AUTH_FAILED", "SSH 登录失败，请检查用户名和密码。") from exc
+                    raise SshWorkspaceError("SSH_AUTH_FAILED", "SSH 登录失败，请检查用户名以及密码或私钥。") from exc
                 if "BadHostKey" in name or "HostKeyChanged" in name:
                     raise SshWorkspaceError("SSH_HOST_KEY_CHANGED", "设备 SSH 主机指纹已变化，连接被拒绝。") from exc
                 raise SshWorkspaceError("SSH_CONNECT_FAILED", "无法连接设备的 SSH 服务，请检查网络或稍后重试。") from exc
@@ -218,6 +265,8 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                     except Exception:
                         self.home = "/"
             self._password = ""
+            self._private_key = ""
+            self._key_passphrase = ""
             self.log("SSH_CONNECTED host=%s" % self.host)
         except Exception:
             raise

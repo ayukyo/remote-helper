@@ -35,6 +35,8 @@ internal sealed class Record
     [JsonPropertyName("credentialTarget")] public string? CredentialTarget { get; set; }
     [JsonPropertyName("autoPrepare")] public bool AutoPrepare { get; set; }
     [JsonPropertyName("sshHostKey")] public string? SshHostKey { get; set; }
+    [JsonPropertyName("sshPrivateKeyProtected")] public string? SshPrivateKeyProtected { get; set; }
+    [JsonPropertyName("sshKeyPassphraseProtected")] public string? SshKeyPassphraseProtected { get; set; }
 
     public Record Clone() => (Record)MemberwiseClone();
 }
@@ -75,7 +77,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.16.0";
+    public const string AppVersion = "1.17.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -361,7 +363,13 @@ public sealed class Backend
             if (record.Username.Length > 0) throw new ArgumentException("USB ADB 远程连接使用设备序列号，不需要用户名。");
             if (record.AutoPrepare) throw new ArgumentException("USB ADB 远程连接无需自动准备远程桌面。");
             if (!string.IsNullOrEmpty(record.PasswordProtected)) throw new ArgumentException("USB ADB 远程连接不会保存密码。");
+            if (!string.IsNullOrEmpty(record.SshPrivateKeyProtected) || !string.IsNullOrEmpty(record.SshKeyPassphraseProtected))
+                throw new ArgumentException("USB ADB 远程连接不会保存 SSH 密钥。");
         }
+        if (!string.IsNullOrEmpty(record.SshPrivateKeyProtected) && string.IsNullOrWhiteSpace(record.Username))
+            throw new ArgumentException("使用 SSH 私钥前，请填写设备登录用户名。");
+        if (string.IsNullOrEmpty(record.SshPrivateKeyProtected) && !string.IsNullOrEmpty(record.SshKeyPassphraseProtected))
+            throw new ArgumentException("SSH 私钥口令需要同时提供私钥。");
     }
 
     private static void AssertAutoPrepare(Record record, bool hasPassword)
@@ -388,6 +396,8 @@ public sealed class Backend
         string password = GetString(data, "password", "");
         string alias = GetString(data, "alias", "").Trim();
         string host = GetString(data, "host", "").Trim();
+        string sshPrivateKey = GetString(data, "sshPrivateKey", "");
+        string sshKeyPassphrase = GetString(data, "sshKeyPassphrase", "");
         if (string.IsNullOrWhiteSpace(alias)) alias = host;
         string group = GetString(data, "group", "").Trim();
         if (string.IsNullOrWhiteSpace(group)) group = "未分组";
@@ -399,6 +409,18 @@ public sealed class Backend
             if (password.Length > 0) throw new ArgumentException("USB ADB 远程连接不需要密码，也不会保存密码。");
             if (GetBool(data, "autoPrepare", false))
                 throw new ArgumentException("USB ADB 远程连接无需自动准备远程桌面。");
+            if (sshPrivateKey.Length > 0 || sshKeyPassphrase.Length > 0)
+                throw new ArgumentException("USB ADB 远程连接不需要 SSH 私钥。");
+        }
+        string username = kind == AdbVncKind ? "" : GetString(data, "username", "").Trim();
+        if (sshPrivateKey.Length > 65536) throw new ArgumentException("SSH 私钥文件不能超过 64 KiB。");
+        if (sshKeyPassphrase.Length > 1024) throw new ArgumentException("SSH 私钥口令过长。");
+        if (sshKeyPassphrase.Length > 0 && sshPrivateKey.Length == 0)
+            throw new ArgumentException("SSH 私钥口令需要同时提供私钥。");
+        if (sshPrivateKey.Length > 0)
+        {
+            if (string.IsNullOrWhiteSpace(username)) throw new ArgumentException("使用 SSH 私钥前，请填写设备登录用户名。");
+            ValidateSshPrivateKey(sshPrivateKey, sshKeyPassphrase);
         }
 
         int port = kind == AdbVncKind ? 5900 : 3389;
@@ -415,7 +437,7 @@ public sealed class Backend
             Alias = alias,
             Host = host,
             Port = port,
-            Username = kind == AdbVncKind ? "" : GetString(data, "username", "").Trim(),
+            Username = username,
             Group = group,
             Pinned = GetBool(data, "pinned", false),
             LastConnectedAt = null,
@@ -425,6 +447,8 @@ public sealed class Backend
             CredentialDeployed = false,
             CredentialTarget = null,
             AutoPrepare = kind == AdbVncKind ? false : GetBool(data, "autoPrepare", false),
+            SshPrivateKeyProtected = sshPrivateKey.Length > 0 ? ProtectSecret(sshPrivateKey) : null,
+            SshKeyPassphraseProtected = sshKeyPassphrase.Length > 0 ? ProtectSecret(sshKeyPassphrase) : null,
         };
         AssertRecordFields(record);
         AssertAutoPreparePassword(record, password);
@@ -482,6 +506,41 @@ public sealed class Backend
         candidate.Group = candidate.Group.Trim();
         if (string.IsNullOrWhiteSpace(candidate.Alias)) candidate.Alias = candidate.Host;
         if (string.IsNullOrWhiteSpace(candidate.Group)) candidate.Group = "未分组";
+
+        if (patch.TryGetProperty("sshPrivateKey", out _))
+        {
+            string privateKey = GetString(patch, "sshPrivateKey", "");
+            string passphrase = GetString(patch, "sshKeyPassphrase", "");
+            if (privateKey.Length > 65536) throw new ArgumentException("SSH 私钥文件不能超过 64 KiB。");
+            if (passphrase.Length > 1024) throw new ArgumentException("SSH 私钥口令过长。");
+            if (privateKey.Length > 0)
+            {
+                if (string.IsNullOrWhiteSpace(candidate.Username)) throw new ArgumentException("使用 SSH 私钥前，请填写设备登录用户名。");
+                ValidateSshPrivateKey(privateKey, passphrase);
+                candidate.SshPrivateKeyProtected = ProtectSecret(privateKey);
+                candidate.SshKeyPassphraseProtected = passphrase.Length > 0 ? ProtectSecret(passphrase) : null;
+            }
+            else
+            {
+                if (passphrase.Length > 0) throw new ArgumentException("SSH 私钥口令需要同时提供私钥。");
+                candidate.SshPrivateKeyProtected = null;
+                candidate.SshKeyPassphraseProtected = null;
+            }
+        }
+        else if (patch.TryGetProperty("sshKeyPassphrase", out _))
+        {
+            string passphrase = GetString(patch, "sshKeyPassphrase", "");
+            if (passphrase.Length > 1024) throw new ArgumentException("SSH 私钥口令过长。");
+            if (passphrase.Length > 0 && string.IsNullOrEmpty(original.SshPrivateKeyProtected))
+                throw new ArgumentException("SSH 私钥口令需要同时提供私钥。");
+            if (passphrase.Length > 0 && string.IsNullOrEmpty(original.SshKeyPassphraseProtected))
+                throw new ArgumentException("当前保存的 SSH 私钥未设置口令，请重新选择私钥文件并填写口令。");
+            if (!string.IsNullOrEmpty(original.SshPrivateKeyProtected))
+            {
+                ValidateSshPrivateKey(UnprotectSecret(original.SshPrivateKeyProtected), passphrase);
+                candidate.SshKeyPassphraseProtected = passphrase.Length > 0 ? ProtectSecret(passphrase) : null;
+            }
+        }
 
         bool passwordChanged = false;
         if (patch.TryGetProperty("password", out _))
@@ -843,7 +902,14 @@ public sealed class Backend
         ["id"] = r.Id, ["kind"] = r.Kind, ["alias"] = r.Alias, ["host"] = r.Host, ["port"] = r.Port, ["username"] = r.Username,
         ["group"] = r.Group, ["pinned"] = r.Pinned, ["lastConnectedAt"] = r.LastConnectedAt, ["useCount"] = r.UseCount,
         ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected), ["autoPrepare"] = r.AutoPrepare,
+        ["hasSshKey"] = !string.IsNullOrEmpty(r.SshPrivateKeyProtected), ["hasSshKeyPassphrase"] = !string.IsNullOrEmpty(r.SshKeyPassphraseProtected),
     };
+
+    private static void ValidateSshPrivateKey(string privateKey, string keyPassphrase)
+    {
+        try { SshWorkspaceManager.ValidatePrivateKey(privateKey, keyPassphrase); }
+        catch (SshWorkspaceException ex) { throw new ArgumentException(ex.Message); }
+    }
 
     private static ApiResponse Json(int status, object payload) => new() { Status = status, Body = JsonSerializer.Serialize(payload, ApiJson) };
 
@@ -1019,6 +1085,8 @@ public sealed class Backend
             ApiResponse? rejected;
             Record? sessionRecord = null;
             string sessionPassword = "";
+            string sessionPrivateKey = "";
+            string sessionKeyPassphrase = "";
             string sessionId = "";
             try
             {
@@ -1031,10 +1099,16 @@ public sealed class Backend
                     if (sessionId.Length == 0 || sessionId.Contains('/')) return Error(404, "NOT_FOUND", "没有这个连接记录。");
                     Record found = Find(sessionId) ?? throw new KeyNotFoundException("没有这个连接记录。");
                     if (found.Kind != RdpKind) return Error(409, "SSH_RDP_ONLY", "SSH 终端与文件互传用于远程桌面连接；RK 远程桌面请使用 USB 预览。");
-                    if (string.IsNullOrWhiteSpace(found.Username) || string.IsNullOrEmpty(found.PasswordProtected))
-                        return Error(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要已保存用户名和密码的远程桌面连接。");
+                    if (string.IsNullOrWhiteSpace(found.Username)
+                        || (string.IsNullOrEmpty(found.PasswordProtected) && string.IsNullOrEmpty(found.SshPrivateKeyProtected)))
+                        return Error(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。");
                     sessionRecord = found.Clone();
-                    sessionPassword = UnprotectSecret(found.PasswordProtected);
+                    if (!string.IsNullOrEmpty(found.PasswordProtected)) sessionPassword = UnprotectSecret(found.PasswordProtected);
+                    if (!string.IsNullOrEmpty(found.SshPrivateKeyProtected))
+                    {
+                        sessionPrivateKey = UnprotectSecret(found.SshPrivateKeyProtected);
+                        if (!string.IsNullOrEmpty(found.SshKeyPassphraseProtected)) sessionKeyPassphrase = UnprotectSecret(found.SshKeyPassphraseProtected);
+                    }
                 }
             }
             catch (Exception ex)
@@ -1043,8 +1117,11 @@ public sealed class Backend
             }
             try
             {
-                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
+                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase,
+                    fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
                 sessionPassword = "";
+                sessionPrivateKey = "";
+                sessionKeyPassphrase = "";
                 Log("POST /api/records/" + sessionId + "/ssh-workspace -> 200");
                 return Json(200, new { ok = true });
             }

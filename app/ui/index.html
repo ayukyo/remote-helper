@@ -329,6 +329,21 @@
   .clear-pw { display: none; align-items: center; gap: 6px; margin: -3px 0 12px; font-size: 11.5px; color: #6f7985; cursor: pointer; user-select: none; }
   .clear-pw.show { display: flex; }
   .clear-pw input { accent-color: var(--blue); margin: 0; }
+  .ssh-key-box { margin: 0 0 10px; padding: 8px 10px; border: 1px solid #e4e9f2; border-radius: 11px; background: #fbfcfe; font-size: 11.5px; color: #687587; }
+  .ssh-key-box > summary { display: flex; align-items: center; gap: 7px; width: fit-content; cursor: pointer; font-weight: 650; color: #4f5e71; border-radius: 4px; }
+  .ssh-key-box > summary small { margin-left: 4px; font-size: 10.5px; font-weight: 500; color: #8593a4; }
+  .ssh-key-body { margin-top: 8px; }
+  .ssh-key-body p { margin: 0 0 7px; line-height: 1.55; }
+  .ssh-key-grid { display: grid; grid-template-columns: 145px minmax(0, 1fr); gap: 6px 10px; align-items: center; }
+  .ssh-key-grid label { color: #526174; font-weight: 600; }
+  .ssh-key-grid label small { display: block; margin-top: 1px; font-size: 10px; font-weight: 400; color: #8a97a7; }
+  .ssh-key-grid input[type="file"], .ssh-key-grid input[type="password"] { box-sizing: border-box; width: 100%; min-width: 0; height: 30px; padding: 3px 8px; border: 1px solid #dce4ee; border-radius: 8px; background: #fff; color: #46576d; font: inherit; }
+  .ssh-key-grid input[type="file"] { padding-left: 4px; font-size: 10.5px; }
+  .ssh-key-grid input:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .ssh-key-clear { display: none; align-items: center; gap: 6px; margin-top: 7px; width: fit-content; cursor: pointer; }
+  .ssh-key-clear.show { display: flex; }
+  .ssh-key-clear input { accent-color: var(--blue); margin: 0; }
+  .ssh-key-body .ssh-key-note { margin: 7px 0 0; font-size: 10.5px; color: #8491a2; }
   .auto-prepare { display: flex; align-items: flex-start; gap: 9px; margin-top: 10px; padding: 8px 10px; border: 1px solid #e4e9f2; border-radius: 11px; background: #f8faff; }
   .auto-prepare input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--blue); flex: none; cursor: pointer; }
   .auto-prepare-copy { min-width: 0; }
@@ -386,6 +401,9 @@
     .parse-row { margin-top: 3px; min-height: 18px; gap: 4px; }
     .parse-row .chip { padding: 0 6px; line-height: 1.4; }
     .fields-row { margin-bottom: 6px; }
+    .ssh-key-box { margin-bottom: 5px; padding: 4px 8px; }
+    .ssh-key-body { margin-top: 4px; }
+    .ssh-key-body p { margin-bottom: 4px; }
     .auto-prepare { margin-top: 5px; padding: 5px 8px; }
     .auto-prepare small { line-height: 1.45; }
     .policy-detail { margin-top: 2px; }
@@ -396,6 +414,20 @@
     .dialog > .dlg-foot { bottom: -6px; margin: 5px -22px -6px; padding: 6px 22px; }
     .dlg-foot .btn { height: 34px; }
     .dlg-close { width: 28px; height: 28px; }
+    /* 紧凑表单保留密钥入口，同时为默认折叠态留出全部字段的可见空间。 */
+    #form { padding: 10px 22px 4px; }
+    #form .dlg-top { margin-bottom: 4px; }
+    #form .kind-switch { margin-bottom: 4px; }
+    #form .kind-btn { padding: 1px 6px; }
+    #form .kind-hint { margin-bottom: 4px; padding: 3px 8px; }
+    #form > .field { margin-bottom: 4px; }
+    #form .field input { height: 32px; }
+    #form .parse-row { min-height: 16px; margin-top: 2px; }
+    #form > .fields-row { margin-bottom: 3px; }
+    #form .ssh-key-box { margin-bottom: 4px; padding: 3px 8px; }
+    #form .auto-prepare { margin-top: 4px; padding: 4px 8px; }
+    #form > .dlg-foot { bottom: -4px; margin: 4px -22px -4px; padding: 4px 22px; }
+    #form > .dlg-foot .btn { height: 32px; }
   }
 
   @media (max-width: 1120px) {
@@ -819,6 +851,11 @@
   html[data-theme="dark"] .privacy { background: #161f2c; border-color: #2a394d; color: #95a6bb; }
   html[data-theme="dark"] .privacy svg { color: #8396ad; }
   html[data-theme="dark"] .privacy :is(b, summary) { color: #c0cedf; }
+  html[data-theme="dark"] .ssh-key-box { background: #161f2c; border-color: #2a394d; color: #95a6bb; }
+  html[data-theme="dark"] .ssh-key-box > summary, html[data-theme="dark"] .ssh-key-grid label { color: #c0cedf; }
+  html[data-theme="dark"] .ssh-key-box > summary small, html[data-theme="dark"] .ssh-key-grid label small,
+  html[data-theme="dark"] .ssh-key-body .ssh-key-note { color: #8396ad; }
+  html[data-theme="dark"] .ssh-key-grid input[type="file"], html[data-theme="dark"] .ssh-key-grid input[type="password"] { background: #0f1823; border-color: #33455c; color: #c0cedf; }
   html[data-theme="dark"] .btn { background: #253347; border-color: #3a4c64; color: #d4deeb; }
   html[data-theme="dark"] .btn:hover { background: #2d3e54; border-color: #4d617e; }
   html[data-theme="dark"] .btn.primary { background: #4b78ff; border-color: #4b78ff; color: #fff; box-shadow: 0 10px 18px -10px rgba(35,86,255,.9); }
@@ -1067,6 +1104,20 @@
     </div>
 
     <label class="clear-pw" id="clear-pw-row" for="f-clear-password"><input type="checkbox" id="f-clear-password"><span>清除已保存的密码</span></label>
+    <details class="ssh-key-box" id="ssh-key-box">
+      <summary><span>SSH 密钥登录</span><small id="ssh-key-hint">可选</small></summary>
+      <div class="ssh-key-body">
+        <p>用于 SSH 终端与 SFTP。配置密钥后无需再向设备发送密码；RDP 与自动准备仍使用上方密码。</p>
+        <div class="ssh-key-grid">
+          <label for="f-ssh-key">私钥文件 <small>PEM / OpenSSH</small></label>
+          <input id="f-ssh-key" type="file" autocomplete="off">
+          <label for="f-ssh-key-passphrase">私钥口令 <small>仅加密私钥需要</small></label>
+          <input id="f-ssh-key-passphrase" type="password" autocomplete="off" placeholder="没有口令可留空">
+        </div>
+        <label class="ssh-key-clear" id="clear-ssh-key-row" for="f-clear-ssh-key"><input type="checkbox" id="f-clear-ssh-key"><span>移除已保存的 SSH 私钥与口令</span></label>
+        <p class="ssh-key-note">私钥和口令经加密保存在本机，界面不会回显。每次编辑如重新选择文件，将以新私钥及口令替换已保存内容。</p>
+      </div>
+    </details>
     <div class="auto-prepare" id="auto-prepare-box">
       <input type="checkbox" id="f-auto-prepare">
       <div class="auto-prepare-copy">

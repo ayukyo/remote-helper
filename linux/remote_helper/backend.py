@@ -93,6 +93,8 @@ def public_record(record: dict[str, Any]) -> dict[str, Any]:
         "pinned": bool(record.get("pinned", False)), "lastConnectedAt": record.get("lastConnectedAt"),
         "useCount": int(record.get("useCount", 0)), "createdAt": record["createdAt"],
         "hasPassword": bool(record.get("secret")), "autoPrepare": bool(record.get("autoPrepare", False)),
+        "hasSshKey": bool(record.get("sshPrivateKeyEncrypted")),
+        "hasSshKeyPassphrase": bool(record.get("sshKeyPassphraseEncrypted")),
     }
 
 
@@ -286,8 +288,30 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用用户名，请留空。")
             if record.get("secret"):
                 raise ValueError("USB ADB 远程连接不使用密码，请留空。")
+            if record.get("sshPrivateKeyEncrypted") or record.get("sshKeyPassphraseEncrypted"):
+                raise ValueError("USB ADB 远程连接不使用 SSH 私钥。")
             if record.get("autoPrepare"):
                 raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
+        if record.get("sshPrivateKeyEncrypted") and not record.get("username", "").strip():
+            raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
+        if record.get("sshKeyPassphraseEncrypted") and not record.get("sshPrivateKeyEncrypted"):
+            raise ValueError("SSH 私钥口令需要同时提供私钥。")
+
+    @staticmethod
+    def _validate_ssh_key(private_key: str, passphrase: str) -> None:
+        if len(private_key) > 65536:
+            raise ValueError("SSH 私钥文件不能超过 64 KiB。")
+        if len(passphrase) > 1024:
+            raise ValueError("SSH 私钥口令过长。")
+        if passphrase and not private_key:
+            raise ValueError("SSH 私钥口令需要同时提供私钥。")
+        if not private_key:
+            return
+        try:
+            from .ssh_workspace import SshWorkspaceError, load_private_key
+            load_private_key(private_key, passphrase)
+        except SshWorkspaceError as exc:
+            raise ValueError(str(exc)) from exc
 
     def _assert_auto_prepare(self, record: dict[str, Any]) -> None:
         if not record.get("autoPrepare"):
@@ -314,6 +338,8 @@ class Backend:
         group = self._text(data, "group").strip() or "未分组"
         password = self._text(data, "password")
         username = self._text(data, "username").strip()
+        ssh_key = self._text(data, "sshPrivateKey")
+        ssh_passphrase = self._text(data, "sshKeyPassphrase")
         auto_prepare = bool(data.get("autoPrepare", False))
         if len(password) > 1024:
             raise ValueError("密码过长。")
@@ -324,6 +350,11 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用密码，请留空。")
             if auto_prepare:
                 raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
+            if ssh_key or ssh_passphrase:
+                raise ValueError("USB ADB 远程连接不需要 SSH 私钥。")
+        if ssh_key and not username:
+            raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
+        self._validate_ssh_key(ssh_key, ssh_passphrase)
         default_port = 5900 if kind == ADB_VNC_KIND else 3389
         record: dict[str, Any] = {
             "id": "r-" + uuid.uuid4().hex[:12], "alias": alias, "host": host,
@@ -332,6 +363,8 @@ class Backend:
             "username": username if kind == RDP_KIND else "", "group": group,
             "pinned": bool(data.get("pinned", False)), "lastConnectedAt": None, "useCount": 0,
             "createdAt": now_ms(), "secret": None, "autoPrepare": auto_prepare if kind == RDP_KIND else False,
+            "sshPrivateKeyEncrypted": self.vault.protect(ssh_key) if ssh_key else None,
+            "sshKeyPassphraseEncrypted": self.vault.protect(ssh_passphrase) if ssh_passphrase else None,
         }
         self._assert_fields(record)
         if password:
@@ -372,6 +405,10 @@ class Backend:
             candidate["username"] = ""
             candidate["autoPrepare"] = False
             candidate["secret"] = None
+            if any(self._text(patch, field) for field in ("sshPrivateKey", "sshKeyPassphrase")):
+                raise ValueError("USB ADB 远程连接不使用 SSH 私钥。")
+            candidate["sshPrivateKeyEncrypted"] = None
+            candidate["sshKeyPassphraseEncrypted"] = None
         else:
             for field in ("alias", "host", "username", "group"):
                 if field in patch:
@@ -383,6 +420,32 @@ class Backend:
                 if len(password) > 1024:
                     raise ValueError("密码过长。")
                 candidate["secret"] = self.vault.protect(password) if password else None
+            if "sshPrivateKey" in patch:
+                ssh_key = self._text(patch, "sshPrivateKey")
+                ssh_passphrase = self._text(patch, "sshKeyPassphrase")
+                if ssh_key and not candidate.get("username", "").strip():
+                    raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
+                self._validate_ssh_key(ssh_key, ssh_passphrase)
+                if ssh_key:
+                    candidate["sshPrivateKeyEncrypted"] = self.vault.protect(ssh_key)
+                    candidate["sshKeyPassphraseEncrypted"] = self.vault.protect(ssh_passphrase) if ssh_passphrase else None
+                else:
+                    if ssh_passphrase:
+                        raise ValueError("SSH 私钥口令需要同时提供私钥。")
+                    candidate["sshPrivateKeyEncrypted"] = None
+                    candidate["sshKeyPassphraseEncrypted"] = None
+            elif "sshKeyPassphrase" in patch:
+                ssh_passphrase = self._text(patch, "sshKeyPassphrase")
+                if len(ssh_passphrase) > 1024:
+                    raise ValueError("SSH 私钥口令过长。")
+                if ssh_passphrase and not record.get("sshPrivateKeyEncrypted"):
+                    raise ValueError("SSH 私钥口令需要同时提供私钥。")
+                if ssh_passphrase and not record.get("sshKeyPassphraseEncrypted"):
+                    raise ValueError("当前保存的 SSH 私钥未设置口令，请重新选择私钥文件并填写口令。")
+                if record.get("sshPrivateKeyEncrypted"):
+                    ssh_key = self.vault.unprotect(record["sshPrivateKeyEncrypted"])
+                    self._validate_ssh_key(ssh_key, ssh_passphrase)
+                    candidate["sshKeyPassphraseEncrypted"] = self.vault.protect(ssh_passphrase) if ssh_passphrase else None
         if not candidate["alias"]:
             candidate["alias"] = candidate["host"]
         if not candidate["group"]:
@@ -494,6 +557,15 @@ class Backend:
             raise BackendError(409, "MISSING_PASSWORD", "自动准备需要先在连接记录中保存设备密码。也可以关闭自动准备，连接时再输入凭据。")
         try:
             return self.vault.unprotect(record["secret"])
+        except VaultUnavailable as exc:
+            raise BackendError(503, "CREDENTIAL_UNAVAILABLE", str(exc)) from exc
+
+    def _optional_secret(self, record: dict[str, Any], field: str) -> str:
+        token = record.get(field)
+        if not token:
+            return ""
+        try:
+            return self.vault.unprotect(token)
         except VaultUnavailable as exc:
             raise BackendError(503, "CREDENTIAL_UNAVAILABLE", str(exc)) from exc
 
@@ -759,14 +831,17 @@ class Backend:
                     record = self._find(record_id)
                     if record.get("kind", RDP_KIND) != RDP_KIND:
                         raise BackendError(409, "SSH_RDP_ONLY", "SSH 终端与文件互传用于远程桌面连接；RK 远程桌面请使用 USB 预览。")
-                    if not str(record.get("username") or "").strip() or not record.get("secret"):
-                        raise BackendError(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要已保存用户名和密码的远程桌面连接。")
-                    password = self._password(record)
+                    if (not str(record.get("username") or "").strip()
+                            or (not record.get("secret") and not record.get("sshPrivateKeyEncrypted"))):
+                        raise BackendError(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。")
+                    password = self._optional_secret(record, "secret")
+                    private_key = self._optional_secret(record, "sshPrivateKeyEncrypted")
+                    key_passphrase = self._optional_secret(record, "sshKeyPassphraseEncrypted") if private_key else ""
                     session_record = dict(record)
                 if self.ssh_opener is None:
                     raise BackendError(409, "SSH_UI_UNAVAILABLE", "当前客户端未启用 SSH 工作台。")
                 try:
-                    self.ssh_opener(session_record, password)
+                    self.ssh_opener(session_record, password, private_key, key_passphrase)
                 except BackendError:
                     raise
                 except Exception as exc:

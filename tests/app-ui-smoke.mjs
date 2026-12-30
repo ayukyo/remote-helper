@@ -176,7 +176,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       store.actionCalls.push({ method, url, id, action: 'workspace', body: clone(body) });
       if (!record) return fail(404, 'NOT_FOUND', 'No such record');
       if (record.kind === 'adb-vnc') return fail(409, 'SSH_RDP_ONLY', 'SSH workspace is for RDP records');
-      if (!record.username || !record.hasPassword) return fail(409, 'SSH_CREDENTIALS_MISSING', 'Saved SSH credentials required');
+      if (!record.username || (!record.hasPassword && !record.hasSshKey)) return fail(409, 'SSH_CREDENTIALS_MISSING', 'Saved SSH credentials required');
       if (store.sshDelay) await new Promise(resolve => setTimeout(resolve, store.sshDelay));
       if (store.sshFail) return fail(store.sshFail.status || 502, store.sshFail.code || 'SSH_AUTH_FAILED', store.sshFail.message || 'SSH sign-in failed (mock)');
       return reply(200, { ok: true });
@@ -207,7 +207,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/records') {
-      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, lastConnectedAt: null, createdAt: Date.now() };
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -254,6 +254,12 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
       ['alias', 'host', 'port', 'username', 'group', 'pinned', 'autoPrepare'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
       if (Object.prototype.hasOwnProperty.call(body, 'password')) record.hasPassword = body.password !== '';
+      if (Object.prototype.hasOwnProperty.call(body, 'sshPrivateKey')) {
+        record.hasSshKey = body.sshPrivateKey !== '';
+        if (record.hasSshKey) record.hasSshKeyPassphrase = !!body.sshKeyPassphrase; else record.hasSshKeyPassphrase = false;
+      } else if (Object.prototype.hasOwnProperty.call(body, 'sshKeyPassphrase') && record.hasSshKey) {
+        record.hasSshKeyPassphrase = body.sshKeyPassphrase !== '';
+      }
       return reply(200, { ok: true, record: clone(record) });
     }
     if (method === 'DELETE' && m) {
@@ -875,6 +881,114 @@ async function main() {
     assert.equal(connected.alias, 'Orin NX · 修改后连接');
     assert.ok(connected.lastConnectedAt > beforeConnect, '显式保存并连接成功后才更新时间');
     assert.match(await text(c, '.toast[data-kind="launch"]'), /Orin NX · 修改后连接/);
+  });
+
+  await scenario('SSH 密钥：仅经加密接口保存、英文界面、不回显，支持替换口令与清除', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const firstKey = '-----BEGIN OPENSSH PRIVATE KEY-----\nui-test-key-first\n-----END OPENSSH PRIVATE KEY-----\n';
+    const secondKey = '-----BEGIN OPENSSH PRIVATE KEY-----\nui-test-key-second\n-----END OPENSSH PRIVATE KEY-----\n';
+    const selectKey = async text => ev(c, `(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([${JSON.stringify(text)}], 'id_test_key', { type: 'text/plain' }));
+      const input = document.querySelector('#f-ssh-key');
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return input.files[0].size;
+    })()`);
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    await setInput(c, '#f-address', 'orbbec@192.0.2.61');
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').open`), false, '密钥区默认折叠，不干扰普通密码连接');
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').open`), true, '可展开密钥区');
+    await setInput(c, '#f-ssh-key-passphrase', 'key phrase');
+    await click(c, '#save-only');
+    assert.match(await text(c, '#form-err'), /同时选择私钥文件/);
+    assert.equal((await calls(c)).filter(x => x.method === 'POST' && x.url === '/api/records').length, 0, '缺少私钥文件时不保存');
+
+    await switchLanguage(c, 'en');
+    assert.match(await text(c, '#ssh-key-box > summary'), /SSH key sign-in[\s\S]*Optional/);
+    assert.match(await text(c, '#ssh-key-box'), /Private key file[\s\S]*PEM \/ OpenSSH[\s\S]*Key passphrase[\s\S]*Only for encrypted keys/);
+    assert.deepEqual(await untranslated(c), [], 'SSH 密钥表单英文无遗漏');
+    await switchLanguage(c, 'zh');
+
+    assert.ok(await selectKey(firstKey) > 0);
+    await click(c, '#save-only');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'key-only record saved');
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 6`, 'card added');
+    const post = (await calls(c)).find(x => x.method === 'POST' && x.url === '/api/records');
+    assert.equal(post.body.host, '192.0.2.61');
+    assert.equal(post.body.username, 'orbbec');
+    assert.equal(post.body.password, '', '仅密钥记录不伪造密码');
+    assert.equal(post.body.sshPrivateKey, firstKey, '私钥原文只随保存接口发送');
+    assert.equal(post.body.sshKeyPassphrase, 'key phrase');
+    let record = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.equal(record.hasSshKey && record.hasSshKeyPassphrase && !record.hasPassword, true);
+    assert.equal(await ev(c, `document.body.innerText.includes('BEGIN OPENSSH PRIVATE KEY') || document.body.innerText.includes('key phrase')`), false, '页面不显示私钥或口令');
+    assert.equal(await ev(c, `document.querySelector('#f-ssh-key').value === '' && document.querySelector('#f-ssh-key-passphrase').value === ''`), true, '保存关闭后清空文件选择与口令');
+
+    const edit = async () => {
+      await click(c, '[data-action="edit"][data-id="new-1"]');
+      await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit dialog');
+    };
+    await edit();
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').open`), false, '再次编辑时不沿用展开状态');
+    assert.match(await text(c, '#ssh-key-hint'), /已加密保存/);
+    assert.equal(await ev(c, `document.querySelector('#clear-ssh-key-row').classList.contains('show')`), true);
+    assert.equal(await ev(c, `document.querySelector('#f-ssh-key').files.length === 0 && document.querySelector('#f-ssh-key-passphrase').value === ''`), true, '编辑不回显私钥和口令');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'unchanged edit saved');
+    let puts = (await calls(c)).filter(x => x.method === 'PUT');
+    assert.equal(Object.prototype.hasOwnProperty.call(puts.at(-1).body, 'sshPrivateKey') || Object.prototype.hasOwnProperty.call(puts.at(-1).body, 'sshKeyPassphrase'), false, '未操作密钥时不提交密钥字段');
+
+    await waitMs(c, 80);
+    await edit();
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    await setInput(c, '#f-ssh-key-passphrase', 'rotated phrase');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'passphrase updated');
+    puts = (await calls(c)).filter(x => x.method === 'PUT');
+    assert.deepEqual(puts.at(-1).body.sshKeyPassphrase, 'rotated phrase', '已有的加密私钥可只更新口令');
+    assert.equal(Object.prototype.hasOwnProperty.call(puts.at(-1).body, 'sshPrivateKey'), false);
+    assert.equal((await mockRecords(c)).find(r => r.id === 'new-1').hasSshKey, true);
+
+    await waitMs(c, 80);
+    await edit();
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    await selectKey(secondKey);
+    assert.equal(await ev(c, `document.querySelector('#f-ssh-key-passphrase').value`), '', '新私钥不会继承旧口令输入');
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'private key replaced');
+    puts = (await calls(c)).filter(x => x.method === 'PUT');
+    assert.equal(puts.at(-1).body.sshPrivateKey, secondKey, '重新选择文件才替换私钥');
+    assert.equal(puts.at(-1).body.sshKeyPassphrase, '', '不填口令会清除旧口令，不错误复用');
+    record = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.equal(record.hasSshKey && !record.hasSshKeyPassphrase, true);
+
+    await waitMs(c, 80);
+    await edit();
+    await ev(c, `document.querySelector('#ssh-key-box > summary').click()`);
+    await setInput(c, '#f-ssh-key-passphrase', 'phrase without encrypted key');
+    const putsBefore = (await calls(c)).filter(x => x.method === 'PUT').length;
+    await click(c, '#save-only');
+    assert.match(await text(c, '#form-err'), /未设置口令/);
+    assert.equal((await calls(c)).filter(x => x.method === 'PUT').length, putsBefore, '给无口令私钥单独填口令时前端阻止提交');
+    await setInput(c, '#f-ssh-key-passphrase', '');
+    await ev(c, `document.querySelector('#f-clear-ssh-key').click()`);
+    await click(c, '#save-only');
+    await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'key cleared');
+    puts = (await calls(c)).filter(x => x.method === 'PUT');
+    assert.equal(puts.at(-1).body.sshPrivateKey, '', '勾选清除才发送空私钥');
+    record = (await mockRecords(c)).find(r => r.id === 'new-1');
+    assert.equal(record.hasSshKey || record.hasSshKeyPassphrase, false);
+    assert.equal(JSON.stringify(await calls(c)).includes(firstKey.replace(/\n/g, '\\n')), true, '密钥只存在请求体，不写入列表或本地记录对象');
+    assert.equal(JSON.stringify(await mockRecords(c)).includes('PRIVATE KEY') || JSON.stringify(await mockRecords(c)).includes('key phrase'), false, '前端状态与公开记录永不保存密钥明文');
+
+    await click(c, '#new-btn');
+    await ev(c, `document.querySelector('#kind-adb-vnc').click()`);
+    assert.equal(await ev(c, `document.querySelector('#ssh-key-box').hidden`), true, 'RK 连接不显示不适用的 SSH 密钥字段');
+    await click(c, '#cancel-btn');
   });
 
   await scenario('自动准备：保存选项，先校验凭据与端口，再轮询到 RDP 启动成功', async open => {
