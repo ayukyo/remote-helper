@@ -135,6 +135,7 @@ internal static class SshWorkspaceJson
 /// <summary>Workspace session boundary. A session is owned by exactly one native window.</summary>
 internal interface ISshWorkspaceSession : IDisposable
 {
+    string Transport => "ssh";
     string Alias { get; }
     string Host { get; }
     string Username { get; }

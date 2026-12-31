@@ -22,7 +22,7 @@
         </div>
       </div>
       <div class="title-center" aria-hidden="true">
-        <span class="protocol-pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>SSH-2 · SFTP</span>
+        <span class="protocol-pill" id="protocolPill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>SSH-2 · SFTP</span>
       </div>
       <div class="title-actions">
         <span class="session-state" id="headerState" role="status"><span class="mini-spinner" aria-hidden="true"></span><span data-i18n="connecting">正在连接…</span></span>
@@ -122,7 +122,7 @@
         <div class="load-more-wrap" id="loadMoreWrap" hidden><button type="button" class="load-more" id="loadMoreBtn"></button></div>
         <footer class="pane-foot files-foot">
           <span id="itemCount">—</span>
-          <span class="foot-meta"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span data-i18n="encrypted">SFTP 加密传输</span></span>
+          <span class="foot-meta"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span id="securityLabel">SFTP 加密传输</span></span>
         </footer>
       </section>
     </main>

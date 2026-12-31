@@ -87,7 +87,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.24.0";
+    public const string AppVersion = "1.25.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     public const string RdpScreenDefault = "default";
@@ -1477,6 +1477,7 @@ public sealed class Backend
             string sessionPrivateKey = "";
             string sessionKeyPassphrase = "";
             string sessionId = "";
+            bool sessionIsAdb = false;
             List<SshWorkspaceHop> sessionJumps = new();
             List<SshForwardTemplate> sessionForwards = new();
             try
@@ -1489,7 +1490,13 @@ public sealed class Backend
                     sessionId = Uri.UnescapeDataString(path[prefix.Length..^"/ssh-workspace".Length]);
                     if (sessionId.Length == 0 || sessionId.Contains('/')) return Error(404, "NOT_FOUND", "没有这个连接记录。");
                     Record found = Find(sessionId) ?? throw new KeyNotFoundException("没有这个连接记录。");
-                    if (found.Kind != RdpKind) return Error(409, "SSH_RDP_ONLY", "SSH 终端与文件互传用于远程桌面连接；RK 远程桌面请使用 USB 预览。");
+                    if (found.Kind == AdbVncKind)
+                    {
+                        sessionIsAdb = true;
+                        sessionRecord = found.Clone();
+                        goto WorkspaceSessionReady;
+                    }
+                    if (found.Kind != RdpKind) return Error(409, "SSH_RDP_ONLY", "终端与文件互传仅用于已保存的远程桌面或 RK ADB 连接。");
                     if (string.IsNullOrWhiteSpace(found.Username)
                         || (string.IsNullOrEmpty(found.PasswordProtected) && string.IsNullOrEmpty(found.SshPrivateKeyProtected)))
                         return Error(409, "SSH_CREDENTIALS_MISSING", "SSH 终端和文件互传需要远程桌面连接中的用户名，以及密码或 SSH 私钥。");
@@ -1533,6 +1540,8 @@ public sealed class Backend
                         });
                     }
                 }
+            WorkspaceSessionReady:
+                ;
             }
             catch (Exception ex)
             {
@@ -1540,8 +1549,19 @@ public sealed class Backend
             }
             try
             {
-                _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase, sessionJumps, sessionForwards,
-                    fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
+                if (sessionIsAdb)
+                {
+                    var adbSession = new AdbWorkspaceSession(AdbVnc.WorkspaceAdbPath, sessionRecord!.Host, sessionRecord.Alias, Log);
+                    Action<ISshWorkspaceSession>? opener = SshWorkspaceOpener;
+                    if (opener is null) { adbSession.Dispose(); throw new SshWorkspaceException("SSH_UI_UNAVAILABLE", "当前窗口无法打开 ADB 工作台。"); }
+                    try { opener(adbSession); }
+                    catch { adbSession.Dispose(); throw; }
+                }
+                else
+                {
+                    _sshWorkspace.OpenAsync(sessionRecord!, sessionPassword, sessionPrivateKey, sessionKeyPassphrase, sessionJumps, sessionForwards,
+                        fp => AcceptHostKey(sessionId, sessionRecord!.Host, fp), CancellationToken.None).GetAwaiter().GetResult();
+                }
                 sessionPassword = "";
                 sessionPrivateKey = "";
                 sessionKeyPassphrase = "";

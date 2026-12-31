@@ -183,7 +183,7 @@ internal sealed class SshWorkspaceForm : Form
                     int cols = root.TryGetProperty("cols", out JsonElement c) && c.TryGetInt32(out int cv) ? cv : 100;
                     int rows = root.TryGetProperty("rows", out JsonElement r) && r.TryGetInt32(out int rv) ? rv : 30;
                     _lastMaximizedSent = WindowState == FormWindowState.Maximized;
-                    Post(new { t = "ready", host = _session.Host, alias = _session.Alias, username = _session.Username, home = _session.Home, maximized = _lastMaximizedSent == true });
+                    Post(new { t = "ready", host = _session.Host, alias = _session.Alias, username = _session.Username, home = _session.Home, transport = _session.Transport, maximized = _lastMaximizedSent == true });
                     _ = StartTerminalAsync(cols, rows);
                     return;
                 case "input":

@@ -632,6 +632,7 @@
     '截取远端设备屏幕': 'Capture the remote screen',
     '截图': 'Screenshot',
     'SSH': 'SSH',
+    '终端': 'Terminal',
     'SSH 终端与文件互传（需要已保存用户名和密码）': 'SSH terminal and file transfer (requires a saved username and password)',
     '无法打开 SSH 工作台': 'Could not open SSH Workspace',
     'SSH 终端和文件互传需要连接中已保存的用户名和密码。请编辑连接后重试。': 'SSH terminal and file transfer need a saved username and password. Edit the connection and try again.',

@@ -1204,6 +1204,18 @@ class Backend:
             if method == "POST" and action == "ssh-workspace":
                 with self._gate:
                     record = self._find(record_id)
+                    if record.get("kind") == ADB_VNC_KIND:
+                        if self.ssh_opener is None:
+                            raise BackendError(409, "SSH_UI_UNAVAILABLE", "当前客户端未启用终端与文件工作台。")
+                        try:
+                            self.ssh_opener(dict(record), "", "", "", [], [])
+                        except BackendError:
+                            raise
+                        except Exception as exc:
+                            self.log("ADB_WINDOW_FAILED type=%s" % type(exc).__name__)
+                            raise BackendError(500, "SSH_WORKSPACE_FAILED", "无法打开 RK 终端与文件工作台，请稍后重试。") from exc
+                        self.log("ADB_WINDOW record=%s" % record_id)
+                        return _json(200, {"ok": True})
                     if record.get("kind", RDP_KIND) != RDP_KIND:
                         raise BackendError(409, "SSH_RDP_ONLY", "SSH 终端与文件互传用于远程桌面连接；RK 远程桌面请使用 USB 预览。")
                     if (not str(record.get("username") or "").strip()

@@ -29,7 +29,7 @@
 
 ## 快速开始
 
-当前版本 **1.24.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版为 SSH 工作台单个文件上传与下载增加默认关闭的可选 SHA-256 校验：写入暂存文件后、替换或发布目标前比较两端整文件摘要，不一致则报告错误并保留原目标。传输方式、文件夹/归档流程、连接配置与其他功能保持不变。
+当前版本 **1.25.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版为 RK3576 的 USB ADB 连接增加终端与文件工作台：复用现有界面，通过 ADB Shell/PTY 与 push/pull 互传普通文件，无需板端 SSH/SFTP 或安装新软件；支持可选整文件 SHA-256、暂存发布与取消清理。文件夹打包/解压暂未支持；Windows/Linux 共用同一界面，ADB 文件传输不应被当作加密的 SSH/SFTP 通道。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。

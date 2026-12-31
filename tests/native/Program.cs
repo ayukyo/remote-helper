@@ -78,6 +78,8 @@ internal static class Program
     [STAThread]
     private static int Main()
     {
+        string probeSerial = Environment.GetEnvironmentVariable("REMOTE_HELPER_ADB_PROBE_SERIAL") ?? "";
+        if (probeSerial.Length > 0) return AdbWorkspaceProbe.RunAsync(probeSerial, Environment.GetEnvironmentVariable("REMOTE_HELPER_ADB_PROBE_ADB") ?? "").GetAwaiter().GetResult();
         Console.WriteLine("== Native backend: vault, DPAPI, records, credential lifecycle ==");
         Run("初始窗口是主显示屏的 2/3，最小尺寸不会撑大默认窗口", () =>
         {

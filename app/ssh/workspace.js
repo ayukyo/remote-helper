@@ -104,7 +104,7 @@
 
   const dom = {
     split: $('split'), filesPane: document.querySelector('.files-pane'), terminalHost: $('terminalHost'), overlay: $('terminalOverlay'), overlayIcon: $('overlayIcon'), overlayTitle: $('overlayTitle'), overlayText: $('overlayText'),
-    statusDot: $('statusDot'), targetLabel: $('targetLabel'), headerState: $('headerState'), termFootDot: $('termFootDot'), termFootText: $('termFootText'), dimensions: $('termDimensions'),
+    statusDot: $('statusDot'), targetLabel: $('targetLabel'), headerState: $('headerState'), termFootDot: $('termFootDot'), termFootText: $('termFootText'), dimensions: $('termDimensions'), protocolPill: $('protocolPill'), securityLabel: $('securityLabel'),
     langBtn: $('langBtn'), windowControls: $('windowControls'), clearBtn: $('clearBtn'), refreshBtn: $('refreshBtn'), upBtn: $('upBtn'), homeBtn: $('homeBtn'), pathForm: $('pathForm'), pathInput: $('pathInput'),
     uploadBtn: $('uploadBtn'), newFolderBtn: $('newFolderBtn'), verifyChecksum: $('verifyChecksum'), fileContextMenu: $('fileContextMenu'),
     transferCard: $('transferCard'), transferKind: $('transferKind'), transferPercent: $('transferPercent'), transferName: $('transferName'), transferTrack: $('progressTrack'), transferBar: $('progressBar'), transferBytes: $('transferBytes'), transferSpeed: $('transferSpeed'), transferCancel: $('transferCancel'),
@@ -153,9 +153,10 @@
     if (!message || typeof message !== 'object') return;
     switch (message.t) {
       case 'ready':
-        sessionInfo = { host: message.host || '', alias: message.alias || '', username: message.username || '', home: message.home || '' };
+        sessionInfo = { host: message.host || '', alias: message.alias || '', username: message.username || '', home: message.home || '', transport: message.transport || 'ssh' };
         files.home = sessionInfo.home;
         if (typeof message.maximized === 'boolean') setWindowMaximized(message.maximized);
+        applyTransportLabels();
         updateTarget();
         startFiles();
         return;
@@ -329,10 +330,20 @@
   }
 
   function updateTarget() {
-    if (!sessionInfo.host) { dom.targetLabel.textContent = 'SSH · ' + (lang === 'zh' ? '安全远程会话' : 'secure remote session'); return; }
+    if (!sessionInfo.host) { dom.targetLabel.textContent = (isAdbSession() ? 'ADB' : 'SSH') + ' · ' + (lang === 'zh' ? (isAdbSession() ? 'USB 设备会话' : '安全远程会话') : 'secure remote session'); return; }
     dom.targetLabel.textContent = sessionInfo.username + '@' + sessionInfo.host
       + (sessionInfo.alias && sessionInfo.alias !== sessionInfo.host ? '  /  ' + sessionInfo.alias : '');
     dom.targetLabel.title = dom.targetLabel.textContent;
+  }
+
+  function isAdbSession() { return sessionInfo.transport === 'adb'; }
+
+  function applyTransportLabels() {
+    if (!isAdbSession()) return;
+    const title = document.querySelector('.brand-title [data-i18n="appTitle"]');
+    if (title) title.textContent = lang === 'zh' ? 'RK 终端与文件' : 'RK Terminal & Files';
+    dom.protocolPill.textContent = 'USB ADB · Shell + cat';
+    dom.securityLabel.textContent = lang === 'zh' ? 'USB ADB · 无需 SSH 服务' : 'USB ADB · no SSH service required';
   }
 
   function updateSessionUi() {
@@ -650,7 +661,9 @@
     if (!entry || !canOperate(entry)) { hideContextMenu(); return; }
     for (const button of dom.fileContextMenu.querySelectorAll('button[data-action]')) {
       const action = button.dataset.action;
-      button.disabled = action === 'extract' && (entry.isDir || !ARCHIVE_PATTERN.test(entry.name));
+      if (isAdbSession() && (action === 'compress' || action === 'extract')) { button.hidden = true; continue; }
+      button.disabled = (action === 'extract' && (entry.isDir || !ARCHIVE_PATTERN.test(entry.name)))
+        || (isAdbSession() && action === 'download' && entry.isDir);
     }
   }
 
@@ -722,6 +735,7 @@
 
   async function downloadEntry(entry) {
     if (!canOperate(entry)) return;
+    if (isAdbSession() && entry.isDir) { showToast(lang === 'zh' ? 'RK 文件夹打包下载暂未开放，请下载文件或进入目录逐个选择。' : 'Folder download is not available over ADB yet. Open the folder and select files individually.', 'info'); return; }
     try {
       const result = await request('download', { path: entry.path, lang, isDir: !!entry.isDir, verify: verifyPref && !entry.isDir });
       if (result && result.canceled === false) dom.transferCancel.focus({ preventScroll: true });
@@ -731,6 +745,7 @@
 
   async function compressEntry(entry) {
     if (!canOperate(entry)) return;
+    if (isAdbSession()) return;
     const choice = await openModal({
       title: t('compressTitle'), message: t('compressMsg', entry.name), input: true, label: t('compressLabel'),
       placeholder: t('compressPlaceholder'), value: entry.isDir ? entry.name : archiveFolder(entry.name),
@@ -993,6 +1008,7 @@
     dom.fileContextMenu.setAttribute('aria-label', t('contextMenuLabel'));
     dom.terminalHost.setAttribute('aria-label', t('copyHint'));
     dom.itemCount.title = files.path;
+    applyTransportLabels();
     updateTarget();
     updateSessionUi();
     renderTransfer();

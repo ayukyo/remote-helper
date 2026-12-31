@@ -363,7 +363,7 @@
       '<div class="card-ops">' +
         '<button type="button" class="op-btn reboot" data-action="reboot" data-id="' + esc(r.id) + '" title="重启远端设备（需要确认）" aria-label="重启远端设备 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (r.id === state.ops.rebootId ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Restarting…' : '重启中…') : icon('power', 13) + tr('重启')) + '</button>' +
         '<button type="button" class="op-btn" data-action="screenshot" data-id="' + esc(r.id) + '" title="截取远端设备屏幕" aria-label="截取远端屏幕 ' + esc(r.alias) + '"' + (opsLocked ? ' disabled' : '') + '>' + (capturing ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Capturing…' : '截取中…') : icon('camera', 13) + tr('截图')) + '</button>' +
-        (isVnc ? '' : '<button type="button" class="op-btn ssh" data-action="workspace" data-id="' + esc(r.id) + '" title="SSH 终端与文件互传（需要已保存用户名和密码）" aria-label="打开 SSH 工作台 ' + esc(r.alias) + '"' + (!hasCred || !r.username || opsLocked ? ' disabled' : '') + '>' + (openingWorkspace ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Opening…' : '打开中…') : icon('terminal', 13) + tr('SSH')) + '</button>') +
+        '<button type="button" class="op-btn ssh" data-action="workspace" data-id="' + esc(r.id) + '" title="' + (isVnc ? '通过 USB ADB 打开终端与文件互传（无需 SSH 服务）' : 'SSH 终端与文件互传（需要已保存用户名和密码）') + '" aria-label="' + (isVnc ? '打开 ADB 终端与文件工作台 ' : '打开 SSH 工作台 ') + esc(r.alias) + '"' + ((!isVnc && (!hasCred || !r.username)) || opsLocked ? ' disabled' : '') + '>' + (openingWorkspace ? '<span class="spin"></span>' + (I18n.language === 'en' ? 'Opening…' : '打开中…') : icon('terminal', 13) + tr(isVnc ? '终端' : 'SSH')) + '</button>' +
       '</div>' +
       '<div class="card-foot">' +
         '<div class="foot-meta">' +
@@ -1133,8 +1133,9 @@
     els.rebootCancel.focus();
   }
   async function openWorkspace(record) {
-    if (!record || isVncRecord(record) || state.ops.workspaceId) return;
-    if (!record.hasPassword || !record.username) {
+    if (!record || state.ops.workspaceId) return;
+    const overAdb = isVncRecord(record);
+    if (!overAdb && (!record.hasPassword || !record.username)) {
       showError({ message: 'SSH 终端和文件互传需要连接中已保存的用户名和密码。请编辑连接后重试。' }, '无法打开 SSH 工作台');
       return;
     }
@@ -1143,7 +1144,7 @@
     try {
       await api('POST', '/api/records/' + encodeURIComponent(record.id) + '/ssh-workspace', {}, 30000);
     } catch (err) {
-      showError(err, '无法打开 SSH 工作台');
+      showError(err, overAdb ? '无法打开 RK 终端与文件工作台' : '无法打开 SSH 工作台');
     } finally {
       state.ops.workspaceId = null;
       render();

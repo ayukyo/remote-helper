@@ -285,6 +285,9 @@ internal sealed class AdbVncConnector : IDisposable
         }
     }
 
+    /// <summary>Resolved bundled ADB executable, shared by preview and the USB device workspace.</summary>
+    internal string WorkspaceAdbPath => ResolveAdb();
+
     private AdbCommandResult Execute(string adb, IReadOnlyList<string> args, int timeoutMs, string action)
     {
         try

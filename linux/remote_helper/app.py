@@ -486,16 +486,26 @@ class DesktopApp:
                         except Exception:
                             pass
 
-                session = PythonSshWorkspace(
-                    str(record["host"]), str(record.get("username") or ""), password,
-                    Path(self.backend.data_dir) if self.backend is not None else Path.home() / ".local" / "share" / "remote-helper",
-                    lambda event: self._ssh_dispatch(entry, event), log_line,
-                    pick_upload=self._choose_ssh_upload, pick_download=self._choose_ssh_download,
-                    pick_folder=self._choose_ssh_folder,
-                    key_store=SshKeyStore(self.backend.data_dir) if self.backend is not None else None,
-                    private_key=private_key, key_passphrase=key_passphrase,
-                    jumps=jumps, forwards=forwards,
-                )
+                if record.get("kind") == "adb-vnc":
+                    from .adb_workspace import PythonAdbWorkspace
+                    if backend is None:
+                        raise RuntimeError("ADB 后端尚未就绪。")
+                    session = PythonAdbWorkspace(
+                        str(record["host"]), backend.adb_vnc._resolve_adb(),
+                        lambda event: self._ssh_dispatch(entry, event), log_line,
+                        pick_upload=self._choose_ssh_upload, pick_download=self._choose_ssh_download,
+                    )
+                else:
+                    session = PythonSshWorkspace(
+                        str(record["host"]), str(record.get("username") or ""), password,
+                        Path(self.backend.data_dir) if self.backend is not None else Path.home() / ".local" / "share" / "remote-helper",
+                        lambda event: self._ssh_dispatch(entry, event), log_line,
+                        pick_upload=self._choose_ssh_upload, pick_download=self._choose_ssh_download,
+                        pick_folder=self._choose_ssh_folder,
+                        key_store=SshKeyStore(self.backend.data_dir) if self.backend is not None else None,
+                        private_key=private_key, key_passphrase=key_passphrase,
+                        jumps=jumps, forwards=forwards,
+                    )
                 entry["session"] = session
 
                 def on_destroy(win) -> None:
