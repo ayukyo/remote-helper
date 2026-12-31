@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__
+from . import backup as credential_backup
 from . import updater
 from .adb_vnc import AdbVncConnector, AdbVncError
 from .discovery import UsbDiscovery
@@ -549,6 +550,117 @@ class Backend:
             return {"ok": True, "added": added, "skipped": skipped,
                     "records": [public_record(record) for record in self._state["records"]]}
 
+    @staticmethod
+    def _backup_identity(record: dict[str, Any]) -> tuple[str, str, int]:
+        kind = record.get("kind", RDP_KIND)
+        host = str(record.get("host") or "").strip()
+        if kind == ADB_VNC_KIND:
+            key = host
+        else:
+            key = host.rstrip(".").casefold()
+            try:
+                key = ipaddress.ip_address(host.strip("[]")).compressed
+            except ValueError:
+                pass
+        return kind, key, int(record.get("port", 3389))
+
+    def _export_credential_backup(self, passphrase: Any) -> dict[str, Any]:
+        with self._gate:
+            if len(self._state["records"]) > 500:
+                raise ValueError("一次最多备份 500 条连接凭据，请减少连接后再试。")
+            try:
+                records = [{
+                    "kind": record.get("kind", RDP_KIND), "alias": record.get("alias", ""),
+                    "host": record.get("host", ""), "port": int(record.get("port", 3389)),
+                    "username": "" if record.get("kind", RDP_KIND) == ADB_VNC_KIND else record.get("username", ""),
+                    "group": record.get("group", "未分组"), "pinned": bool(record.get("pinned", False)),
+                    "autoPrepare": bool(record.get("autoPrepare", False)),
+                    "password": self._optional_secret(record, "secret"),
+                    "sshPrivateKey": self._optional_secret(record, "sshPrivateKeyEncrypted"),
+                    "sshKeyPassphrase": self._optional_secret(record, "sshKeyPassphraseEncrypted"),
+                } for record in self._state["records"]]
+            except BackendError as exc:
+                raise BackendError(exc.status, exc.code, "有连接的本机凭据无法由当前密钥解密，请重新保存对应凭据后再导出。") from exc
+        plaintext = bytearray(json.dumps({
+            "version": 1, "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "records": records,
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        try:
+            envelope = credential_backup.create_backup(passphrase, plaintext)
+            self.log("BACKUP_EXPORT ok")
+            return {"ok": True, "backup": json.loads(envelope)}
+        finally:
+            plaintext[:] = b""
+            records.clear()
+
+    def _restore_credential_backup(self, raw: Any, passphrase: Any, confirmed: Any) -> dict[str, Any]:
+        plaintext = bytearray(credential_backup.open_backup(raw, passphrase))
+        try:
+            try:
+                root = json.loads(plaintext)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise ValueError("解密后的备份内容无效，未恢复任何连接。") from None
+            if (not isinstance(root, dict) or type(root.get("version")) is not int or root.get("version") != 1
+                    or not isinstance(root.get("records"), list)):
+                raise ValueError("解密后的备份格式不受支持，未恢复任何连接。")
+            items = root["records"]
+            if len(items) > 500:
+                raise ValueError("备份中超过 500 条连接，未恢复任何连接。")
+            confirm = confirmed is True
+            with self._gate:
+                pending = {self._backup_identity(record) for record in self._state["records"]}
+                seen: set[tuple[str, str, int]] = set()
+                additions: list[dict[str, Any]] = []
+                skipped = 0
+                for index, item in enumerate(items, 1):
+                    try:
+                        if not isinstance(item, dict):
+                            raise ValueError("必须是对象。")
+                        kind = _normalize_kind(item.get("kind"))
+                        sanitized = {
+                            "kind": kind, "host": self._text(item, "host").strip(),
+                            "alias": self._text(item, "alias").strip(),
+                            "username": "" if kind == ADB_VNC_KIND else self._text(item, "username").strip(),
+                            "group": self._text(item, "group").strip(),
+                            "pinned": bool(item.get("pinned", False)),
+                            "autoPrepare": bool(item.get("autoPrepare", False)),
+                            "password": self._text(item, "password"),
+                            "sshPrivateKey": self._text(item, "sshPrivateKey"),
+                            "sshKeyPassphrase": self._text(item, "sshKeyPassphrase"),
+                        }
+                        if "port" in item:
+                            sanitized["port"] = item["port"]
+                        candidate = self._new_record(sanitized)
+                        self._assert_fields(candidate)
+                        identity = self._backup_identity(candidate)
+                        if identity in seen:
+                            raise ValueError("备份内有重复的连接目标。")
+                        seen.add(identity)
+                        if identity in pending:
+                            skipped += 1
+                            continue
+                        pending.add(identity)
+                        additions.append(candidate)
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise ValueError("备份内第 %d 条连接无效，未恢复任何连接：%s" % (index, exc)) from exc
+                if confirm and additions:
+                    original_count = len(self._state["records"])
+                    self._state["records"].extend(additions)
+                    try:
+                        self._save()
+                    except Exception:
+                        del self._state["records"][original_count:]
+                        raise
+                added = len(additions) if confirm else 0
+                self.log("BACKUP_RESTORE confirmed=%s added=%d skipped=%d" % (
+                    "true" if confirm else "false", added, skipped))
+                return {
+                    "ok": True, "confirmed": confirm, "added": added, "willAdd": len(additions),
+                    "skipped": skipped, "total": len(items),
+                    "records": [public_record(record) for record in self._state["records"]] if confirm else None,
+                }
+        finally:
+            plaintext[:] = b""
+
     def _update(self, record_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         if self._active_prepare(record_id):
             raise ValueError("该连接正在准备远程桌面，请等待完成后再修改。")
@@ -950,6 +1062,15 @@ class Backend:
             result = self._import_portable_config(raw)
             self.log("POST /api/config/import -> 200")
             return _json(200, result)
+        if method == "POST" and path == "/api/backup/export":
+            if not isinstance(body, dict):
+                raise ValueError("请求内容不正确。")
+            return _json(200, self._export_credential_backup(body.get("passphrase")))
+        if method == "POST" and path == "/api/backup/restore":
+            if not isinstance(body, dict):
+                raise ValueError("请求内容不正确。")
+            return _json(200, self._restore_credential_backup(
+                body.get("backup"), body.get("passphrase"), body.get("confirmed", False)))
         if method == "POST" and path == "/api/shutdown":
             close_all = getattr(self.adb_vnc, "close_all", None)
             if close_all:

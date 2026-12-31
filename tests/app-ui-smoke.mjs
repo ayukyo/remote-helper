@@ -40,6 +40,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
   const store = {
     nextId: 1, nextJob: 1, jobs: {}, trash: {}, calls: [], statusCalls: [], actionCalls: [], shotDelay: 0, shotFail: null, rebootDelay: 0, rebootFail: null, shotOpenFail: false, sshDelay: 0, sshFail: null, infoDelay: 0, infoFail: null, infoReport: null, diagnoseDelay: 0, diagnoseFail: null, diagnoseReport: null, diagnoseByRecord: null, diagnoseActive: 0, diagnoseMaxActive: 0, exportFail: null, failNext: null, roundTripDelay: 20, opened: [], failOpen: false,
     configDelay: 0, configImportDelay: 0, configFail: null, configImportFail: null, configExportCalls: 0, configImportCalls: 0,
+    backupExportDelay: 0, backupRestoreDelay: 0, backupExportCalls: 0, backupRestoreCalls: [], backupRestoreRecords: null,
     statusMap: { ...(options.statusMap || {}) }, failStatuses: !!options.failStatuses,
     update: options.update || 'up_to_date', updateDelay: options.updateDelay || 0, updateCheckFail: !!options.updateCheckFail, updateCompleted: 0,
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
@@ -173,6 +174,29 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
         added++;
       }
       return reply(200, { ok: true, added, skipped, records: clone(store.records) });
+    }
+    if (method === 'POST' && url === '/api/backup/export') {
+      store.backupExportCalls++;
+      if (store.backupExportDelay) await new Promise(resolve => setTimeout(resolve, store.backupExportDelay));
+      if (!body || typeof body.passphrase !== 'string') return fail(400, 'INVALID_ARGUMENT', '请输入备份口令。');
+      return reply(200, { ok: true, backup: { format: 'remote-helper-backup', version: 1, kdf: 'pbkdf2-sha256', iterations: 600000, cipher: 'aes-256-gcm', salt: 'c2FsdHNhbHRzYWx0c2FsdA==', nonce: 'bm9uY2Vub25jZQ==', ciphertext: 'bW9jay1lbmNyeXB0ZWQtc2VjcmV0' } });
+    }
+    if (method === 'POST' && url === '/api/backup/restore') {
+      store.backupRestoreCalls.push({ confirmed: !!(body && body.confirmed) });
+      if (store.backupRestoreDelay) await new Promise(resolve => setTimeout(resolve, store.backupRestoreDelay));
+      if (!body || body.passphrase !== 'correct-horse-backup') return fail(400, 'INVALID_ARGUMENT', '无法解密备份：口令不正确，或备份内容不完整、已被修改。');
+      let backup;
+      try { backup = JSON.parse(body.backup); } catch { return fail(400, 'INVALID_ARGUMENT', '备份文本不是有效的 JSON。'); }
+      if (!backup || backup.format !== 'remote-helper-backup' || backup.version !== 1) return fail(400, 'INVALID_ARGUMENT', '这不是受支持的加密凭据备份。');
+      const source = store.backupRestoreRecords || [
+        { kind: 'rdp', alias: '加密恢复的 Orin', host: '192.0.2.140', port: 3391, username: 'restore', group: 'restored', pinned: false, hasPassword: true },
+        { kind: 'rdp', alias: '重复的工位', host: '192.0.2.47', port: 3389, username: 'other', group: '其他', pinned: false, hasPassword: true }
+      ];
+      const fresh = source.filter(item => !store.records.some(r => (r.kind || 'rdp') === (item.kind || 'rdp') && r.host.toLowerCase() === item.host.toLowerCase() && r.port === item.port));
+      const skipped = source.length - fresh.length;
+      if (!body.confirmed) return reply(200, { ok: true, confirmed: false, total: source.length, willAdd: fresh.length, added: 0, skipped, records: null });
+      for (const item of fresh) store.records.push({ autoPrepare: false, hasSshKey: false, hasSshKeyPassphrase: false, sshJumpHostIds: [], sshForwards: [], lastConnectedAt: null, createdAt: Date.now(), ...clone(item), id: 'restored-' + (store.nextId++) });
+      return reply(200, { ok: true, confirmed: true, total: source.length, willAdd: fresh.length, added: fresh.length, skipped, records: clone(store.records) });
     }
     if (method === 'GET' && url === '/api/update-check') {
       if (store.updateDelay) await new Promise(resolve => setTimeout(resolve, store.updateDelay));
@@ -458,6 +482,7 @@ async function openWorkspacePage() {
 
 const results = [];
 async function scenario(name, fn) {
+  if (process.argv[2] && !name.includes(process.argv[2])) return;
   const problemsBefore = pipe.problems.length;
   let c = null;
   try {
@@ -468,7 +493,7 @@ async function scenario(name, fn) {
     console.log('PASS ' + name);
   } catch (err) {
     results.push({ name, ok: false, error: err });
-    console.log('FAIL ' + name + '\n  ' + String(err && err.stack || err).split('\n').slice(0, 6).join('\n  '));
+    console.log('FAIL ' + name + '\n  ' + String(err && err.stack || err).split('\n').slice(0, 18).join('\n  '));
   } finally {
     if (c) c.close();
   }
@@ -494,7 +519,7 @@ async function main() {
     assert.equal(await count(c, '.seg, #platform-button, .platform-box button:not([data-language]):not([data-theme-choice])'), 0, '侧栏不展示运行平台标识');
     assert.equal(await ev(c, "/Windows|Linux|FreeRDP|mstsc/.test(document.querySelector('.platform-box').innerText)"), false, '平台选择器文字已移除，仅保留语言切换');
     assert.equal(await count(c, '#reset-btn, [data-action="shutdown"]'), 0, '不提供与窗口关闭按钮重复的退出入口');
-    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['设备总览', '配置迁移', '关于']);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['设备总览', '配置迁移', '凭据备份', '关于']);
     assert.equal(await ev(c, "typeof localStorage.getItem"), 'function');
     assert.equal(await ev(c, "Object.keys(localStorage).filter(k => k.startsWith('remote-helper')).length"), 0, '业务数据不写 localStorage');
     assert.equal(await ev(c, "document.querySelector('#grid .card.active')?.dataset.id"), 'seed-orin-nx', '默认选中列表第一项');
@@ -1869,11 +1894,11 @@ async function main() {
     assert.equal(await ev(c, `JSON.stringify(window.__mock.records).includes('synthetic-usb-session-password')`), false);
   });
 
-  await scenario('关闭入口：底部提供设备总览、配置迁移与关于，不提供重复的退出应用按钮', async open => {
+  await scenario('关闭入口：底部提供设备总览、配置迁移、凭据备份与关于，不提供重复的退出应用按钮', async open => {
     const c = await open();
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
-    assert.equal(await count(c, '.ghost-foot button'), 3);
-    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.id)"), ['overview-btn', 'config-btn', 'about-btn']);
+    assert.equal(await count(c, '.ghost-foot button'), 4);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.id)"), ['overview-btn', 'config-btn', 'backup-btn', 'about-btn']);
     assert.equal(await count(c, '#reset-btn'), 0);
     assert.equal(await ev(c, "document.body.innerText.includes('退出应用')"), false);
     assert.equal(await ev(c, "window.__mock.stopped === true"), false, '页面加载不触发后台关闭');
@@ -2078,6 +2103,129 @@ async function main() {
     const failed = await open({ mockOptions: { failStatuses: true } });
     await waitFor(failed, `document.querySelector('.card .presence').dataset.presence === 'unknown'`, 'failure fallback');
     assert.equal(await text(failed, '.card .presence'), '状态未知');
+  });
+
+  await scenario('加密凭据备份：独立口令导出与校验，确认才恢复、只增不改并清除敏感输入', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'backup cards');
+    await switchLanguage(c, 'zh');
+    await ev(c, `window.__copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { window.__copied = value; } } }); true`);
+    const pass = 'correct-horse-backup';
+    await click(c, '#backup-btn');
+    await waitFor(c, `document.querySelector('#backup-layer').classList.contains('open')`, 'backup opened');
+    assert.equal(await activeId(c), 'backup-passphrase');
+    assert.equal(await text(c, '#backup-title'), '加密凭据备份');
+    assert.match(await text(c, '#backup-copy'), /PBKDF2-HMAC-SHA256（600000 次）/);
+    assert.match(await text(c, '#backup-copy'), /AES-256-GCM/);
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true);
+    assert.equal(await ev(c, `document.querySelector('#backup-text').value`), '');
+
+    await click(c, '#backup-export-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent === '请先输入备份口令。'`, 'empty passphrase rejected');
+    assert.equal(await ev(c, 'window.__mock.backupExportCalls'), 0);
+    await setInput(c, '#backup-passphrase', 'too-short');
+    await click(c, '#backup-export-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent === '备份口令至少需要 12 个字符。'`, 'short passphrase rejected');
+    assert.equal(await ev(c, 'window.__mock.backupExportCalls'), 0);
+
+    await ev(c, 'window.__mock.backupExportDelay = 120; true');
+    await setInput(c, '#backup-passphrase', pass);
+    await click(c, '#backup-export-btn');
+    await waitFor(c, `document.querySelector('#backup-export-btn').disabled && document.querySelector('#backup-passphrase').disabled && document.querySelector('#backup-text').readOnly && document.querySelector('#backup-close').disabled && document.querySelector('#backup-status').textContent.startsWith('正在加密本机凭据')`, 'backup export busy');
+    await waitFor(c, `document.querySelector('#backup-status').textContent.startsWith('备份已生成。') && !document.querySelector('#backup-export-btn').disabled`, 'backup generated', 10000);
+    assert.equal(await ev(c, 'window.__mock.backupExportCalls'), 1);
+    const exportRequest = (await calls(c)).find(call => call.url === '/api/backup/export');
+    assert.deepEqual(exportRequest.body, { passphrase: pass });
+    assert.equal(exportRequest.method, 'POST');
+    const raw = await ev(c, `document.querySelector('#backup-text').value`);
+    const envelope = JSON.parse(raw);
+    assert.deepEqual(Object.keys(envelope).sort(), ['cipher', 'ciphertext', 'format', 'iterations', 'kdf', 'nonce', 'salt', 'version']);
+    assert.equal(envelope.format, 'remote-helper-backup');
+    assert.equal(envelope.version, 1);
+    assert.equal(envelope.cipher, 'aes-256-gcm');
+    assert.equal(envelope.iterations, 600000);
+    assert.equal(raw.includes(pass), false, '口令不会进入备份文本');
+    assert.equal(raw.includes('mock encrypted secret'), false, '明文凭据不会进入备份文本');
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true, '导出不自动启用恢复');
+
+    await click(c, '#backup-copy-btn');
+    await waitFor(c, `window.__copied === ${q(raw)} && document.querySelector('#backup-status').textContent === '已复制加密备份。它仍受口令保护，请妥善保管。'`, 'encrypted backup copied');
+    assert.equal(await ev(c, 'window.__copied'), raw);
+    await waitFor(c, "document.querySelector('#toast-layer').innerText.includes('已复制') && document.querySelector('#toast-layer').innerText.includes('加密凭据备份')", 'backup copy toast');
+
+    await setInput(c, '#backup-passphrase', 'incorrect-passphrase');
+    await click(c, '#backup-preview-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent === '无法解密备份：口令不正确，或备份内容不完整、已被修改。'`, 'wrong backup passphrase rejected');
+    assert.equal(await ev(c, `document.querySelector('#backup-status').classList.contains('error')`), true);
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true);
+    assert.equal(await count(c, '#grid .card'), 5);
+    assert.deepEqual(await ev(c, 'window.__mock.backupRestoreCalls.map(call => call.confirmed)'), [false], '错误口令只触发一次未确认校验');
+    assert.equal(await ev(c, `document.querySelector('#backup-copy').textContent.includes('不包含跳板机、端口转发表和已固定的主机指纹')`), true, '操作前说明备份范围');
+    assert.equal(await ev(c, `document.querySelector('#backup-text').value === ${q(raw)}`), true, '校验失败保留备份文本');
+
+    await setInput(c, '#backup-passphrase', pass);
+    await click(c, '#backup-preview-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent.startsWith('校验通过：将新增 1 条，跳过 1 条') && !document.querySelector('#backup-confirm-btn').disabled`, 'backup preview ready');
+    assert.equal(await ev(c, 'window.__mock.records.length'), 5, '预览不写入任何记录');
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), false);
+    await setInput(c, '#backup-text', raw + '\\n ');
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true, '编辑备份文本立即失效确认');
+    assert.equal(await text(c, '#backup-status'), '口令或备份已更改，请重新校验后再恢复。');
+    await setInput(c, '#backup-text', raw);
+    await click(c, '#backup-preview-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent.startsWith('校验通过：将新增 1 条，跳过 1 条') && !document.querySelector('#backup-confirm-btn').disabled`, 'backup preview again');
+    await setInput(c, '#backup-passphrase', 'another-valid-passphrase');
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true, '更改口令立即失效确认');
+    await setInput(c, '#backup-passphrase', pass);
+    await click(c, '#backup-preview-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent.startsWith('校验通过：将新增 1 条，跳过 1 条') && !document.querySelector('#backup-confirm-btn').disabled`, 'backup preview for restore');
+
+    await ev(c, 'window.__mock.backupRestoreDelay = 120; true');
+    await click(c, '#backup-confirm-btn');
+    await waitFor(c, `document.querySelector('#backup-confirm-btn').disabled && document.querySelector('#backup-close').disabled && document.querySelector('#backup-passphrase').disabled && document.querySelector('#backup-text').readOnly && document.querySelector('#backup-status').textContent.startsWith('正在写入本机凭据')`, 'backup restore busy');
+    await waitFor(c, `document.querySelector('#backup-status').textContent.startsWith('恢复完成：新增 1 条，跳过 1 条') && !document.querySelector('#backup-export-btn').disabled`, 'backup restored', 10000);
+    assert.equal(await count(c, '#grid .card'), 6);
+    assert.equal(await text(c, '#list-count'), '6');
+    assert.equal(await ev(c, `document.querySelector('#backup-passphrase').value`), '');
+    assert.equal(await ev(c, `document.querySelector('#backup-text').value`), '');
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true);
+    assert.deepEqual(await ev(c, 'window.__mock.backupRestoreCalls.map(call => call.confirmed)'), [false, false, false, false, true], '仅最后一次请求确认写入');
+    const restoredRecords = await mockRecords(c);
+    const restored = restoredRecords.find(record => record.alias === '加密恢复的 Orin');
+    assert.equal(restored.id.startsWith('restored-'), true);
+    assert.equal(restored.host, '192.0.2.140');
+    assert.equal(restored.port, 3391);
+    assert.equal(restored.username, 'restore');
+    assert.equal(restored.hasPassword, true);
+    assert.equal(restoredRecords.find(record => record.id === 'seed-orin-nx').username, 'demo', '重复目标保持原记录');
+    assert.equal(restoredRecords.length, 6);
+    assert.equal(JSON.stringify(restoredRecords).includes(pass), false, '口令不进入连接记录');
+    assert.match(await text(c, '#backup-status'), /原有连接未被覆盖或删除，敏感输入已从界面清除/);
+
+    await setInput(c, '#backup-passphrase', pass);
+    await click(c, '#backup-preview-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent === '请粘贴或生成加密备份 JSON。'`, 'cleared ciphertext rejected');
+    assert.equal(await ev(c, 'window.__mock.backupRestoreCalls.length'), 5, '空密文不发恢复请求');
+
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '#backup-title'), 'Encrypted credential backup');
+    assert.equal(await text(c, '#backup-preview-btn'), 'Validate and preview');
+    assert.deepEqual(await untranslated(c), [], '英文备份弹层没有遗漏的中文');
+    await setInput(c, '#backup-text', raw);
+    await setInput(c, '#backup-passphrase', pass);
+    await click(c, '#backup-preview-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent === 'Validated, but there are no new connections to add. Existing or duplicate connections are not overwritten.'`, 'English idempotent preview');
+    assert.equal(await ev(c, `document.querySelector('#backup-confirm-btn').disabled`), true, '没有可新增项时禁用确认');
+    assert.equal(await count(c, '#grid .card'), 6);
+    await setInput(c, '#backup-passphrase', 'short');
+    await click(c, '#backup-export-btn');
+    await waitFor(c, `document.querySelector('#backup-status').textContent === 'The backup passphrase must be at least 12 characters.'`, 'English passphrase validation');
+    assert.deepEqual(await untranslated(c), [], '英文备份错误没有遗漏的中文');
+    await ev(c, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await waitFor(c, `!document.querySelector('#backup-layer').classList.contains('open')`, 'backup closed');
+    assert.equal(await activeId(c), 'backup-btn', '关闭后焦点回凭据备份');
+    assert.equal(await ev(c, `document.querySelector('#backup-passphrase').value + document.querySelector('#backup-text').value`), '', '关闭时清除敏感输入');
+    await switchLanguage(c, 'zh');
   });
 
   await scenario('关于：版本与项目链接；点击由后台打开，Esc 关闭，英文完整', async open => {
@@ -2652,7 +2800,7 @@ async function main() {
     assert.equal(await count(c, '.hero, .platform-box .cap'), 0, '英文界面同样不展示顶部提示块和“本机客户端”文案');
     assert.equal(await ev(c, "document.body.innerText.includes('Which device do you want') || document.body.innerText.includes('Local client')"), false);
     assert.equal(await count(c, '#reset-btn'), 0, '英文界面也不提供重复的退出入口');
-    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['Overview', 'Move config', 'About']);
+    assert.deepEqual(await ev(c, "Array.from(document.querySelectorAll('.ghost-foot button')).map(button => button.textContent)"), ['Overview', 'Move config', 'Credential backup', 'About']);
     assert.equal(await text(c, '.lang-switch [data-language="zh"]'), '中文', '语言按钮本身的名称不翻译');
     assert.equal(await text(c, '.lang-switch [data-language="en"]'), 'English');
     assert.equal(await text(c, '.card[data-id="seed-orin-nx"] .card-alias'), 'Orin NX · 工位', '设备别名保持原样');

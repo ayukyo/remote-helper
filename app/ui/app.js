@@ -173,6 +173,10 @@
     configBtn: $('config-btn'), configLayer: $('config-layer'), configText: $('config-text'),
     configStatus: $('config-status'), configRefresh: $('config-refresh'), configClose: $('config-close'),
     configCopyBtn: $('config-copy-btn'), configImportBtn: $('config-import-btn'),
+    backupBtn: $('backup-btn'), backupLayer: $('backup-layer'), backupPassphrase: $('backup-passphrase'),
+    backupText: $('backup-text'), backupStatus: $('backup-status'), backupClose: $('backup-close'),
+    backupExportBtn: $('backup-export-btn'), backupCopyBtn: $('backup-copy-btn'),
+    backupPreviewBtn: $('backup-preview-btn'), backupConfirmBtn: $('backup-confirm-btn'),
     updateReminder: $('update-reminder'), updateReminderVersion: $('update-reminder-version'),
     rebootLayer: $('reboot-layer'), rebootTarget: $('reboot-target'), rebootCancel: $('reboot-cancel'), rebootConfirm: $('reboot-confirm'),
     screenshotLayer: $('screenshot-layer'), screenshotPreview: $('screenshot-preview'), screenshotMeta: $('screenshot-meta'),
@@ -2303,6 +2307,143 @@
       setPortableConfigBusy(false);
     }
   }
+  const credentialBackup = { busy: false, opened: 0, preview: null };
+  function setBackupStatus(message, isError) {
+    els.backupStatus.textContent = message;
+    els.backupStatus.classList.toggle('error', !!isError);
+  }
+  function updateBackupActions() {
+    const busy = credentialBackup.busy;
+    els.backupExportBtn.disabled = busy;
+    els.backupCopyBtn.disabled = busy;
+    els.backupPreviewBtn.disabled = busy;
+    els.backupConfirmBtn.disabled = busy || !credentialBackup.preview || credentialBackup.preview.willAdd <= 0;
+    els.backupClose.disabled = busy;
+    els.backupPassphrase.disabled = busy;
+    els.backupText.readOnly = busy;
+  }
+  function invalidateBackupPreview() {
+    if (!credentialBackup.preview) return;
+    credentialBackup.preview = null;
+    updateBackupActions();
+    setBackupStatus(tr('口令或备份已更改，请重新校验后再恢复。'), false);
+  }
+  function clearCredentialBackup() {
+    credentialBackup.preview = null;
+    els.backupPassphrase.value = '';
+    els.backupText.value = '';
+    updateBackupActions();
+  }
+  function backupPassphrase() {
+    const passphrase = els.backupPassphrase.value;
+    const length = Array.from(passphrase).length;
+    if (!length) { setBackupStatus(tr('请先输入备份口令。'), true); els.backupPassphrase.focus(); return null; }
+    if (length < 12) { setBackupStatus(tr('备份口令至少需要 12 个字符。'), true); els.backupPassphrase.focus(); return null; }
+    if (length > 1024) { setBackupStatus(tr('备份口令过长，请控制在 1024 个字符以内。'), true); els.backupPassphrase.focus(); return null; }
+    return passphrase;
+  }
+  function openBackupDialog() {
+    if (!state.ready) return;
+    clearCredentialBackup();
+    setBackupStatus('', false);
+    els.backupLayer.classList.add('open');
+    els.backupLayer.setAttribute('aria-hidden', 'false');
+    els.backupPassphrase.focus();
+  }
+  function closeBackupDialog() {
+    if (credentialBackup.busy || !els.backupLayer.classList.contains('open')) return;
+    els.backupLayer.classList.remove('open');
+    els.backupLayer.setAttribute('aria-hidden', 'true');
+    clearCredentialBackup();
+    setBackupStatus('', false);
+    els.backupBtn.focus();
+  }
+  async function exportCredentialBackup() {
+    if (credentialBackup.busy) return;
+    const passphrase = backupPassphrase();
+    if (passphrase === null) return;
+    const requestId = ++credentialBackup.opened;
+    credentialBackup.busy = true;
+    credentialBackup.preview = null;
+    updateBackupActions();
+    setBackupStatus(tr('正在加密本机凭据…'), false);
+    try {
+      const data = await api('POST', '/api/backup/export', { passphrase }, 45000);
+      if (requestId !== credentialBackup.opened) return;
+      if (!data || !data.backup || typeof data.backup !== 'object') throw new Error(tr('后台没有返回有效的加密备份。'));
+      els.backupText.value = JSON.stringify(data.backup);
+      setBackupStatus(tr('备份已生成。请复制密文并妥善保存；口令不会随备份保存，丢失后无法恢复。'), false);
+    } catch (err) {
+      if (requestId !== credentialBackup.opened) return;
+      setBackupStatus(tr(err && err.message ? err.message : '无法加密备份。'), true);
+    } finally {
+      if (requestId === credentialBackup.opened) { credentialBackup.busy = false; updateBackupActions(); }
+    }
+  }
+  async function copyCredentialBackup() {
+    const text = els.backupText.value.trim();
+    if (!text) { setBackupStatus(tr('没有可复制的备份，请先生成密文或粘贴已有备份。'), true); els.backupText.focus(); return; }
+    try {
+      await copyText(text);
+      toastCopied('加密凭据备份');
+      setBackupStatus(tr('已复制加密备份。它仍受口令保护，请妥善保管。'), false);
+    } catch (err) {
+      els.backupText.focus();
+      setBackupStatus(tr('无法自动复制，请在文本框中全选后按 Ctrl+C。'), true);
+    }
+  }
+  async function previewCredentialBackup() {
+    if (credentialBackup.busy) return;
+    const passphrase = backupPassphrase();
+    if (passphrase === null) return;
+    const raw = els.backupText.value.trim();
+    if (!raw) { setBackupStatus(tr('请粘贴或生成加密备份 JSON。'), true); els.backupText.focus(); return; }
+    const requestId = ++credentialBackup.opened;
+    credentialBackup.busy = true;
+    credentialBackup.preview = null;
+    updateBackupActions();
+    setBackupStatus(tr('正在校验备份并预览…'), false);
+    try {
+      const data = await api('POST', '/api/backup/restore', { backup: raw, passphrase, confirmed: false }, 45000);
+      if (requestId !== credentialBackup.opened) return;
+      if (!data || typeof data.willAdd !== 'number' || typeof data.skipped !== 'number') throw new Error(tr('后台没有返回有效的恢复预览。'));
+      if (data.willAdd > 0) {
+        credentialBackup.preview = { raw, passphrase, willAdd: data.willAdd };
+        setBackupStatus(tr('校验通过：将新增 ' + data.willAdd + ' 条，跳过 ' + data.skipped + ' 条已有或重复连接。确认后才会写入本机。'), false);
+      } else {
+        setBackupStatus(tr('校验通过，但没有可新增的连接；已有或重复的连接不会被覆盖。'), false);
+      }
+    } catch (err) {
+      if (requestId !== credentialBackup.opened) return;
+      setBackupStatus(tr(err && err.message ? err.message : '无法校验或解密备份，本机配置未更改。'), true);
+    } finally {
+      if (requestId === credentialBackup.opened) { credentialBackup.busy = false; updateBackupActions(); }
+    }
+  }
+  async function confirmCredentialBackup() {
+    if (credentialBackup.busy || !credentialBackup.preview) return;
+    const { raw, passphrase } = credentialBackup.preview;
+    if (els.backupText.value.trim() !== raw || els.backupPassphrase.value !== passphrase) { invalidateBackupPreview(); return; }
+    const requestId = credentialBackup.opened;
+    credentialBackup.busy = true;
+    updateBackupActions();
+    setBackupStatus(tr('正在写入本机凭据…'), false);
+    try {
+      const data = await api('POST', '/api/backup/restore', { backup: raw, passphrase, confirmed: true }, 45000);
+      if (requestId !== credentialBackup.opened) return;
+      if (!data || !Array.isArray(data.records) || typeof data.added !== 'number' || typeof data.skipped !== 'number') throw new Error(tr('后台没有返回有效的恢复结果。'));
+      state.records = data.records;
+      render();
+      clearCredentialBackup();
+      setBackupStatus(tr('恢复完成：新增 ' + data.added + ' 条，跳过 ' + data.skipped + ' 条已有或重复连接。原有连接未被覆盖或删除，敏感输入已从界面清除。'), false);
+    } catch (err) {
+      if (requestId !== credentialBackup.opened) return;
+      credentialBackup.preview = null;
+      setBackupStatus(tr(err && err.message ? err.message : '恢复失败，请重新校验备份后再试。'), true);
+    } finally {
+      if (requestId === credentialBackup.opened) { credentialBackup.busy = false; updateBackupActions(); }
+    }
+  }
   function closeAbout() {
     if (!els.aboutLayer.classList.contains('open')) return;
     els.aboutLayer.classList.remove('open');
@@ -2373,6 +2514,15 @@
   els.configCopyBtn.addEventListener('click', copyPortableConfig);
   els.configImportBtn.addEventListener('click', importPortableConfig);
   els.configLayer.addEventListener('mousedown', e => { if (e.target === els.configLayer) closeConfigDialog(); });
+  els.backupBtn.addEventListener('click', openBackupDialog);
+  els.backupClose.addEventListener('click', closeBackupDialog);
+  els.backupExportBtn.addEventListener('click', exportCredentialBackup);
+  els.backupCopyBtn.addEventListener('click', copyCredentialBackup);
+  els.backupPreviewBtn.addEventListener('click', previewCredentialBackup);
+  els.backupConfirmBtn.addEventListener('click', confirmCredentialBackup);
+  els.backupPassphrase.addEventListener('input', invalidateBackupPreview);
+  els.backupText.addEventListener('input', invalidateBackupPreview);
+  els.backupLayer.addEventListener('mousedown', e => { if (e.target === els.backupLayer) closeBackupDialog(); });
   els.updateReminder.addEventListener('click', openRelease);
   discover.button.addEventListener('click', openDiscovery);
   discover.close.addEventListener('click', () => closeDiscovery(true));
@@ -2478,6 +2628,17 @@
       if (e.key === 'Escape') { e.preventDefault(); closeConfigDialog(); return; }
       if (e.key === 'Tab') {
         const items = Array.from(els.configLayer.querySelectorAll('button, textarea')).filter(el => !el.disabled && !el.hidden);
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
+      }
+      return;
+    }
+    if (els.backupLayer.classList.contains('open')) {
+      if (e.key === 'Escape') { e.preventDefault(); closeBackupDialog(); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(els.backupLayer.querySelectorAll('input, textarea, button')).filter(el => !el.disabled && !el.hidden);
         const i = items.indexOf(document.activeElement);
         const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
         e.preventDefault();

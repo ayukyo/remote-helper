@@ -58,7 +58,7 @@ internal static class PortableConfigTests
             Directory.CreateDirectory(sourceDir);
             Directory.CreateDirectory(targetDir);
             Backend source = NewBackend(sourceDir);
-            Check(Req(source, "POST", "/api/records", JsonSerializer.Serialize(new { alias = "Orin", host = "192.0.2.72", username = "orbbec", password = "source-only-password", group = "Lab", pinned = true, autoPrepare = true })).Status == 201, "源 RDP");
+            Check(Req(source, "POST", "/api/records", JsonSerializer.Serialize(new { alias = "Orin", host = "192.0.2.72", port = 3391, username = "orbbec", password = "source-only-password", group = "Lab", pinned = true, autoPrepare = false })).Status == 201, "源 RDP");
             Check(Req(source, "POST", "/api/records", JsonSerializer.Serialize(new { alias = "RK", kind = "adb-vnc", host = "RK-SERIAL-001" })).Status == 201, "源 RK");
             string configText = JsonSerializer.Serialize(Body(Req(source, "GET", "/api/config/export")).GetProperty("config"));
             string payload = JsonSerializer.Serialize(new { config = configText });
@@ -69,7 +69,7 @@ internal static class PortableConfigTests
             Check(firstBody.GetProperty("added").GetInt32() == 2 && firstBody.GetProperty("skipped").GetInt32() == 0, "首次新增两条");
             JsonElement records = firstBody.GetProperty("records");
             JsonElement rdp = records.EnumerateArray().Single(item => item.GetProperty("kind").GetString() == "rdp");
-            Check(rdp.GetProperty("alias").GetString() == "Orin" && rdp.GetProperty("pinned").GetBoolean()
+            Check(rdp.GetProperty("alias").GetString() == "Orin" && rdp.GetProperty("port").GetInt32() == 3391 && rdp.GetProperty("pinned").GetBoolean()
                 && !rdp.GetProperty("hasPassword").GetBoolean() && !rdp.GetProperty("hasSshKey").GetBoolean()
                 && !rdp.GetProperty("autoPrepare").GetBoolean() && rdp.GetProperty("sshForwards").GetArrayLength() == 0, "导入不复活凭据或需密码的自动准备");
             ApiResponse second = Req(target, "POST", "/api/config/import", payload);

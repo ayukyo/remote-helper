@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from remote_helper.backend import Backend, BackendError
+from remote_helper import backup as credential_backup
 from remote_helper import headless
 from remote_helper.provisioner import PrepareJob, ProvisionFailure
 from remote_helper.provisioner import SshProvisioner, _HostKeyPolicy
@@ -42,6 +43,32 @@ class VaultTests(unittest.TestCase):
             with self.assertRaises(VaultUnavailable):
                 vault.unprotect("f1." + base64.urlsafe_b64encode(raw).decode())
             self.assertEqual((vault.key_path.stat().st_mode & 0o777), 0o600)
+
+
+class BackupEnvelopeTests(unittest.TestCase):
+    VECTOR = ("{\"format\":\"remote-helper-backup\",\"version\":1,\"kdf\":\"pbkdf2-sha256\",\"iterations\":600000,"
+              "\"cipher\":\"aes-256-gcm\",\"salt\":\"AAECAwQFBgcICQoLDA0ODw==\",\"nonce\":\"EBESExQVFhcYGRob\","
+              "\"ciphertext\":\"FfOwSgIa7XJuFN48vGqKFlJ4q77m6GiKMBjhecyyPzxdUclawZzoVvPYjmrB/35thYTs3IOrKylvAA==\"}")
+
+    def test_cross_language_vector_and_authenticated_errors(self):
+        passphrase = "remote-helper-cross-language-pass"
+        plaintext = "RemoteHelper cross-language 备份向量 7".encode("utf-8")
+        self.assertEqual(credential_backup.create_backup(passphrase, plaintext, salt=bytes(range(16)), nonce=bytes(range(16, 28))),
+                         self.VECTOR)
+        self.assertEqual(credential_backup.open_backup(self.VECTOR, passphrase), plaintext)
+        for wrong in ("wrong passphrase long enough", "short", "x" * 1025):
+            with self.assertRaises(ValueError):
+                credential_backup.open_backup(self.VECTOR, wrong)
+        envelope = json.loads(self.VECTOR)
+        envelope["ciphertext"] = envelope["ciphertext"][:-6] + ("A" if envelope["ciphertext"][-6] != "A" else "B") + envelope["ciphertext"][-5:]
+        with self.assertRaisesRegex(ValueError, "口令不正确，或备份内容不完整"):
+            credential_backup.open_backup(json.dumps(envelope), passphrase)
+        for field, value in (("format", "other"), ("version", 2), ("kdf", "scrypt"), ("iterations", 1000),
+                             ("cipher", "aes-128-gcm"), ("salt", "not base64"), ("nonce", "AAAA"), ("ciphertext", "AAAA")):
+            envelope = json.loads(self.VECTOR)
+            envelope[field] = value
+            with self.assertRaisesRegex(ValueError, "口令不正确，或备份内容不完整"):
+                credential_backup.open_backup(json.dumps(envelope), passphrase)
 
 
 class BackendTests(unittest.TestCase):
@@ -559,6 +586,93 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(status, 500, error)
         self.assertEqual(len(self.backend._state["records"]), before_count)
         self.assertNotIn("Not Persisted", [record["alias"] for record in self.backend._state["records"]])
+
+    def test_credential_backup_preview_confirm_encryption_and_rollback(self):
+        passphrase = "backup-export-pass-123"
+        secret = "backup-only-password-91"
+        status, _ = self.request("POST", "/api/records", {"alias": "备份 Orin", "host": "192.0.2.91", "port": 3391,
+                                                         "username": "orbbec", "password": secret, "group": "Lab", "pinned": True})
+        self.assertEqual(status, 201)
+        status, _ = self.request("POST", "/api/records", {"alias": "无密 Win", "host": "192.0.2.92", "username": "administrator"})
+        self.assertEqual(status, 201)
+        status, exported = self.request("POST", "/api/backup/export", {"passphrase": passphrase})
+        self.assertEqual(status, 200, exported)
+        self.assertNotIn(secret, json.dumps(exported, ensure_ascii=False))
+        self.assertNotIn(passphrase, json.dumps(exported, ensure_ascii=False))
+        envelope = exported["backup"]
+        self.assertEqual((envelope["format"], envelope["version"], envelope["kdf"], envelope["iterations"], envelope["cipher"]),
+                         ("remote-helper-backup", 1, "pbkdf2-sha256", 600000, "aes-256-gcm"))
+        envelope_text = json.dumps(envelope, ensure_ascii=False)
+        payload = json.loads(credential_backup.open_backup(envelope_text, passphrase))
+        self.assertEqual([(r["alias"], r["port"], r["password"], r["autoPrepare"]) for r in payload["records"]],
+                         [("备份 Orin", 3391, secret, False), ("无密 Win", 3389, "", False)])
+        with tempfile.TemporaryDirectory() as other_dir, tempfile.TemporaryDirectory() as checkout:
+            target = Backend(other_dir, vault=SecretVault(Path(other_dir), "file"), launcher=self.launcher,
+                             provisioner=False, opener=checkout)
+            target.set_token("test-token")
+            def call(method, path, body=None):
+                response = target.handle(method, path, "test-token", None if body is None else json.dumps(body))
+                return response.status, json.loads(response.body)
+            status, _ = call("POST", "/api/records", {"alias": "已有同目标", "host": "192.0.2.92", "username": "other",
+                                                     "password": "keep-existing-password"})
+            self.assertEqual(status, 201)
+            payload_body = {"backup": envelope_text, "passphrase": passphrase}
+            status, preview = call("POST", "/api/backup/restore", {**payload_body, "confirmed": False})
+            self.assertEqual((status, preview["confirmed"], preview["added"], preview["willAdd"], preview["skipped"], preview["total"],
+                              preview["records"]), (200, False, 0, 1, 1, 2, None))
+            self.assertEqual(len(target._state["records"]), 1)
+            status, restored = call("POST", "/api/backup/restore", {**payload_body, "confirmed": True})
+            self.assertEqual((status, restored["confirmed"], restored["added"], restored["skipped"], len(restored["records"])),
+                             (200, True, 1, 1, 2), restored)
+            self.assertEqual(restored["records"][1]["alias"], "备份 Orin")
+            disk = Path(other_dir, "records.json").read_text(encoding="utf-8")
+            self.assertNotIn(secret, disk)
+            self.assertNotIn("keep-existing-password", disk)
+            self.assertNotIn(envelope_text, disk)
+            status, reexported = call("POST", "/api/backup/export", {"passphrase": "verify-target-pass-456"})
+            self.assertEqual(status, 200)
+            verify = json.loads(credential_backup.open_backup(json.dumps(reexported["backup"], ensure_ascii=False), "verify-target-pass-456"))
+            rows = {r["alias"]: r for r in verify["records"]}
+            self.assertEqual(rows["已有同目标"]["password"], "keep-existing-password")
+            self.assertEqual((rows["备份 Orin"]["password"], rows["备份 Orin"]["pinned"], rows["备份 Orin"]["port"], rows["备份 Orin"]["group"]),
+                             (secret, True, 3391, "Lab"))
+            status, again = call("POST", "/api/backup/restore", {**payload_body, "confirmed": True})
+            self.assertEqual((status, again["added"], again["skipped"]), (200, 0, 2))
+            log = target.log_path.read_text(encoding="utf-8")
+            for value in (secret, passphrase, "keep-existing-password", "verify-target-pass-456"):
+                self.assertNotIn(value, log)
+            wrong = "incorrect-backup-pass-789"
+            status, rejected = call("POST", "/api/backup/restore", {"backup": envelope_text, "passphrase": wrong, "confirmed": True})
+            self.assertEqual(status, 400)
+            self.assertIn("口令不正确", rejected["error"]["message"])
+            self.assertNotIn(wrong, json.dumps(rejected))
+            tampered = dict(envelope)
+            raw = bytearray(base64.b64decode(tampered["ciphertext"]))
+            raw[len(raw) // 2] ^= 1
+            tampered["ciphertext"] = base64.b64encode(raw).decode("ascii")
+            status, rejected = call("POST", "/api/backup/restore", {"backup": json.dumps(tampered), "passphrase": passphrase, "confirmed": True})
+            self.assertEqual(status, 400)
+            self.assertIn("口令不正确", rejected["error"]["message"])
+            status, _ = call("POST", "/api/backup/export", {"passphrase": "too-short"})
+            self.assertEqual(status, 400)
+            self.assertEqual(len(target._state["records"]), 2)
+            # New payload not already present in target, then fail the durable save: preview-only additions must not remain in memory.
+            status, _ = self.request("POST", "/api/records", {"alias": "待回滚", "host": "192.0.2.93", "password": "rollback-only-secret"})
+            self.assertEqual(status, 201)
+            status, export_rollback = self.request("POST", "/api/backup/export", {"passphrase": "rollback-export-pass-321"})
+            self.assertEqual(status, 200)
+            before = [dict(record) for record in target._state["records"]]
+            with mock.patch.object(target, "_save", side_effect=OSError("disk unavailable")):
+                status, failed = call("POST", "/api/backup/restore", {"backup": json.dumps(export_rollback["backup"]),
+                                                                     "passphrase": "rollback-export-pass-321", "confirmed": True})
+            self.assertEqual(status, 500, failed)
+            self.assertEqual(target._state["records"], before)
+            # A damaged local credential must abort export, not silently omit that record's secrets.
+            self.backend._state["records"][0]["secret"] = "f1." + base64.urlsafe_b64encode(b"broken" * 8).decode("ascii")
+            status, failed_export = self.request("POST", "/api/backup/export", {"passphrase": "unused-backup-pass-000"})
+            self.assertIn(status, (409, 503), failed_export)
+            self.assertNotIn("backup", failed_export)
+            self.assertNotIn("unused-backup-pass-000", json.dumps(failed_export, ensure_ascii=False))
 
 
 class RdpTests(unittest.TestCase):

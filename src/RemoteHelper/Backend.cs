@@ -85,7 +85,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.21.0";
+    public const string AppVersion = "1.22.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
@@ -624,6 +624,7 @@ public sealed class Backend
                             ["kind"] = kind, ["host"] = host, ["alias"] = alias, ["username"] = username,
                             ["group"] = group, ["pinned"] = GetBool(item, "pinned", false), ["autoPrepare"] = false,
                         };
+                        if (item.TryGetProperty("port", out JsonElement portablePort)) sanitized["port"] = ParsePort(portablePort);
                         JsonElement safe = JsonSerializer.SerializeToElement(sanitized, ApiJson);
                         Record candidate = NewRecordFromData(safe, NowMs(), null);
                         AssertRecordFields(candidate);
@@ -652,6 +653,134 @@ public sealed class Backend
                 return Json(200, new { ok = true, added = added.Count, skipped, records = _state.Records.Select(PublicRecord).ToList() });
             }
         }
+    }
+
+    private ApiResponse ExportCredentialBackup(string passphrase)
+    {
+        byte[] plaintext;
+        lock (_gate)
+        {
+            if (_state.Records.Count > 500) throw new ArgumentException("一次最多备份 500 条连接凭据，请减少连接后再试。");
+            try
+            {
+                var records = _state.Records.Select(record => new Dictionary<string, object?>
+                {
+                    ["kind"] = record.Kind,
+                    ["alias"] = record.Alias,
+                    ["host"] = record.Host,
+                    ["port"] = record.Port,
+                    ["username"] = record.Kind == AdbVncKind ? "" : record.Username,
+                    ["group"] = record.Group,
+                    ["pinned"] = record.Pinned,
+                    ["autoPrepare"] = record.AutoPrepare,
+                    ["password"] = string.IsNullOrEmpty(record.PasswordProtected) ? "" : UnprotectSecret(record.PasswordProtected),
+                    ["sshPrivateKey"] = string.IsNullOrEmpty(record.SshPrivateKeyProtected) ? "" : UnprotectSecret(record.SshPrivateKeyProtected),
+                    ["sshKeyPassphrase"] = string.IsNullOrEmpty(record.SshKeyPassphraseProtected) ? "" : UnprotectSecret(record.SshKeyPassphraseProtected),
+                }).ToList();
+                plaintext = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    version = 1,
+                    exportedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                    records,
+                }, ApiJson);
+            }
+            catch (CredentialUnavailableException ex)
+            {
+                throw new CredentialUnavailableException("有连接的本机凭据无法由当前账户解密，请重新保存对应凭据后再导出。", ex);
+            }
+        }
+        try
+        {
+            string envelope = CredentialBackup.Create(passphrase, plaintext);
+            using JsonDocument document = JsonDocument.Parse(envelope);
+            Log("BACKUP_EXPORT ok");
+            return Json(200, new { ok = true, backup = document.RootElement.Clone() });
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+
+    private ApiResponse RestoreCredentialBackup(string raw, string passphrase, bool confirmed)
+    {
+        byte[] plaintext = CredentialBackup.Open(raw, passphrase);
+        try
+        {
+            JsonDocument document;
+            try { document = JsonDocument.Parse(plaintext); }
+            catch (JsonException) { throw new ArgumentException("解密后的备份内容无效，未恢复任何连接。"); }
+            using (document)
+            {
+                JsonElement root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("version", out JsonElement versionElement)
+                    || versionElement.ValueKind != JsonValueKind.Number || !versionElement.TryGetInt32(out int version) || version != 1
+                    || !root.TryGetProperty("records", out JsonElement recordsElement) || recordsElement.ValueKind != JsonValueKind.Array)
+                    throw new ArgumentException("解密后的备份格式不受支持，未恢复任何连接。");
+                int sourceCount = recordsElement.GetArrayLength();
+                if (sourceCount > 500) throw new ArgumentException("备份中超过 500 条连接，未恢复任何连接。");
+                lock (_gate)
+                {
+                    var pending = new HashSet<string>(_state.Records.Select(record => record.Kind + "\\0" + record.Host.ToLowerInvariant() + "\\0" + record.Port.ToString(CultureInfo.InvariantCulture)), StringComparer.Ordinal);
+                    var seenInBackup = new HashSet<string>(StringComparer.Ordinal);
+                    var additions = new List<Record>();
+                    int skipped = 0;
+                    int index = 0;
+                    foreach (JsonElement item in recordsElement.EnumerateArray())
+                    {
+                        index++;
+                        try
+                        {
+                            if (item.ValueKind != JsonValueKind.Object) throw new ArgumentException("必须是对象。");
+                            string kind = NormalizeKind(GetString(item, "kind", RdpKind));
+                            string password = GetString(item, "password", "");
+                            string privateKey = GetString(item, "sshPrivateKey", "");
+                            string passphraseForKey = GetString(item, "sshKeyPassphrase", "");
+                            var sanitized = new Dictionary<string, object?>
+                            {
+                                ["kind"] = kind,
+                                ["host"] = GetString(item, "host", "").Trim(),
+                                ["alias"] = GetString(item, "alias", "").Trim(),
+                                ["username"] = kind == AdbVncKind ? "" : GetString(item, "username", "").Trim(),
+                                ["group"] = GetString(item, "group", "").Trim(),
+                                ["pinned"] = GetBool(item, "pinned", false),
+                                ["autoPrepare"] = GetBool(item, "autoPrepare", false),
+                                ["password"] = password,
+                                ["sshPrivateKey"] = privateKey,
+                                ["sshKeyPassphrase"] = passphraseForKey,
+                            };
+                            if (item.TryGetProperty("port", out JsonElement portElement)) sanitized["port"] = ParsePort(portElement);
+                            Record candidate = NewRecordFromData(JsonSerializer.SerializeToElement(sanitized, ApiJson), NowMs(), null);
+                            AssertRecordFields(candidate);
+                            string identity = candidate.Kind + "\\0" + candidate.Host.ToLowerInvariant() + "\\0" + candidate.Port.ToString(CultureInfo.InvariantCulture);
+                            if (!seenInBackup.Add(identity)) throw new ArgumentException("备份内有重复的连接目标。");
+                            if (!pending.Add(identity)) { skipped++; continue; }
+                            additions.Add(candidate);
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                        {
+                            throw new ArgumentException("备份内第 " + index + " 条连接无效，未恢复任何连接：" + ex.Message);
+                        }
+                    }
+                    if (confirmed && additions.Count > 0)
+                    {
+                        int originalCount = _state.Records.Count;
+                        _state.Records.AddRange(additions);
+                        try { SaveState(_state); }
+                        catch
+                        {
+                            _state.Records.RemoveRange(originalCount, additions.Count);
+                            throw;
+                        }
+                    }
+                    Log("BACKUP_RESTORE confirmed=" + (confirmed ? "true" : "false") + " added=" + (confirmed ? additions.Count : 0) + " skipped=" + skipped);
+                    return Json(200, new
+                    {
+                        ok = true, confirmed, added = confirmed ? additions.Count : 0, willAdd = additions.Count, skipped, total = sourceCount,
+                        records = confirmed ? _state.Records.Select(PublicRecord).ToList() : null,
+                    });
+                }
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
     private Record? Find(string id) => _state.Records.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal));
@@ -1698,6 +1827,18 @@ public sealed class Backend
             ApiResponse imported = ImportPortableConfig(raw);
             Log("POST /api/config/import -> 200");
             return imported;
+        }
+        if (method == "POST" && path == "/api/backup/export")
+        {
+            string passphrase;
+            using (JsonDocument backupDocument = ParseBody(body)) passphrase = GetString(backupDocument.RootElement, "passphrase", "");
+            return ExportCredentialBackup(passphrase);
+        }
+        if (method == "POST" && path == "/api/backup/restore")
+        {
+            using JsonDocument backupDocument = ParseBody(body);
+            return RestoreCredentialBackup(GetString(backupDocument.RootElement, "backup", ""),
+                GetString(backupDocument.RootElement, "passphrase", ""), GetBool(backupDocument.RootElement, "confirmed", false));
         }
         if (method == "POST" && path == "/api/records")
         {

@@ -419,6 +419,17 @@
   .config-text:focus { border-color: #6e95ff; box-shadow: 0 0 0 3px rgba(54,103,244,.1); }
   .config-status { min-height: 19px; margin: 8px 0 0; color: #687583; font-size: 12px; line-height: 1.55; }
   .config-status.error { color: #c64a38; }
+  .backup-dialog { width: min(640px, 100%); }
+  .backup-dialog .config-text { height: 132px; }
+  .backup-dialog .dlg-foot { flex-wrap: wrap; gap: 8px; }
+  .backup-dialog .dlg-foot .right { flex-wrap: wrap; justify-content: flex-end; }
+  .config-input { box-sizing: border-box; display: block; width: 100%; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 11px; background: #f8f9fb; color: #26303a; font-family: inherit; font-size: 13px; line-height: 1.45; outline: none; }
+  .config-input:focus { border-color: #6e95ff; box-shadow: 0 0 0 3px rgba(54,103,244,.1); }
+  @media (max-height: 600px) {
+    .backup-dialog .dlg-sub { font-size: 11px; line-height: 1.45; }
+    .backup-dialog .config-label { margin-top: 8px; }
+    .backup-dialog .config-text { height: 92px; }
+  }
   @media (max-height: 600px) {
     .dialog { padding: 12px 22px 6px; }
     .dlg-top { margin-bottom: 7px; }
@@ -956,6 +967,7 @@
   html[data-theme="dark"] .about-meta dt { color: #9aaabd; }
   html[data-theme="dark"] .config-label { color: #a3b1c4; }
   html[data-theme="dark"] .config-text { background: #111a24; border-color: #304156; color: var(--ink); }
+  html[data-theme="dark"] .config-input { background: #111a24; border-color: #304156; color: var(--ink); }
   html[data-theme="dark"] .config-status { color: #9fb0c4; }
   html[data-theme="dark"] .config-status.error { color: #ff9c8c; }
   html[data-theme="dark"] .kind-btn { background: #182230; border-color: #334256; color: var(--ink-2); }
@@ -1132,7 +1144,7 @@
           <span><kbd>/</kbd>搜索</span>
           <span><kbd>N</kbd>新建</span>
         </div>
-        <span class="ghost-foot"><button type="button" class="link-btn" id="overview-btn">设备总览</button><button type="button" class="link-btn" id="config-btn">配置迁移</button><button type="button" class="link-btn" id="about-btn">关于</button></span>
+        <span class="ghost-foot"><button type="button" class="link-btn" id="overview-btn">设备总览</button><button type="button" class="link-btn" id="config-btn">配置迁移</button><button type="button" class="link-btn" id="backup-btn">凭据备份</button><button type="button" class="link-btn" id="about-btn">关于</button></span>
       </div>
     </main>
   </div>
@@ -1340,6 +1352,22 @@
     <div class="dlg-foot">
       <button type="button" class="btn subtle" id="config-refresh">重新读取</button>
       <div class="right"><button type="button" class="btn" id="config-close">关闭</button><button type="button" class="btn" id="config-copy-btn">复制配置</button><button type="button" class="btn primary" id="config-import-btn">导入粘贴内容</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="backup-layer" aria-hidden="true">
+  <div class="dialog config-dialog backup-dialog" role="dialog" aria-modal="true" aria-labelledby="backup-title" aria-describedby="backup-copy">
+    <h3 id="backup-title">加密凭据备份</h3>
+    <p class="dlg-sub" id="backup-copy">使用独立口令加密本机连接基本信息、自动准备开关、密码、SSH 私钥和密钥口令，采用 PBKDF2-HMAC-SHA256（600000 次）与 AES-256-GCM。口令不会保存，丢失后无法恢复。不包含跳板机、端口转发表和已固定的主机指纹。恢复只新增本机没有的连接目标，不覆盖或删除已有配置，也不会复活旧凭据。</p>
+    <label class="config-label" for="backup-passphrase">备份口令（至少 12 个字符，不会保存）</label>
+    <input class="config-input" id="backup-passphrase" type="password" spellcheck="false" autocomplete="new-password" autocapitalize="off" maxlength="1024" placeholder="输入独立口令…" aria-describedby="backup-copy">
+    <label class="config-label" for="backup-text">加密备份 JSON（含密文，可粘贴到本机或另一台电脑恢复）</label>
+    <textarea class="config-text" id="backup-text" spellcheck="false" autocomplete="off" placeholder="点击“导出加密备份”生成密文，或粘贴已有备份后校验。"></textarea>
+    <p class="config-status" id="backup-status" role="status" aria-live="polite"></p>
+    <div class="dlg-foot">
+      <button type="button" class="btn subtle" id="backup-export-btn">导出加密备份</button>
+      <div class="right"><button type="button" class="btn" id="backup-close">关闭</button><button type="button" class="btn" id="backup-copy-btn">复制备份</button><button type="button" class="btn" id="backup-preview-btn">校验并预览</button><button type="button" class="btn primary" id="backup-confirm-btn" disabled>确认恢复</button></div>
     </div>
   </div>
 </div>
