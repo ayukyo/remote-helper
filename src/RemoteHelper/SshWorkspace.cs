@@ -1,11 +1,27 @@
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Text;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 using Renci.SshNet.Sftp;
 
 namespace RemoteHelper;
+
+/// <summary>Optional end-to-end SHA-256 check before a single-file transfer replaces its target.</summary>
+internal static class SshTransferIntegrity
+{
+    internal static async Task<byte[]> Sha256Async(Stream stream, CancellationToken ct)
+    {
+        return await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+    }
+
+    internal static void EnsureMatch(byte[] localDigest, byte[] remoteDigest)
+    {
+        if (!CryptographicOperations.FixedTimeEquals(localDigest, remoteDigest))
+            throw new SshWorkspaceException("TRANSFER_CHECKSUM_MISMATCH", "传输后的 SHA-256 校验不一致，未替换目标文件。");
+    }
+}
 
 /// <summary>A named SSH local forward that binds only the IPv4 loopback interface.</summary>
 internal sealed class SshForwardTemplate
@@ -595,7 +611,7 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
         await RunSftp(async s => { await s.DeleteDirectoryAsync(directory, ct).ConfigureAwait(false); return true; }, ct).ConfigureAwait(false);
     }
 
-    public async Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken ct)
+    public async Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken ct, bool verifyChecksum = false)
     {
         EnsureOpen();
         string directory = SshWorkspacePaths.Normalize(_home, remoteDirectory);
@@ -632,9 +648,21 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
                         await sftp.UploadFileAsync(input, temp, false, reporter, ct).ConfigureAwait(false);
                     }
                     ct.ThrowIfCancellationRequested();
+                    if (verifyChecksum)
+                    {
+                        progress(new SshTransferProgress { Id = transferId, Direction = "upload", State = "verifying", Name = name, RemotePath = target, Total = length, Done = length });
+                        byte[] localDigest;
+                        await using (var localStream = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                            localDigest = await SshTransferIntegrity.Sha256Async(localStream, ct).ConfigureAwait(false);
+                        byte[] remoteDigest;
+                        using (var remoteStream = sftp.OpenRead(temp))
+                            remoteDigest = await SshTransferIntegrity.Sha256Async(remoteStream, ct).ConfigureAwait(false);
+                        SshTransferIntegrity.EnsureMatch(localDigest, remoteDigest);
+                        ct.ThrowIfCancellationRequested();
+                    }
                     await sftp.RenameFileAsync(temp, target, ct).ConfigureAwait(false);
                     published = true;
-                    progress(new SshTransferProgress { Id = transferId, Direction = "upload", State = "completed", Name = name, RemotePath = target, Total = length, Done = length });
+                    progress(new SshTransferProgress { Id = transferId, Direction = "upload", State = "completed", Name = name, RemotePath = target, Total = length, Done = length, Verified = verifyChecksum });
                 }
                 finally
                 {
@@ -650,7 +678,7 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
         finally { _transferGate.Release(); }
     }
 
-    public async Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken ct)
+    public async Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken ct, bool verifyChecksum = false)
     {
         EnsureOpen();
         string source = SshWorkspacePaths.Normalize(_home, remotePath);
@@ -685,9 +713,21 @@ internal sealed partial class SshWorkspaceSession : ISshWorkspaceSession
                         await output.FlushAsync(ct).ConfigureAwait(false);
                     }
                     ct.ThrowIfCancellationRequested();
+                    if (verifyChecksum)
+                    {
+                        progress(new SshTransferProgress { Id = transferId, Direction = "download", State = "verifying", Name = name, RemotePath = source, Total = length, Done = length });
+                        byte[] remoteDigest;
+                        using (var remoteStream = sftp.OpenRead(source))
+                            remoteDigest = await SshTransferIntegrity.Sha256Async(remoteStream, ct).ConfigureAwait(false);
+                        byte[] localDigest;
+                        await using (var localStream = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                            localDigest = await SshTransferIntegrity.Sha256Async(localStream, ct).ConfigureAwait(false);
+                        SshTransferIntegrity.EnsureMatch(localDigest, remoteDigest);
+                        ct.ThrowIfCancellationRequested();
+                    }
                     File.Move(temp, localPath, true);
                     published = true;
-                    progress(new SshTransferProgress { Id = transferId, Direction = "download", State = "completed", Name = name, RemotePath = source, Total = length, Done = length });
+                    progress(new SshTransferProgress { Id = transferId, Direction = "download", State = "completed", Name = name, RemotePath = source, Total = length, Done = length, Verified = verifyChecksum });
                 }
                 finally
                 {

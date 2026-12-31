@@ -87,12 +87,20 @@ function mockSshHost() {
         const entryName = m.path.split('/').pop();
         setTimeout(() => {
           send({ t: 'reply', id: m.id, ok: true, result: { canceled: false } });
-          if (m.isDir) {
-            const transfer = { t: 'transfer', id: m.id, direction: 'download', name: entryName, remotePath: m.path, total: 4096, done: 0, skipped: 0, message: '' };
-            setTimeout(() => send({ ...transfer, state: 'started' }), 40);
-            setTimeout(() => send({ ...transfer, state: 'progress', done: 2048 }), 100);
-            setTimeout(() => send({ ...transfer, state: 'completed', done: 4096 }), 180);
-          }
+          const transfer = { t: 'transfer', id: m.id, direction: 'download', name: entryName, remotePath: m.path, total: 4096, done: 0, skipped: 0, message: '' };
+          setTimeout(() => send({ ...transfer, state: 'started' }), 40);
+          setTimeout(() => send({ ...transfer, state: 'progress', done: 2048 }), 100);
+          if (m.verify) setTimeout(() => send({ ...transfer, state: 'verifying', done: 4096 }), 150);
+          setTimeout(() => send({ ...transfer, state: 'completed', done: 4096, verified: !!m.verify }), m.verify ? 1600 : 180);
+        }, 20);
+      } else if (m.t === 'upload') {
+        setTimeout(() => {
+          send({ t: 'reply', id: m.id, ok: true, result: { started: true } });
+          const transfer = { t: 'transfer', id: m.id, direction: 'upload', name: 'firmware.bin', remotePath: '/home/demo/firmware.bin', total: 4096, done: 0, skipped: 0, message: '' };
+          setTimeout(() => send({ ...transfer, state: 'started' }), 40);
+          setTimeout(() => send({ ...transfer, state: 'progress', done: 2048 }), 100);
+          if (m.verify) setTimeout(() => send({ ...transfer, state: 'verifying', done: 4096 }), 150);
+          setTimeout(() => send({ ...transfer, state: 'completed', done: 4096, verified: !!m.verify }), m.verify ? 1600 : 180);
         }, 20);
       } else if (m.t === 'mkdir') {
         const entryPath = (m.path === '/' ? '' : m.path) + '/' + m.name;
@@ -310,7 +318,8 @@ try {
   assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'mkdir').length`), 0, 'canceling creates no remote folder');
   await ev(sessionId, `document.querySelector('#uploadBtn').click()`);
   // The mock opens no native chooser; only confirm the dialog-free invocation does not create a folder.
-  await sleep(60);
+  await waitFor(sessionId, `window.__rhSshPosted.filter(message => message.t === 'upload').at(-1)?.verify === false`, 'upload defaults to no checksum');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('上传完成')`, 'default upload completes');
   assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'mkdir').length`), 0, 'upload never impersonates folder creation');
   await ev(sessionId, `document.querySelector('#newFolderBtn').click()`);
   await waitFor(sessionId, `!document.querySelector('#modal').hidden && document.querySelector('#modalInput').value === ''`, 'new-folder dialog reopened');
@@ -319,6 +328,31 @@ try {
   await waitFor(sessionId, `document.querySelector('#fileList .file-row.selected .entry-name')?.textContent === 'reports'`, 'created folder listed and selected');
   assert.equal(await ev(sessionId, `document.querySelector('#modal').hidden`), true, 'dialog closes after creation');
   assert.equal(await ev(sessionId, `document.querySelector('#newFolderBtn').textContent.trim()`), '新建文件夹', 'toolbar label restored to Chinese');
+  // 10. Optional end-to-end checksums apply only to a single-file transfer; defaults keep the legacy path.
+  await waitFor(sessionId, `document.querySelector('#verifyChecksum').disabled === false`, 'checksum choice enabled after directory refresh');
+  assert.deepEqual(await ev(sessionId, `(() => { const box = document.querySelector('#verifyChecksum'); return [box.checked, box.disabled, box.closest('label').title]; })()`), [false, false, '传输后比较本地与远端 SHA-256。仅对单个文件上传或下载生效；校验不一致时不会替换目标文件。']);
+  assert.equal(await ev(sessionId, `window.__rhSshPosted.filter(message => message.t === 'upload').length === 1 && window.__rhSshPosted.filter(message => message.t === 'upload').every(message => message.verify === false && !('localPath' in message))`), true, 'unchecked upload sends only the opt-in flag');
+  await ev(sessionId, `(() => { const box = document.querySelector('#verifyChecksum'); box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  assert.equal(await ev(sessionId, `localStorage.getItem('rh.ssh.verify')`), '1', 'checksum preference persists locally');
+  await ev(sessionId, `document.querySelector('#uploadBtn').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.filter(message => message.t === 'upload').at(-1)?.verify === true`, 'opt-in upload checksum request');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('正在校验 SHA-256')`, 'upload verifying state');
+  assert.deepEqual(await ev(sessionId, `[document.querySelector('#verifyChecksum').disabled, document.querySelector('#uploadBtn').disabled, document.querySelector('#newFolderBtn').disabled]`), [true, true, true], 'verification keeps transfer controls exclusive');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('上传完成') && document.querySelector('#transferKind').textContent.includes('已校验 SHA-256')`, 'verified upload result');
+  assert.deepEqual(await ev(sessionId, `[document.querySelector('#verifyChecksum').checked, document.querySelector('#verifyChecksum').disabled]`), [true, false], 'checksum preference survives a verified upload');
+  await ev(sessionId, `document.querySelector('#fileList .file-row[data-index="3"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 350 }))`);
+  await ev(sessionId, `document.querySelector('#fileContextMenu button[data-action="download"]').click()`);
+  await waitFor(sessionId, `window.__rhSshPosted.some(message => message.t === 'download' && message.path === '/home/demo/README.md' && message.isDir === false && message.verify === true)`, 'single-file download checksum request');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('正在校验 SHA-256')`, 'download verifying state');
+  await waitFor(sessionId, `document.querySelector('#transferKind').textContent.includes('下载完成') && document.querySelector('#transferKind').textContent.includes('已校验 SHA-256')`, 'verified download result');
+  assert.equal(await ev(sessionId, `[...document.querySelectorAll('#toastRegion .toast')].some(toast => toast.textContent.includes('下载完成') && toast.textContent.includes('README.md') && toast.textContent.includes('已校验 SHA-256'))`), true, 'verified download toast names the file and checksum');
+  await ev(sessionId, `window.__rhSshInject({ t: 'transfer', id: 'checksum-mismatch', direction: 'upload', state: 'failed', name: 'changed.bin', message: '传输后的 SHA-256 校验不一致，未替换目标文件。' })`);
+  await waitFor(sessionId, `[...document.querySelectorAll('#toastRegion .toast')].some(toast => toast.textContent.includes('SHA-256 校验不一致') && toast.textContent.includes('未替换目标文件'))`, 'checksum failure is shown without exposing digests');
+  assert.deepEqual(await ev(sessionId, `[document.querySelector('#uploadBtn').disabled, document.querySelector('#newFolderBtn').disabled, document.querySelector('#verifyChecksum').disabled]`), [false, false, false], 'failed verification restores transfer controls');
+  await ev(sessionId, `document.querySelector('#langBtn').click()`);
+  await waitFor(sessionId, `document.querySelector('#verifyChecksum').closest('label').title.startsWith('Compare local and remote SHA-256')`, 'checksum help follows the selected language');
+  await ev(sessionId, `document.querySelector('#langBtn').click()`);
+  await waitFor(sessionId, `document.querySelector('#verifyChecksum').closest('label').title.startsWith('传输后比较本地与远端')`, 'checksum help restored to Chinese');
   assert.deepEqual(pipe.problems, [], 'no uncaught errors or console errors after interactions');
   assert.deepEqual(await ev(sessionId, `window.__rhSshPosted.filter(message => !['resize', 'window', 'input', 'list'].includes(message.t) && message.id).filter(message => Object.keys(message).some(key => ['localPath', 'file', 'files', 'destination'].includes(key))).map(message => message.t)`), [], 'no local paths sent for remote file operations');
   console.log(`PASS SSH workspace screenshot + toolbar/context-menu interactions ${path.relative(root, output)} ${width}x${height} ${png.length} bytes; ${facts.state}; ${facts.itemCount}; target=${facts.target}`);

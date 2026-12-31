@@ -29,6 +29,9 @@ class LocalSftp:
         self.fail_read_after = None
         self.fail_write_after = None
         self.chmods = []
+        self.read_calls = {}
+        self.corrupt_read_on = {}
+        self.corrupt_staged_reads = False
 
     def local(self, remote: str) -> str:
         return str(self.root.joinpath(*remote.lstrip("/").split("/")))
@@ -76,6 +79,12 @@ class LocalSftp:
 
     def open(self, remote: str, mode: str):
         local = self.local(remote)
+        if mode == "rb":
+            self.read_calls[remote] = self.read_calls.get(remote, 0) + 1
+            corrupt = self.read_calls[remote] == self.corrupt_read_on.get(remote)
+            corrupt = corrupt or (self.corrupt_staged_reads and remote.rsplit("/", 1)[-1].startswith(".remote-helper-") and remote.endswith(".part"))
+            if corrupt:
+                return CorruptReader(open(local, mode))
         if mode == "rb" and (self.slow_read or self.fail_read_after is not None):
             return SlowReader(local, delay=0.06 if self.slow_read else 0.0, fail_after=self.fail_read_after)
         if mode == "wb" and (self.slow_write or self.fail_write_after is not None):
@@ -97,6 +106,24 @@ class SlowReader:
         self.sent += len(chunk)
         if self.fail_after is not None and self.sent > self.fail_after:
             raise OSError("simulated read failure")
+        return chunk
+
+    def close(self):
+        self.stream.close()
+
+
+class CorruptReader:
+    """Change one byte on the verification read to simulate a torn transfer."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.changed = False
+
+    def read(self, size: int = -1):
+        chunk = self.stream.read(size)
+        if chunk and not self.changed:
+            chunk = bytes([chunk[0] ^ 1]) + chunk[1:]
+            self.changed = True
         return chunk
 
     def close(self):
@@ -500,6 +527,77 @@ class SshWorkspaceTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), payload)
         self.assertEqual(list(self.local.glob("*.part")), [])
         self.assertEqual(next(e for e in self.events if e.get("t") == "reply" and e.get("id") == "req-down")["ok"], True)
+        session.close()
+
+    def test_opt_in_sha256_verifies_single_file_upload_download_and_keeps_legacy_default(self):
+        payload = os.urandom(160_000)
+        source = self.local / "verified.bin"
+        source.write_bytes(payload)
+        destination = self.local / "verified-copy.bin"
+        session = self.make(pick_upload=lambda: [str(source)], pick_download=lambda _name: str(destination))
+        session._connect()
+        session.handle({"t": "upload", "id": "req-verify-up", "path": "~/Docs", "verify": True})
+        self.wait(lambda es: any(e.get("direction") == "upload" and e.get("name") == "verified.bin" and e.get("state") == "completed" for e in es))
+        upload_events = [e for e in self.events if e.get("direction") == "upload" and e.get("name") == "verified.bin"]
+        self.assertIn("verifying", [e["state"] for e in upload_events])
+        self.assertIs(upload_events[-1].get("verified"), True)
+        remote = self.root / "home/demo/Docs/verified.bin"
+        self.assertEqual(remote.read_bytes(), payload)
+        self.assertEqual(list(remote.parent.glob(".*.part")), [])
+        self.wait(lambda _es: not session._transfer_busy)
+
+        session.handle({"t": "download", "id": "req-verify-down", "path": "~/Docs/verified.bin", "verify": True})
+        self.wait(lambda es: any(e.get("direction") == "download" and e.get("name") == "verified.bin" and e.get("state") == "completed" for e in es))
+        download_events = [e for e in self.events if e.get("direction") == "download" and e.get("name") == "verified.bin"]
+        self.assertIn("verifying", [e["state"] for e in download_events])
+        self.assertIs(download_events[-1].get("verified"), True)
+        self.assertEqual(destination.read_bytes(), payload)
+        self.assertEqual(list(self.local.glob("*.part")), [])
+        self.wait(lambda _es: not session._transfer_busy)
+
+        # A request that predates checksum support still takes the original streaming path.
+        legacy = self.local / "legacy.bin"
+        legacy.write_bytes(payload)
+        session.pick_upload = lambda: [str(legacy)]
+        session.handle({"t": "upload", "id": "req-legacy-up", "path": "~/Docs"})
+        self.wait(lambda es: any(e.get("direction") == "upload" and e.get("name") == "legacy.bin" and e.get("state") == "completed" for e in es))
+        legacy_events = [e for e in self.events if e.get("direction") == "upload" and e.get("name") == "legacy.bin"]
+        self.assertNotIn("verifying", [e["state"] for e in legacy_events])
+        self.assertIs(legacy_events[-1].get("verified"), False)
+        session.close()
+
+    def test_checksum_mismatch_never_replaces_upload_or_download_target(self):
+        payload = os.urandom(80_000)
+        source = self.local / "torn.bin"
+        source.write_bytes(payload)
+        session = self.make(pick_upload=lambda: [str(source)], pick_download=lambda _name: str(self.local / "kept.bin"))
+        session._connect()
+        self.sftp.corrupt_staged_reads = True
+        session.handle({"t": "upload", "id": "req-torn-up", "path": "~/Docs", "verify": True})
+        self.wait(lambda es: any(e.get("direction") == "upload" and e.get("name") == "torn.bin" and e.get("state") == "failed" for e in es))
+        self.wait(lambda _es: not session._transfer_busy)
+        remote_dir = self.root / "home/demo/Docs"
+        self.assertFalse((remote_dir / "torn.bin").exists())
+        self.assertEqual(list(remote_dir.glob(".*.part")), [])
+        failed_upload = next(e for e in self.events if e.get("direction") == "upload" and e.get("name") == "torn.bin" and e.get("state") == "failed")
+        self.assertEqual(failed_upload["message"], "传输后的 SHA-256 校验不一致，未替换目标文件。")
+        self.assertFalse(any(e.get("direction") == "upload" and e.get("name") == "torn.bin" and e.get("state") == "completed" for e in self.events))
+
+        self.sftp.corrupt_staged_reads = False
+        remote = self.root / "home/demo/big.bin"
+        remote.write_bytes(payload)
+        destination = self.local / "kept.bin"
+        destination.write_bytes(b"precious")
+        self.sftp.corrupt_read_on["/home/demo/big.bin"] = 2
+        session.handle({"t": "download", "id": "req-torn-down", "path": "~/big.bin", "verify": True})
+        self.wait(lambda es: any(e.get("direction") == "download" and e.get("name") == "big.bin" and e.get("state") == "failed" for e in es))
+        self.wait(lambda _es: not session._transfer_busy)
+        failed_download = next(e for e in self.events if e.get("direction") == "download" and e.get("name") == "big.bin" and e.get("state") == "failed")
+        self.assertEqual(failed_download["message"], "传输后的 SHA-256 校验不一致，未替换目标文件。")
+        self.assertTrue(any(e.get("direction") == "download" and e.get("name") == "big.bin" and e.get("state") == "verifying" for e in self.events))
+        self.assertFalse(any(e.get("direction") == "download" and e.get("name") == "big.bin" and e.get("state") == "completed" for e in self.events))
+        self.assertEqual(destination.read_bytes(), b"precious")
+        self.assertEqual(list(self.local.glob("*.part")), [])
         session.close()
 
     def test_transfer_can_be_canceled_while_stream_is_blocked(self):

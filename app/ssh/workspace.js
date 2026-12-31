@@ -8,6 +8,7 @@
       terminalTitle: '终端', clearTitle: '清空终端视图', clear: '清屏', filesTitle: '文件互传', refreshTitle: '刷新文件列表',
       upTitle: '上一级目录', homeTitle: '主目录', goTitle: '转到路径', upload: '上传', download: '下载', newFolder: '新建文件夹', rename: '重命名', delete: '删除', compress: '压缩…', extract: '解压到当前目录',
       uploading: '正在上传', downloading: '正在下载', compressing: '正在压缩', extracting: '正在解压', uploadDone: '上传完成', downloadDone: '下载完成', compressDone: '压缩完成', extractDone: '解压完成', skipped: '已跳过 {n} 个符号链接', canceled: '已取消', canceling: '正在取消…', failedShort: '操作失败',
+      verifyChecksum: 'SHA-256', verifying: '正在校验 SHA-256', verifiedSuffix: '已校验 SHA-256', verifyTitle: '传输后比较本地与远端 SHA-256。仅对单个文件上传或下载生效；校验不一致时不会替换目标文件。',
       cancel: '取消', dismiss: '关闭', colName: '名称', colSize: '大小', colModified: '修改时间', loadingFiles: '正在读取远端目录…', encrypted: 'SFTP 加密传输',
       openingTitle: '正在打开 SSH 会话', openingText: '通过加密通道连接终端…', openingMore: '正在启动交互式 Shell 与 SFTP 服务…',
       emptyTitle: '此文件夹为空', emptyHint: '上传文件，或在左侧终端中创建内容', loadMore: '显示更多项目（还有 {n} 项）',
@@ -32,7 +33,7 @@
       errProtected: '系统目录及主目录本身受到保护，不能删除或重命名。', errNotFound: '远端路径不存在或已被移除。', errExists: '目标位置已存在同名文件或文件夹。',
       errRemoteExists: '远端已存在同名文件，请先重命名或删除它。', errPermission: '远端没有权限执行该操作。', errIsDirectory: '不能直接下载文件夹，请选择其中的文件。',
       errBusy: '已有文件正在传输，请等待完成或先取消。', errRecursive: '删除文件夹需要确认同时删除其中的内容。', errTooLarge: '终端输入片段过大。',
-      errSftpFailed: '远端文件操作失败。', errTransfer: '传输失败，请检查远端连接与本地文件权限。', errCanceled: '传输已取消。', errGeneric: '操作未能完成，请重试。',
+      errSftpFailed: '远端文件操作失败。', errTransfer: '传输失败，请检查远端连接与本地文件权限。', errCanceled: '传输已取消。', errGeneric: '操作未能完成，请重试。', errChecksum: '传输后的 SHA-256 校验不一致，未替换目标文件。',
       dirMissing: '目录不可用。'
     },
     en: {
@@ -40,6 +41,7 @@
       terminalTitle: 'Terminal', clearTitle: 'Clear terminal viewport', clear: 'Clear', filesTitle: 'File Transfer', refreshTitle: 'Refresh file list',
       upTitle: 'Parent folder', homeTitle: 'Home folder', goTitle: 'Go to path', upload: 'Upload', download: 'Download', newFolder: 'New folder', rename: 'Rename', delete: 'Delete', compress: 'Compress…', extract: 'Extract to this folder',
       uploading: 'Uploading', downloading: 'Downloading', compressing: 'Compressing', extracting: 'Extracting', uploadDone: 'Upload complete', downloadDone: 'Download complete', compressDone: 'Compression complete', extractDone: 'Extraction complete', skipped: '{n} symbolic links skipped', canceled: 'Canceled', canceling: 'Canceling…', failedShort: 'Operation failed',
+      verifyChecksum: 'SHA-256', verifying: 'Verifying SHA-256', verifiedSuffix: 'SHA-256 verified', verifyTitle: 'Compare local and remote SHA-256 after transferring each single file. The target is not replaced if verification fails.',
       cancel: 'Cancel', dismiss: 'Dismiss', colName: 'Name', colSize: 'Size', colModified: 'Modified', loadingFiles: 'Reading remote directory…', encrypted: 'Encrypted SFTP',
       openingTitle: 'Opening SSH session', openingText: 'Connecting over an encrypted channel…', openingMore: 'Starting the interactive shell and SFTP service…',
       emptyTitle: 'This folder is empty', emptyHint: 'Upload a file or create content in the terminal', loadMore: 'Show more items ({n} remaining)',
@@ -64,7 +66,7 @@
       errProtected: 'System directories and the home directory itself are protected from deletion or renaming.', errNotFound: 'The remote path does not exist or was removed.', errExists: 'An item with that name already exists here.',
       errRemoteExists: 'A remote file with the same name already exists. Rename or remove it first.', errPermission: 'The remote account does not have permission for this action.', errIsDirectory: 'Folders cannot be downloaded directly. Select a file inside.',
       errBusy: 'Another transfer is already running. Wait for it to finish or cancel it first.', errRecursive: 'Deleting a folder requires confirming that its contents will be deleted too.', errTooLarge: 'The terminal input chunk is too large.',
-      errSftpFailed: 'The remote file operation failed.', errTransfer: 'The transfer failed. Check the remote connection and local file permissions.', errCanceled: 'The transfer was canceled.', errGeneric: 'The operation could not be completed. Try again.',
+      errSftpFailed: 'The remote file operation failed.', errTransfer: 'The transfer failed. Check the remote connection and local file permissions.', errCanceled: 'The transfer was canceled.', errGeneric: 'The operation could not be completed. Try again.', errChecksum: 'The transferred SHA-256 checksum did not match. The target file was not replaced.',
       dirMissing: 'The directory is unavailable.'
     }
   };
@@ -90,7 +92,7 @@
     INPUT_TOO_LARGE: 'errTooLarge', SFTP_FAILED: 'errSftpFailed', SSH_OPERATION_FAILED: 'errGeneric', TERMINAL_NOT_READY: 'errGeneric',
     TRANSFER_FAILED: 'errTransfer', TRANSFER_CANCELED: 'errCanceled', ARCHIVE_INVALID: 'errArchiveInvalid', ARCHIVE_UNSUPPORTED: 'errArchiveUnsupported',
     ARCHIVE_UNSAFE: 'errArchiveUnsafe', ARCHIVE_UNSAFE_NAME: 'errArchiveUnsafeName', ARCHIVE_TOO_LARGE: 'errArchiveTooLarge', UNSUPPORTED_ARCHIVE: 'errArchiveFormat',
-    LOCAL_IO_FAILED: 'errLocalIo', NOT_DIRECTORY: 'errNotDirectory'
+    LOCAL_IO_FAILED: 'errLocalIo', NOT_DIRECTORY: 'errNotDirectory', TRANSFER_CHECKSUM_MISMATCH: 'errChecksum'
   };
 
   function errorText(err) {
@@ -104,7 +106,7 @@
     split: $('split'), filesPane: document.querySelector('.files-pane'), terminalHost: $('terminalHost'), overlay: $('terminalOverlay'), overlayIcon: $('overlayIcon'), overlayTitle: $('overlayTitle'), overlayText: $('overlayText'),
     statusDot: $('statusDot'), targetLabel: $('targetLabel'), headerState: $('headerState'), termFootDot: $('termFootDot'), termFootText: $('termFootText'), dimensions: $('termDimensions'),
     langBtn: $('langBtn'), windowControls: $('windowControls'), clearBtn: $('clearBtn'), refreshBtn: $('refreshBtn'), upBtn: $('upBtn'), homeBtn: $('homeBtn'), pathForm: $('pathForm'), pathInput: $('pathInput'),
-    uploadBtn: $('uploadBtn'), newFolderBtn: $('newFolderBtn'), fileContextMenu: $('fileContextMenu'),
+    uploadBtn: $('uploadBtn'), newFolderBtn: $('newFolderBtn'), verifyChecksum: $('verifyChecksum'), fileContextMenu: $('fileContextMenu'),
     transferCard: $('transferCard'), transferKind: $('transferKind'), transferPercent: $('transferPercent'), transferName: $('transferName'), transferTrack: $('progressTrack'), transferBar: $('progressBar'), transferBytes: $('transferBytes'), transferSpeed: $('transferSpeed'), transferCancel: $('transferCancel'),
     fileList: $('fileList'), itemCount: $('itemCount'), loadMoreWrap: $('loadMoreWrap'), loadMoreBtn: $('loadMoreBtn'), resizer: $('resizer'),
     modal: $('modal'), modalTitle: $('modalTitle'), modalMessage: $('modalMessage'), modalInput: $('modalInput'), modalLabel: $('modalLabel'), modalSelect: $('modalSelect'), modalSelectLabel: $('modalSelectLabel'), modalCancel: $('modalCancel'), modalConfirm: $('modalConfirm'), toastRegion: $('toastRegion')
@@ -124,6 +126,8 @@
   let modalState = null;
   let contextEntry = null;
   let transfer = null;
+  let verifyPref = false;
+  try { verifyPref = localStorage.getItem('rh.ssh.verify') === '1'; } catch (_) { /* storage may be disabled */ }
   let transferTimer = 0;
   let windowMaximized = false;
   const finishedTransfers = new Set();
@@ -520,7 +524,7 @@
   }
 
   function transferBusy() {
-    return !!transfer && ['started', 'progress', 'running'].includes(transfer.state);
+    return !!transfer && ['started', 'progress', 'running', 'verifying'].includes(transfer.state);
   }
 
   function syncToolbar() {
@@ -535,6 +539,8 @@
     dom.pathForm.querySelector('.go-btn').disabled = !live;
     dom.uploadBtn.disabled = !mutable;
     dom.newFolderBtn.disabled = !mutable;
+    dom.verifyChecksum.checked = verifyPref;
+    dom.verifyChecksum.disabled = !mutable;
     dom.clearBtn.disabled = !terminal;
     if (!dom.fileContextMenu.hidden) syncContextMenu();
   }
@@ -708,7 +714,7 @@
   async function uploadFiles() {
     if (dom.uploadBtn.disabled) return;
     try {
-      const result = await request('upload', { path: files.path, lang });
+      const result = await request('upload', { path: files.path, lang, verify: verifyPref });
       if (result && result.canceled === false) dom.transferCancel.focus({ preventScroll: true });
     } catch (err) { showToast(errorText(err), 'error'); }
     syncToolbar();
@@ -717,7 +723,7 @@
   async function downloadEntry(entry) {
     if (!canOperate(entry)) return;
     try {
-      const result = await request('download', { path: entry.path, lang, isDir: !!entry.isDir });
+      const result = await request('download', { path: entry.path, lang, isDir: !!entry.isDir, verify: verifyPref && !entry.isDir });
       if (result && result.canceled === false) dom.transferCancel.focus({ preventScroll: true });
     } catch (err) { showToast(errorText(err), 'error'); }
     syncToolbar();
@@ -880,13 +886,14 @@
     const now = performance.now();
     if (!transfer || transfer.id !== id) {
       clearTimeout(transferTimer);
-      transfer = { id, direction: message.direction || 'upload', state: message.state || 'started', name: message.name || '', total: Number(message.total) || 0, done: Number(message.done) || 0, skipped: Number(message.skipped) || 0, message: message.message || '', percent: 0, speed: 0, sampleDone: Number(message.done) || 0, sampleAt: now, canceling: false };
+      transfer = { id, direction: message.direction || 'upload', state: message.state || 'started', name: message.name || '', total: Number(message.total) || 0, done: Number(message.done) || 0, skipped: Number(message.skipped) || 0, verified: !!message.verified, message: message.message || '', percent: 0, speed: 0, sampleDone: Number(message.done) || 0, sampleAt: now, canceling: false };
     } else {
       transfer.state = message.state || transfer.state;
       transfer.name = message.name || transfer.name;
       transfer.total = Math.max(Number(message.total) || 0, Number(message.done) || 0, transfer.total);
       transfer.done = Number(message.done) || 0;
       transfer.skipped = Math.max(transfer.skipped, Number(message.skipped) || 0);
+      if (typeof message.verified === 'boolean') transfer.verified = message.verified;
       if (message.message) transfer.message = message.message;
     }
     if (transfer.state === 'completed') { transfer.done = transfer.total || transfer.done; transfer.percent = 100; }
@@ -900,7 +907,7 @@
     if (terminal) {
       finishedTransfers.add(id);
       transfer.canceling = false;
-      if (transfer.state === 'completed') showToast(t(transferDoneKey(transfer.direction)) + ' · ' + transfer.name + (transfer.skipped > 0 ? ' · ' + t('skipped', transfer.skipped) : ''), 'success');
+      if (transfer.state === 'completed') showToast(t(transferDoneKey(transfer.direction)) + ' · ' + transfer.name + (transfer.skipped > 0 ? ' · ' + t('skipped', transfer.skipped) : '') + (transfer.verified ? ' · ' + t('verifiedSuffix') : ''), 'success');
       else if (transfer.state === 'failed') showToast(transfer.message || t('errTransfer'), 'error');
       else showToast(t('canceled'), 'info');
       clearTimeout(transferTimer);
@@ -932,18 +939,18 @@
     const direction = transfer.direction;
     const upload = direction === 'upload';
     const archive = direction === 'compress' || direction === 'extract';
-    const busy = ['started', 'progress', 'running'].includes(transfer.state);
+    const busy = ['started', 'progress', 'running', 'verifying'].includes(transfer.state);
     const stateClass = busy ? '' : (transfer.state === 'completed' ? 'completed' : transfer.state === 'canceled' ? '' : 'failed');
     dom.transferCard.className = 'transfer-card ' + stateClass;
     dom.transferKind.innerHTML = '<span class="transfer-arrow">' + (archive ? '◇' : upload ? '↑' : '↓') + '</span><span></span>';
-    dom.transferKind.lastElementChild.textContent = transfer.state === 'completed' ? t(transferDoneKey(direction)) : transfer.state === 'failed' ? t('failedShort') : transfer.state === 'canceled' ? t('canceled') : transfer.canceling ? t('canceling') : t(transferActiveKey(direction));
+    dom.transferKind.lastElementChild.textContent = transfer.state === 'completed' ? t(transferDoneKey(direction)) + (transfer.verified ? ' · ' + t('verifiedSuffix') : '') : transfer.state === 'failed' ? t('failedShort') : transfer.state === 'canceled' ? t('canceled') : transfer.canceling ? t('canceling') : transfer.state === 'verifying' ? t('verifying') : t(transferActiveKey(direction));
     dom.transferName.textContent = transfer.name || transfer.remotePath || '';
     dom.transferName.title = dom.transferName.textContent;
     dom.transferPercent.textContent = busy && transfer.total <= 0 ? '—' : transfer.percent + '%';
     dom.transferTrack.classList.toggle('indeterminate', busy && transfer.total <= 0);
     dom.transferBar.style.width = busy && transfer.total <= 0 ? '' : Math.max(0, Math.min(100, transfer.percent)) + '%';
     dom.transferBytes.textContent = formatBytes(transfer.done) + (transfer.total > 0 ? ' / ' + formatBytes(transfer.total) : '');
-    dom.transferSpeed.textContent = busy && transfer.speed > 0 ? formatBytes(transfer.speed) + '/s' : (transfer.state === 'failed' ? (transfer.message || '') : '');
+    dom.transferSpeed.textContent = busy ? (transfer.state === 'verifying' ? 'SHA-256' : transfer.speed > 0 ? formatBytes(transfer.speed) + '/s' : '') : (transfer.state === 'failed' ? (transfer.message || '') : '');
     dom.transferSpeed.title = dom.transferSpeed.textContent;
     dom.transferCancel.textContent = busy ? t('cancel') : t('dismiss');
     dom.transferCancel.disabled = !!transfer.canceling;
@@ -996,6 +1003,11 @@
     lang = lang === 'zh' ? 'en' : 'zh';
     try { localStorage.setItem('rh.ssh.lang', lang); } catch (_) { /* storage may be disabled */ }
     applyLanguage();
+    syncToolbar();
+  });
+  dom.verifyChecksum.addEventListener('change', () => {
+    verifyPref = dom.verifyChecksum.checked;
+    try { localStorage.setItem('rh.ssh.verify', verifyPref ? '1' : '0'); } catch (_) { /* storage may be disabled */ }
     syncToolbar();
   });
 

@@ -23,8 +23,8 @@ internal static class SshWorkspaceTests
         public Task MakeDirectoryAsync(string parent, string name, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task RenameAsync(string path, string newName, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task DeleteAsync(string path, bool recursive, CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken, bool verifyChecksum = false) => Task.CompletedTask;
+        public Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken, bool verifyChecksum = false) => Task.CompletedTask;
         public Task DownloadDirectoryAsync(string remotePath, string localParentDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task CompressAsync(string remotePath, string archiveName, string format, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ExtractAsync(string archivePath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken) => Task.CompletedTask;
@@ -213,6 +213,19 @@ internal static class SshWorkspaceTests
             finally { try { Directory.Delete(root, true); } catch { } }
         });
 
+        run("SFTP 校验：SHA-256 摘要一致才通过，任意一位不同即拒绝", () =>
+        {
+            byte[] content = Encoding.UTF8.GetBytes("remote-helper checksum test\n");
+            using var stream = new MemoryStream(content);
+            byte[] digest = SshTransferIntegrity.Sha256Async(stream, CancellationToken.None).GetAwaiter().GetResult();
+            if (!digest.SequenceEqual(SHA256.HashData(content))) throw new Exception("stream hash did not match SHA-256");
+            SshTransferIntegrity.EnsureMatch(digest, (byte[])digest.Clone());
+            byte[] changed = (byte[])digest.Clone();
+            changed[0] ^= 0x01;
+            if (Code(() => SshTransferIntegrity.EnsureMatch(digest, changed)) != "TRANSFER_CHECKSUM_MISMATCH")
+                throw new Exception("different digest was accepted");
+        });
+
         if (!string.Equals(Environment.GetEnvironmentVariable("REMOTE_HELPER_SSH_E2E"), "1", StringComparison.Ordinal)) return;
         run("SSH 实机：真实 SSH 终端、SFTP 保真传输、重命名与递归清理", () =>
         {
@@ -255,6 +268,8 @@ internal static class SshWorkspaceTests
                     throw new Exception("uploaded file metadata mismatch");
                 if (!upEvents.Any(e => e.State == "completed" && e.Done == payload.Length))
                     throw new Exception("upload completion missing");
+                if (upEvents.Any(e => e.Verified) || upEvents.Any(e => e.State == "verifying"))
+                    throw new Exception("checksum unexpectedly enabled on default upload");
                 if (Code(() => session.UploadAsync(upload, remoteDir, "up-2", _ => { }, CancellationToken.None).GetAwaiter().GetResult()) != "REMOTE_EXISTS")
                     throw new Exception("overwrite not refused");
 
@@ -264,6 +279,23 @@ internal static class SshWorkspaceTests
                 if (Text(File.ReadAllBytes(download)) != Text(payload)) throw new Exception("download bytes changed");
                 if (!downEvents.Any(e => e.State == "completed" && e.Done == payload.Length))
                     throw new Exception("download completion missing");
+                if (downEvents.Any(e => e.Verified) || downEvents.Any(e => e.State == "verifying"))
+                    throw new Exception("checksum unexpectedly enabled on default download");
+
+                string verifiedUpload = Path.Combine(localDir, "verified-upload.bin");
+                File.WriteAllBytes(verifiedUpload, payload);
+                var verifiedUpEvents = new List<SshTransferProgress>();
+                session.UploadAsync(verifiedUpload, remoteDir, "up-verified", verifiedUpEvents.Add, CancellationToken.None, true).GetAwaiter().GetResult();
+                if (!verifiedUpEvents.Any(e => e.State == "verifying") || !verifiedUpEvents.Any(e => e.State == "completed" && e.Verified && e.Done == payload.Length))
+                    throw new Exception("verified upload did not report verification and completion");
+                string verifiedRemote = SshWorkspacePaths.Combine(remoteDir, "verified-upload.bin");
+                string verifiedDownload = Path.Combine(localDir, "verified-download.bin");
+                var verifiedDownEvents = new List<SshTransferProgress>();
+                session.DownloadAsync(verifiedRemote, verifiedDownload, "down-verified", verifiedDownEvents.Add, CancellationToken.None, true).GetAwaiter().GetResult();
+                if (!verifiedDownEvents.Any(e => e.State == "verifying") || !verifiedDownEvents.Any(e => e.State == "completed" && e.Verified && e.Done == payload.Length))
+                    throw new Exception("verified download did not report verification and completion");
+                if (Text(File.ReadAllBytes(verifiedDownload)) != Text(payload))
+                    throw new Exception("verified download bytes changed");
 
                 session.RenameAsync(remoteFile, "renamed.bin", CancellationToken.None).GetAwaiter().GetResult();
                 var renamed = session.ListAsync(remoteDir, CancellationToken.None).GetAwaiter().GetResult().Entries;

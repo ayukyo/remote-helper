@@ -217,10 +217,10 @@ internal sealed class SshWorkspaceForm : Form
                     _ = ActionAsync(id, () => _session.DeleteAsync(ReadText(root, "path"), ReadFlag(root, "recursive"), CancellationToken.None));
                     return;
                 case "upload":
-                    if (live) PickUploads(id, ReadText(root, "path"), ReadText(root, "lang"));
+                    if (live) PickUploads(id, ReadText(root, "path"), ReadText(root, "lang"), ReadFlag(root, "verify"));
                     return;
                 case "download":
-                    if (live) PickDownload(id, ReadText(root, "path"), ReadText(root, "lang"), ReadFlag(root, "isDir"));
+                    if (live) PickDownload(id, ReadText(root, "path"), ReadText(root, "lang"), ReadFlag(root, "isDir"), ReadFlag(root, "verify"));
                     return;
                 case "compress":
                     if (!live) return;
@@ -393,7 +393,7 @@ internal sealed class SshWorkspaceForm : Form
         }
     }
 
-    private void PickUploads(string id, string remoteDirectory, string lang)
+    private void PickUploads(string id, string remoteDirectory, string lang, bool verifyChecksum)
     {
         if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在传输，请等待完成或先取消。"), true); return; }
         bool english = lang.StartsWith("en", StringComparison.OrdinalIgnoreCase);
@@ -410,10 +410,10 @@ internal sealed class SshWorkspaceForm : Form
             return;
         }
         Reply(id, new { canceled = false, files = dialog.FileNames.Length });
-        _ = RunUploadsAsync(dialog.FileNames, remoteDirectory);
+        _ = RunUploadsAsync(dialog.FileNames, remoteDirectory, verifyChecksum);
     }
 
-    private void PickDownload(string id, string remotePath, string lang, bool isDir)
+    private void PickDownload(string id, string remotePath, string lang, bool isDir, bool verifyChecksum)
     {
         if (_transferBusy) { ReplyError(id, new SshWorkspaceException("TRANSFER_BUSY", "已有文件正在传输，请等待完成或先取消。"), true); return; }
         bool english = lang.StartsWith("en", StringComparison.OrdinalIgnoreCase);
@@ -455,15 +455,15 @@ internal sealed class SshWorkspaceForm : Form
         }
         string localPath = dialog.FileName;
         Reply(id, new { canceled = false, name });
-        _ = RunDownloadAsync(remotePath, localPath);
+        _ = RunDownloadAsync(remotePath, localPath, verifyChecksum);
     }
 
     private void EmitTransfer(SshTransferProgress p)
     {
-        Dispatch(() => Post(new { t = "transfer", p.Id, p.Direction, p.State, p.Name, p.RemotePath, p.Total, p.Done, p.Skipped, p.Message }));
+        Dispatch(() => Post(new { t = "transfer", p.Id, p.Direction, p.State, p.Name, p.RemotePath, p.Total, p.Done, p.Skipped, p.Verified, p.Message }));
     }
 
-    private async Task RunUploadsAsync(string[] localPaths, string remoteDirectory)
+    private async Task RunUploadsAsync(string[] localPaths, string remoteDirectory, bool verifyChecksum)
     {
         _transferBusy = true;
         try
@@ -474,7 +474,7 @@ internal sealed class SshWorkspaceForm : Form
                 string tid = Guid.NewGuid().ToString("N");
                 try
                 {
-                    await Task.Run(() => _session.UploadAsync(path, remoteDirectory, tid, EmitTransfer, token));
+                    await Task.Run(() => _session.UploadAsync(path, remoteDirectory, tid, EmitTransfer, token, verifyChecksum));
                 }
                 catch (OperationCanceledException)
                 {
@@ -494,14 +494,14 @@ internal sealed class SshWorkspaceForm : Form
         finally { _transferBusy = false; }
     }
 
-    private async Task RunDownloadAsync(string remotePath, string localPath)
+    private async Task RunDownloadAsync(string remotePath, string localPath, bool verifyChecksum)
     {
         _transferBusy = true;
         CancellationToken token = _session.BeginTransfer();
         string tid = Guid.NewGuid().ToString("N");
         try
         {
-            await Task.Run(() => _session.DownloadAsync(remotePath, localPath, tid, EmitTransfer, token));
+            await Task.Run(() => _session.DownloadAsync(remotePath, localPath, tid, EmitTransfer, token, verifyChecksum));
         }
         catch (OperationCanceledException)
         {

@@ -235,7 +235,10 @@ body.resizing .terminal-host, body.resizing .files-pane { pointer-events: none; 
 .tool-btn:active:not(:disabled) { transform: translateY(1px); }
 .tool-btn.primary { color: #241b12; font-weight: 650; background: linear-gradient(180deg, #f6bb80, #eda65d); border-color: #f6b878; box-shadow: 0 2px 8px rgba(242, 173, 106, .13); }
 .tool-btn.primary:hover:not(:disabled) { background: linear-gradient(180deg, #ffc994, #f2b16c); color: #1e160d; border-color: #ffd09c; }
-.tool-btn.new-folder { margin-left: auto; }
+.verify-option { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-family: var(--font-mono); font-size: 9.5px; user-select: none; cursor: pointer; white-space: nowrap; }
+.verify-option input { width: 13px; height: 13px; margin: 0; accent-color: #f2ad6a; cursor: pointer; }
+.verify-option input:disabled { cursor: default; opacity: .55; }
+.tool-btn.new-folder { margin-left: 0; }
 .tool-btn.danger { margin-left: auto; color: #c69ca0; border-color: transparent; background: transparent; }
 .tool-btn.danger:hover:not(:disabled) { color: #ffb7b7; background: var(--danger-soft); border-color: rgba(239, 141, 141, .18); }
 .tool-divider { width: 1px; height: 17px; background: var(--line-strong); margin: 0 2px; }

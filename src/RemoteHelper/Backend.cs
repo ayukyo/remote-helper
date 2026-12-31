@@ -87,7 +87,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.23.0";
+    public const string AppVersion = "1.24.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     public const string RdpScreenDefault = "default";

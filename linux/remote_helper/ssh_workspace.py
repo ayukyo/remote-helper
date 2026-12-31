@@ -825,29 +825,41 @@ class PythonSshWorkspace(ArchiveJobsMixin):
 
     def _upload(self, message: dict[str, Any]) -> dict[str, Any]:
         remote_dir = self._path(message.get("path"), allow_empty=True)
+        verify = message.get("verify") is True
         files = self.pick_upload()
         if not files:
             return {"canceled": True}
         with self._gate:
             self._begin_transfer()
-        threading.Thread(target=self._upload_worker, args=(remote_dir, files), name="rh-sftp-upload", daemon=True).start()
+        threading.Thread(target=self._upload_worker, args=(remote_dir, files, verify), name="rh-sftp-upload", daemon=True).start()
         return {"canceled": False}
 
-    def _upload_worker(self, remote_dir: str, files: list[str]) -> None:
+    def _upload_worker(self, remote_dir: str, files: list[str], verify: bool = False) -> None:
         try:
             for local in files:
                 local_path = Path(local)
                 name = local_path.name
                 total = local_path.stat().st_size if local_path.is_file() else 0
                 event_id = "up-" + secrets.token_hex(6)
-                cancelled = self._transfer(Path(local_path), remote_dir, name, total, "upload", event_id)
+                cancelled = self._transfer(Path(local_path), remote_dir, name, total, "upload", event_id, verify)
                 if cancelled:
                     break
         finally:
             with self._gate:
                 self._end_transfer()
 
-    def _transfer(self, local_path: Path, remote_dir: str, name: str, total: int, direction: str, event_id: str) -> bool:
+    def _digest_stream(self, stream: Any, cancel: threading.Event) -> bytes:
+        digest = hashlib.sha256()
+        while True:
+            if cancel.is_set() or self._closed:
+                raise SshWorkspaceError("TRANSFER_CANCELED", "传输已取消。")
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+        return digest.digest()
+
+    def _transfer(self, local_path: Path, remote_dir: str, name: str, total: int, direction: str, event_id: str, verify: bool = False) -> bool:
         cancel = threading.Event()
         with self._gate:
             self._cancel = cancel
@@ -924,6 +936,28 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                 target = None
             if cancel.is_set() or self._closed:
                 raise SshWorkspaceError("TRANSFER_CANCELED", "传输已取消。")
+            if verify:
+                self._send({"t": "transfer", "id": event_id, "direction": direction,
+                            "state": "verifying", "name": name, "total": total, "done": done})
+                if direction == "upload":
+                    local_source, remote_source = local_path, temp_remote
+                else:
+                    local_source, remote_source = temp_local, remote
+                local_digest = remote_digest = b""
+                local_check = open(local_source, "rb")
+                try:
+                    remote_check = sftp.open(remote_source, "rb")
+                    try:
+                        local_digest = self._digest_stream(local_check, cancel)
+                        remote_digest = self._digest_stream(remote_check, cancel)
+                    finally:
+                        remote_check.close()
+                finally:
+                    local_check.close()
+                if not hmac.compare_digest(local_digest, remote_digest):
+                    raise SshWorkspaceError("TRANSFER_CHECKSUM_MISMATCH", "传输后的 SHA-256 校验不一致，未替换目标文件。")
+                if cancel.is_set() or self._closed:
+                    raise SshWorkspaceError("TRANSFER_CANCELED", "传输已取消。")
             if direction == "upload":
                 # Recheck immediately before publishing. The final name is
                 # never opened for writing, so a failed/canceled upload leaves
@@ -941,7 +975,7 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                 os.replace(temp_local, local_path)
                 temp_local = None
             self._send({"t": "transfer", "id": event_id, "direction": direction,
-                        "state": "completed", "name": name, "total": done, "done": done})
+                        "state": "completed", "name": name, "total": done, "done": done, "verified": bool(verify)})
             return False
         except Exception as exc:
             state = "canceled" if isinstance(exc, SshWorkspaceError) and exc.code == "TRANSFER_CANCELED" else "failed"
@@ -974,6 +1008,7 @@ class PythonSshWorkspace(ArchiveJobsMixin):
 
     def _download(self, message: dict[str, Any]) -> dict[str, Any]:
         remote = self._path(message.get("path"))
+        verify = message.get("verify") is True
         with self._gate:
             sftp = self._require_sftp()
             try:
@@ -1002,13 +1037,13 @@ class PythonSshWorkspace(ArchiveJobsMixin):
                              args=(remote, destination, "down-" + secrets.token_hex(6)),
                              name="rh-sftp-download-folder", daemon=True).start()
             return {"canceled": False, "name": name, "isDir": True}
-        threading.Thread(target=self._download_worker, args=(remote, Path(destination), name, int(st.st_size or 0)),
+        threading.Thread(target=self._download_worker, args=(remote, Path(destination), name, int(st.st_size or 0), verify),
                          name="rh-sftp-download", daemon=True).start()
         return {"canceled": False}
 
-    def _download_worker(self, remote: str, local_path: Path, name: str, total: int) -> None:
+    def _download_worker(self, remote: str, local_path: Path, name: str, total: int, verify: bool = False) -> None:
         try:
-            self._transfer(local_path, remote, name, total, "download", "down-" + secrets.token_hex(6))
+            self._transfer(local_path, remote, name, total, "download", "down-" + secrets.token_hex(6), verify)
         finally:
             with self._gate:
                 self._end_transfer()

@@ -39,6 +39,7 @@ internal sealed class SshTransferProgress
     public long Total { get; set; }
     public long Done { get; set; }
     public int Skipped { get; set; }
+    public bool Verified { get; set; }
     public string Message { get; set; } = "";
 }
 
@@ -147,8 +148,8 @@ internal interface ISshWorkspaceSession : IDisposable
     Task MakeDirectoryAsync(string parent, string name, CancellationToken cancellationToken);
     Task RenameAsync(string path, string newName, CancellationToken cancellationToken);
     Task DeleteAsync(string path, bool recursive, CancellationToken cancellationToken);
-    Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
-    Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
+    Task UploadAsync(string localPath, string remoteDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken, bool verifyChecksum = false);
+    Task DownloadAsync(string remotePath, string localPath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken, bool verifyChecksum = false);
     Task DownloadDirectoryAsync(string remotePath, string localParentDirectory, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
     Task CompressAsync(string remotePath, string archiveName, string format, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
     Task ExtractAsync(string archivePath, string transferId, Action<SshTransferProgress> progress, CancellationToken cancellationToken);
