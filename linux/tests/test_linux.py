@@ -266,7 +266,7 @@ class BackendTests(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
-        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps, forwards: opened.append((record, private_key, key_passphrase))
+        self.backend.ssh_opener = lambda record, password, private_key, key_passphrase, jumps, forwards: opened.append((record, password, private_key, key_passphrase))
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (409, "SSH_CREDENTIALS_MISSING"))
         status, created = self.request("POST", "/api/records", {
@@ -275,7 +275,14 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(status, 201)
         rid = created["record"]["id"]
         status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
-        self.assertEqual((status, result["error"]["code"]), (409, "SSH_RDP_ONLY"))
+        self.assertEqual((status, result), (200, {"ok": True}))
+        self.assertEqual(len(opened), 1)
+        rk_record, rk_password, rk_key, rk_passphrase = opened.pop()
+        self.assertEqual((rk_record["kind"], rk_record["id"], rk_password, rk_key, rk_passphrase),
+                         ("adb-vnc", rid, "", "", ""))
+        self.backend.ssh_opener = None
+        status, result = self.request("POST", f"/api/records/{rid}/ssh-workspace")
+        self.assertEqual((status, result["error"]["code"]), (409, "SSH_UI_UNAVAILABLE"))
         status, result = self.request("POST", "/api/records/missing/ssh-workspace")
         self.assertEqual((status, result["error"]["code"]), (404, "NOT_FOUND"))
         self.assertEqual(opened, [])
