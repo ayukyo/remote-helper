@@ -51,20 +51,33 @@ class FreeRdpLauncher:
                     self._children.remove(child)
 
     @staticmethod
-    def arguments(binary: str, host: str, port: int, username: str, *, has_password: bool = True) -> list[str]:
+    def display_arguments(screen: str, multimonitor: bool = False) -> list[str]:
+        if screen == "fullscreen":
+            return ["/f", "/multimon"] if multimonitor else ["/f"]
+        sizes = {"default": "1280x800", "1280x800": "1280x800", "1600x900": "1600x900", "1920x1080": "1920x1080"}
+        if screen not in sizes or multimonitor:
+            raise ValueError("不支持的 RDP 显示选项。")
+        return ["/size:" + sizes[screen]]
+
+    @staticmethod
+    def arguments(binary: str, host: str, port: int, username: str, *, has_password: bool = True,
+                  screen: str = "default", multimonitor: bool = False) -> list[str]:
         args = [
             binary, "/v:" + display_host(host) + ":" + str(port), "/u:" + username,
-            "/cert:tofu", "/size:1280x800", "/timeout:20000", "/log-level:INFO",
+            "/cert:tofu", *FreeRdpLauncher.display_arguments(screen, multimonitor),
+            "/timeout:20000", "/log-level:INFO",
         ]
         if has_password:
             args.insert(3, "/from-stdin:force")
         return args
 
     @staticmethod
-    def public_command(host: str, port: int, username: str, *, has_password: bool = True) -> str:
+    def public_command(host: str, port: int, username: str, *, has_password: bool = True,
+                       screen: str = "default", multimonitor: bool = False) -> str:
         stdin = " /from-stdin:force" if has_password else ""
-        return "xfreerdp /v:%s:%s /u:%s%s /cert:tofu /size:1280x800" % (
-            display_host(host), port, username or "（登录时填写）", stdin)
+        display = " ".join(FreeRdpLauncher.display_arguments(screen, multimonitor))
+        return "xfreerdp /v:%s:%s /u:%s%s /cert:tofu %s" % (
+            display_host(host), port, username or "（登录时填写）", stdin, display)
     def _prepare_log(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
@@ -74,7 +87,8 @@ class FreeRdpLauncher:
         except FileNotFoundError:
             pass
 
-    def launch(self, host: str, port: int, username: str, password: str) -> None:
+    def launch(self, host: str, port: int, username: str, password: str,
+               *, screen: str = "default", multimonitor: bool = False) -> None:
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             raise LaunchError("没有检测到图形桌面（DISPLAY）。请在 Linux 图形会话或 WSLg 中运行 RemoteHelper。")
         if any(ch in password for ch in "\r\n\0"):
@@ -87,7 +101,8 @@ class FreeRdpLauncher:
             with os.fdopen(fd, "wb", buffering=0) as output:
                 try:
                     child = subprocess.Popen(
-                        self.arguments(binary, host, port, username, has_password=bool(password)),
+                        self.arguments(binary, host, port, username, has_password=bool(password),
+                                       screen=screen, multimonitor=multimonitor),
                         stdin=subprocess.PIPE if password else subprocess.DEVNULL,
                         stdout=output, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True,
                     )

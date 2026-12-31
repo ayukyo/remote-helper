@@ -327,6 +327,15 @@
   .btn.subtle:hover { background: #f3f3ef; }
   .btn:disabled { opacity: .62; cursor: progress; }
   .clear-pw { display: none; align-items: center; gap: 6px; margin: -3px 0 12px; font-size: 11.5px; color: #6f7985; cursor: pointer; user-select: none; }
+  .rdp-display { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 10px; margin-bottom: 11px; }
+  .rdp-display .field { margin-bottom: 0; }
+  .rdp-display select { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1.5px solid var(--line); border-radius: 11px; background: #fbfbf9; color: var(--ink); font: inherit; font-size: 13px; outline: none; }
+  .rdp-display select:hover { border-color: var(--line-strong); }
+  .rdp-display select:focus { border-color: var(--blue); background: #fff; box-shadow: 0 0 0 4px rgba(36,86,240,.1); }
+  .rdp-multi { display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 2px; cursor: pointer; font-size: 12px; font-weight: 550; color: #4d5865; user-select: none; }
+  .rdp-multi input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--blue); cursor: pointer; }
+  .rdp-multi small { margin-left: 4px; font-size: 10.5px; font-weight: 400; color: #929ba5; }
+  .rdp-multi.disabled { opacity: .5; cursor: default; }
   .clear-pw.show { display: flex; }
   .clear-pw input { accent-color: var(--blue); margin: 0; }
   .ssh-key-box { margin: 0 0 10px; padding: 8px 10px; border: 1px solid #e4e9f2; border-radius: 11px; background: #fbfcfe; font-size: 11.5px; color: #687587; }
@@ -462,18 +471,22 @@
     .dlg-foot .btn { height: 34px; }
     .dlg-close { width: 28px; height: 28px; }
     /* 紧凑表单保留密钥入口，同时为默认折叠态留出全部字段的可见空间。 */
-    #form { padding: 10px 22px 4px; }
-    #form .dlg-top { margin-bottom: 4px; }
-    #form .kind-switch { margin-bottom: 4px; }
+    #form { padding: 6px 22px 4px; }
+    #form .dlg-top { margin-bottom: 1px; }
+    #form .kind-switch { margin-bottom: 1px; }
     #form .kind-btn { padding: 1px 6px; }
-    #form .kind-hint { margin-bottom: 4px; padding: 3px 8px; }
-    #form > .field { margin-bottom: 4px; }
-    #form .field input { height: 32px; }
-    #form .parse-row { min-height: 16px; margin-top: 2px; }
-    #form > .fields-row { margin-bottom: 3px; }
-    #form .ssh-key-box { margin-bottom: 4px; padding: 3px 8px; }
-    #form .auto-prepare { margin-top: 4px; padding: 4px 8px; }
-    #form > .dlg-foot { bottom: -4px; margin: 4px -22px -4px; padding: 4px 22px; }
+    #form .kind-hint { margin-bottom: 1px; padding: 3px 8px; }
+    #form > .field { margin-bottom: 2px; }
+    #form .field input { height: 30px; }
+    #form .rdp-display { margin-bottom: 1px; gap: 8px; }
+    #form .rdp-display select { height: 30px; font-size: 12px; }
+    #form .rdp-multi { min-height: 30px; font-size: 11.5px; }
+    #form .parse-row { min-height: 16px; margin-top: 1px; }
+    #form > .fields-row { margin-bottom: 1px; }
+    #form .ssh-key-box { margin-bottom: 2px; padding: 2px 8px; }
+    #form .auto-prepare { margin-top: 2px; padding: 3px 8px; }
+    #form .auto-prepare small { line-height: 1.35; }
+    #form > .dlg-foot { bottom: -4px; margin: 3px -22px -4px; padding: 3px 22px; }
     #form > .dlg-foot .btn { height: 32px; }
   }
 
@@ -913,6 +926,10 @@
   html[data-theme="dark"] .field label small { color: #8999af; }
   html[data-theme="dark"] .input-wrap > svg { color: #8395ac; }
   html[data-theme="dark"] .field input { color: var(--ink); background: #131c28; border-color: #334257; }
+  html[data-theme="dark"] .rdp-display select { color: var(--ink); background: #131c28; border-color: #334257; }
+  html[data-theme="dark"] .rdp-display select:focus { background: #172231; border-color: #6f9aff; box-shadow: 0 0 0 4px rgba(77,124,255,.2); }
+  html[data-theme="dark"] .rdp-multi { color: #c0cedf; }
+  html[data-theme="dark"] .rdp-multi small { color: #8396ad; }
   html[data-theme="dark"] .field input::placeholder { color: #75869c; }
   html[data-theme="dark"] .field input:hover { border-color: #4a5d78; }
   html[data-theme="dark"] .field input:focus { background: #172231; border-color: #6f9aff; box-shadow: 0 0 0 4px rgba(77,124,255,.2); }
@@ -1207,6 +1224,20 @@
           <button type="button" class="peek" id="peek">显示</button>
         </div>
       </div>
+    </div>
+
+    <div class="rdp-display" id="rdp-display-box">
+      <div class="field">
+        <label for="f-rdp-screen">远程显示</label>
+        <select id="f-rdp-screen">
+          <option value="default">默认（跟随客户端）</option>
+          <option value="1280x800">1280 × 800</option>
+          <option value="1600x900">1600 × 900</option>
+          <option value="1920x1080">1920 × 1080</option>
+          <option value="fullscreen">全屏（填满窗口）</option>
+        </select>
+      </div>
+      <label class="rdp-multi" id="rdp-multi-label" for="f-rdp-multi-monitor"><input type="checkbox" id="f-rdp-multi-monitor"><span>使用全部显示器<small>需全屏</small></span></label>
     </div>
 
     <label class="clear-pw" id="clear-pw-row" for="f-clear-password"><input type="checkbox" id="f-clear-password"><span>清除已保存的密码</span></label>

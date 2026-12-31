@@ -102,7 +102,7 @@ internal static class RdpWakeTests
             Assert(steps.SequenceEqual(new[]
             {
                 "probe:10.9.150.108", "wake:10.9.150.108:nvidia:same-secret",
-                "credential:TERMSRV/10.9.150.108:nvidia", "launch:10.9.150.108:3389",
+                "credential:TERMSRV/10.9.150.108:nvidia", "launch:/v:10.9.150.108:3389",
             }), "order probe -> unlock -> credential -> launch: " + string.Join(" | ", steps));
             string log = File.ReadAllText(Path.Combine(dir, "logs", "host.log"));
             Assert(log.Contains("RDP_WAKE host=10.9.150.108 outcome=UNLOCKED"), "log records outcome and host");

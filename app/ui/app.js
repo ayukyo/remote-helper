@@ -163,7 +163,9 @@
     fSshForwardHost: $('f-ssh-forward-host'), fSshForwardPort: $('f-ssh-forward-port'),
     kindRdp: $('kind-rdp'), kindAdb: $('kind-adb-vnc'), kindHint: $('kind-hint'),
     fAddressLabel: $('f-address-label'), fAliasLabel: $('f-alias-label'), fPortLabel: $('f-port-label'),
-    credRow: $('cred-row'), autoPrepareBox: $('auto-prepare-box'), privacyBox: $('privacy-box'),
+    credRow: $('cred-row'), rdpDisplayBox: $('rdp-display-box'), fRdpScreen: $('f-rdp-screen'),
+    fRdpMultiMonitor: $('f-rdp-multi-monitor'), rdpMultiLabel: $('rdp-multi-label'),
+    autoPrepareBox: $('auto-prepare-box'), privacyBox: $('privacy-box'),
     failureLayer: $('failure-layer'), failureTitle: $('failure-title'), failureContext: $('failure-context'),
     failureReason: $('failure-reason'), failureHint: $('failure-hint'), failureCode: $('failure-code'),
     failureCopy: $('failure-copy'), failureClose: $('failure-close'), failureRetry: $('failure-retry'),
@@ -1671,6 +1673,14 @@
     const user = withUsername !== false && record.username ? record.username + '@' : '';
     return user + host + ':' + record.port;
   }
+  function syncRdpDisplay() {
+    const vnc = !state.form || state.form.kind === 'adb-vnc';
+    const multi = !vnc && els.fRdpScreen.value === 'fullscreen';
+    els.rdpDisplayBox.hidden = vnc;
+    els.fRdpMultiMonitor.disabled = !multi;
+    if (!multi) els.fRdpMultiMonitor.checked = false;
+    els.rdpMultiLabel.classList.toggle('disabled', !multi);
+  }
   function setFormKind(kind, locked) {
     const vnc = kind === 'adb-vnc';
     if (state.form) state.form.kind = vnc ? 'adb-vnc' : 'rdp';
@@ -1681,6 +1691,7 @@
     els.kindRdp.disabled = !!locked;
     els.kindAdb.disabled = !!locked;
     els.credRow.hidden = vnc;
+    syncRdpDisplay();
     els.sshKeyBox.hidden = vnc;
     els.sshKeyHeading.textContent = nativePlatform.linux ? 'SSH 密钥与转发' : 'SSH 密钥登录';
     els.sshJumpBox.hidden = vnc || !nativePlatform.linux;
@@ -1715,6 +1726,9 @@
     els.fSshKeyPassphrase.value = '';
     els.clearSshKey.checked = false;
     els.fAutoPrepare.checked = false;
+    els.fRdpScreen.value = 'default';
+    els.fRdpMultiMonitor.checked = false;
+    syncRdpDisplay();
     els.fPassword.type = 'password';
     els.peek.textContent = '显示';
     parsePreview();
@@ -1906,6 +1920,9 @@
     renderSshJumps();
     renderSshForwards();
     els.fAutoPrepare.checked = false;
+    const screenModes = ['default', '1280x800', '1600x900', '1920x1080', 'fullscreen'];
+    els.fRdpScreen.value = mode === 'edit' && rec && screenModes.includes(rec.rdpScreen) ? rec.rdpScreen : 'default';
+    els.fRdpMultiMonitor.checked = mode === 'edit' && !!rec && els.fRdpScreen.value === 'fullscreen' && rec.rdpMultiMonitor === true;
     setFormKind(initialKind, mode === 'edit');
     if (mode === 'edit' && rec) {
       els.dlgTitle.textContent = '编辑连接';
@@ -2010,6 +2027,8 @@
     const alias = els.fAlias.value.trim();
     const username = vnc ? '' : els.fUser.value.trim();
     const autoPrepare = vnc ? false : els.fAutoPrepare.checked;
+    const rdpScreen = vnc ? 'default' : els.fRdpScreen.value;
+    const rdpMultiMonitor = !vnc && rdpScreen === 'fullscreen' && els.fRdpMultiMonitor.checked;
     const existing = mode === 'edit' ? getRecord(recordId) : null;
     if (mode === 'edit' && !existing) { closeForm(); return; }
     const sshKeyFile = vnc ? null : (els.fSshKey.files && els.fSshKey.files[0]);
@@ -2069,7 +2088,7 @@
       if (mode === 'edit') {
         const patch = vnc
           ? { alias: alias || parsed.host, host: parsed.host, port: port }
-          : { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare };
+          : { alias: alias || parsed.host, host: parsed.host, port: port, username: username, autoPrepare: autoPrepare, rdpScreen: rdpScreen, rdpMultiMonitor: rdpMultiMonitor };
         if (!vnc) {
           if (jumpEditable) patch.sshJumpHostIds = sshJumpHostIds;
           if (forwardEditable && (mode === 'add' || state.form.sshForwardsTouched)) patch.sshForwards = sshForwards;
@@ -2087,6 +2106,7 @@
         simpleToast('<div class="toast-row"><div class="toast-ico">' + icon('check', 16, 2.3) + '</div><div class="toast-body"><div class="toast-title">修改已保存</div><div class="toast-sub" data-no-translate>' + esc(saved.alias) + ' · ' + esc(saved.host) + ':' + saved.port + '</div></div></div>', 2400);
       } else {
         const body = { alias: alias || parsed.host, host: parsed.host, port: port, kind: kind, username: username, password: password, group: '未分组', autoPrepare: autoPrepare };
+        if (!vnc) { body.rdpScreen = rdpScreen; body.rdpMultiMonitor = rdpMultiMonitor; }
         if (jumpEditable) body.sshJumpHostIds = sshJumpHostIds;
         if (forwardEditable) body.sshForwards = sshForwards;
         if (sshKeyFile) { body.sshPrivateKey = sshPrivateKey; body.sshKeyPassphrase = sshKeyPassphrase; }
@@ -2145,6 +2165,7 @@
   });
   els.quickSlot.addEventListener('click', e => { if (e.target.closest('#quick-action')) handleQuick(); });
   els.search.addEventListener('input', () => { state.query = els.search.value; state.selectedId = null; render(); });
+  els.fRdpScreen.addEventListener('change', syncRdpDisplay);
   els.clearBtn.addEventListener('click', () => { els.search.value = ''; state.query = ''; state.selectedId = null; render(); els.search.focus(); });
   $('new-btn').addEventListener('click', () => openForm({ mode: 'add' }));
   els.kindRdp.addEventListener('click', () => switchFormKind('rdp'));

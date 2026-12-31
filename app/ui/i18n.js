@@ -271,6 +271,11 @@
 
     // 便携配置迁移
     '配置迁移': 'Move config',
+    '远程显示': 'Remote display',
+    '默认（跟随客户端）': 'Default (follow client)',
+    '全屏（填满窗口）': 'Full screen (fit window)',
+    '使用全部显示器': 'Use all monitors',
+    '需全屏': 'requires full screen',
     '设备总览': 'Overview',
     '设备只读总览': 'Read-only device overview',
     '共': '',

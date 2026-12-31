@@ -39,6 +39,8 @@ internal sealed class Record
     [JsonPropertyName("sshKeyPassphraseProtected")] public string? SshKeyPassphraseProtected { get; set; }
     [JsonPropertyName("sshJumpHostIds")] public List<string> SshJumpHostIds { get; set; } = new();
     [JsonPropertyName("sshForwards")] public List<SshForwardTemplate> SshForwards { get; set; } = new();
+    [JsonPropertyName("rdpScreen")] public string RdpScreen { get; set; } = Backend.RdpScreenDefault;
+    [JsonPropertyName("rdpMultiMonitor")] public bool RdpMultiMonitor { get; set; }
 
     public Record Clone()
     {
@@ -85,9 +87,11 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.22.0";
+    public const string AppVersion = "1.23.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
+    public const string RdpScreenDefault = "default";
+    private static readonly HashSet<string> RdpScreenModes = new(StringComparer.Ordinal) { RdpScreenDefault, "1280x800", "1600x900", "1920x1080", "fullscreen" };
     /// <summary>关于对话框里的项目主页；固定常量，不接受界面传入的地址。</summary>
     public const string ProjectUrl = "https://github.com/ayukyo/remote-helper";
     /// <summary>只读界面所在的虚拟源；由进程内资源拦截提供内嵌页面，不访问本地文件夹。</summary>
@@ -262,6 +266,9 @@ public sealed class Backend
         r.Group ??= "未分组";
         if (r.Port == 0) r.Port = r.Kind == AdbVncKind ? 5900 : 3389;
         r.CreatedAt = r.CreatedAt == 0 ? NowMs() : r.CreatedAt;
+        r.RdpScreen = string.IsNullOrWhiteSpace(r.RdpScreen) ? RdpScreenDefault : r.RdpScreen.Trim().ToLowerInvariant();
+        if (!RdpScreenModes.Contains(r.RdpScreen)) r.RdpScreen = RdpScreenDefault;
+        if (r.Kind == AdbVncKind || r.RdpScreen != "fullscreen") r.RdpMultiMonitor = false;
     }
 
     private static string NormalizeKind(string? value)
@@ -414,7 +421,12 @@ public sealed class Backend
             if (!string.IsNullOrEmpty(record.PasswordProtected)) throw new ArgumentException("USB ADB 远程连接不会保存密码。");
             if (!string.IsNullOrEmpty(record.SshPrivateKeyProtected) || !string.IsNullOrEmpty(record.SshKeyPassphraseProtected))
                 throw new ArgumentException("USB ADB 远程连接不会保存 SSH 密钥。");
+            if (record.RdpScreen != RdpScreenDefault || record.RdpMultiMonitor)
+                throw new ArgumentException("USB ADB 远程连接不使用 RDP 显示选项。");
         }
+        if (!RdpScreenModes.Contains(record.RdpScreen ?? "")) throw new ArgumentException("不支持的远程桌面显示模式。");
+        if (record.RdpMultiMonitor && record.RdpScreen != "fullscreen")
+            throw new ArgumentException("使用全部显示器需要先将远程桌面显示模式设为全屏。");
         if (!string.IsNullOrEmpty(record.SshPrivateKeyProtected) && string.IsNullOrWhiteSpace(record.Username))
             throw new ArgumentException("使用 SSH 私钥前，请填写设备登录用户名。");
         if (string.IsNullOrEmpty(record.SshPrivateKeyProtected) && !string.IsNullOrEmpty(record.SshKeyPassphraseProtected))
@@ -471,6 +483,9 @@ public sealed class Backend
         string host = GetString(data, "host", "").Trim();
         string sshPrivateKey = GetString(data, "sshPrivateKey", "");
         string sshKeyPassphrase = GetString(data, "sshKeyPassphrase", "");
+        string rdpScreen = GetString(data, "rdpScreen", RdpScreenDefault).Trim().ToLowerInvariant();
+        if (rdpScreen.Length == 0) rdpScreen = RdpScreenDefault;
+        bool rdpMultiMonitor = GetBool(data, "rdpMultiMonitor", false);
         if (string.IsNullOrWhiteSpace(alias)) alias = host;
         string group = GetString(data, "group", "").Trim();
         if (string.IsNullOrWhiteSpace(group)) group = "未分组";
@@ -484,6 +499,8 @@ public sealed class Backend
                 throw new ArgumentException("USB ADB 远程连接无需自动准备远程桌面。");
             if (sshPrivateKey.Length > 0 || sshKeyPassphrase.Length > 0)
                 throw new ArgumentException("USB ADB 远程连接不需要 SSH 私钥。");
+            if (rdpScreen != RdpScreenDefault || rdpMultiMonitor)
+                throw new ArgumentException("USB ADB 远程连接不需要 RDP 显示选项。");
         }
         string username = kind == AdbVncKind ? "" : GetString(data, "username", "").Trim();
         if (sshPrivateKey.Length > 65536) throw new ArgumentException("SSH 私钥文件不能超过 64 KiB。");
@@ -524,6 +541,8 @@ public sealed class Backend
             SshKeyPassphraseProtected = sshKeyPassphrase.Length > 0 ? ProtectSecret(sshKeyPassphrase) : null,
             SshJumpHostIds = GetStringList(data, "sshJumpHostIds"),
             SshForwards = GetSshForwards(data, "sshForwards"),
+            RdpScreen = rdpScreen,
+            RdpMultiMonitor = rdpMultiMonitor,
         };
         AssertRecordFields(record);
         AssertAutoPreparePassword(record, password);
@@ -818,6 +837,12 @@ public sealed class Backend
         if (patch.TryGetProperty("autoPrepare", out _)) candidate.AutoPrepare = GetBool(patch, "autoPrepare", false);
         if (patch.TryGetProperty("sshJumpHostIds", out _)) candidate.SshJumpHostIds = GetStringList(patch, "sshJumpHostIds");
         if (patch.TryGetProperty("sshForwards", out _)) candidate.SshForwards = GetSshForwards(patch, "sshForwards");
+        if (patch.TryGetProperty("rdpScreen", out _))
+        {
+            candidate.RdpScreen = GetString(patch, "rdpScreen", RdpScreenDefault).Trim().ToLowerInvariant();
+            if (candidate.RdpScreen.Length == 0) candidate.RdpScreen = RdpScreenDefault;
+        }
+        if (patch.TryGetProperty("rdpMultiMonitor", out _)) candidate.RdpMultiMonitor = GetBool(patch, "rdpMultiMonitor", false);
         candidate.Alias = candidate.Alias.Trim();
         candidate.Host = candidate.Host.Trim();
         candidate.Username = candidate.Username.Trim();
@@ -953,23 +978,36 @@ public sealed class Backend
         return "TERMSRV/" + hostPart;
     }
 
-    internal static Process StartMstscProcess(string remote)
+    internal static string RdpArguments(Record record)
+    {
+        string arguments = "/v:" + FormatRemoteTarget(record.Host, record.Port);
+        if (record.RdpScreen == "fullscreen") arguments += " /f";
+        else if (record.RdpScreen != RdpScreenDefault)
+        {
+            string[] size = record.RdpScreen.Split('x');
+            arguments += " /w:" + size[0] + " /h:" + size[1];
+        }
+        if (record.RdpMultiMonitor) arguments += " /multimon";
+        return arguments;
+    }
+
+    internal static Process StartMstscProcess(string arguments)
     {
         string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "mstsc.exe");
         if (!File.Exists(path)) throw new FileNotFoundException("找不到 Windows 远程桌面程序 mstsc.exe。", path);
         Process? process = Process.Start(new ProcessStartInfo
         {
             FileName = path,
-            Arguments = "/v:" + remote,
+            Arguments = arguments,
             UseShellExecute = true,
         });
         if (process is null) throw new Win32Exception("无法启动 Windows 远程桌面程序 mstsc.exe。");
         return process;
     }
 
-    private int StartMstsc(string remote)
+    private int StartMstsc(string arguments)
     {
-        using Process process = StartMstscProcess(remote);
+        using Process process = StartMstscProcess(arguments);
         return process.Id;
     }
 
@@ -981,7 +1019,7 @@ public sealed class Backend
     private Record ConnectRecord(string id)
     {
         Record snapshot;
-        string remote;
+        string arguments;
         string target;
         string? password = null;
         lock (_gate)
@@ -989,7 +1027,7 @@ public sealed class Backend
             // 写本机凭据和启动 mstsc 可能同步切回界面线程。这里只取一份快照，
             // 让自动准备的后台线程在等待界面时能够继续响应状态查询。
             snapshot = (Find(id) ?? throw new KeyNotFoundException("找不到这条连接。")).Clone();
-            remote = FormatRemoteTarget(snapshot.Host, snapshot.Port);
+            arguments = RdpArguments(snapshot);
             target = CredentialTarget(snapshot);
             if (!string.IsNullOrEmpty(snapshot.PasswordProtected)) password = UnprotectSecret(snapshot.PasswordProtected);
         }
@@ -1006,7 +1044,7 @@ public sealed class Backend
                 _credentialWriter(target, snapshot.Username, password);
                 wroteCredential = true;
             }
-            _launcher(remote);
+            _launcher(arguments);
         }
         catch
         {
@@ -1167,10 +1205,11 @@ public sealed class Backend
             // 与后台的同步 Invoke 相互等待。活动准备任务仍会阻止编辑或删除记录。
             Record connected = ConnectRecord(job.RecordId);
             string remote = FormatRemoteTarget(connected.Host, connected.Port);
+            string mstscArguments = RdpArguments(connected);
             var launch = new Dictionary<string, object?>
             {
                 ["record"] = PublicRecord(connected),
-                ["command"] = "mstsc /v:" + remote,
+                ["command"] = "mstsc " + mstscArguments,
                 ["target"] = remote,
             };
             Log("PREPARE succeeded job=" + job.Id + " record=" + job.RecordId + " target=" + remote +
@@ -1247,6 +1286,7 @@ public sealed class Backend
         ["group"] = r.Group, ["pinned"] = r.Pinned, ["lastConnectedAt"] = r.LastConnectedAt, ["useCount"] = r.UseCount,
         ["createdAt"] = r.CreatedAt, ["hasPassword"] = !string.IsNullOrEmpty(r.PasswordProtected), ["autoPrepare"] = r.AutoPrepare,
         ["hasSshKey"] = !string.IsNullOrEmpty(r.SshPrivateKeyProtected), ["hasSshKeyPassphrase"] = !string.IsNullOrEmpty(r.SshKeyPassphraseProtected),
+        ["rdpScreen"] = r.RdpScreen, ["rdpMultiMonitor"] = r.RdpMultiMonitor,
         ["sshJumpHostIds"] = (r.SshJumpHostIds ?? new List<string>()).ToArray(),
         ["sshForwards"] = (r.SshForwards ?? new List<SshForwardTemplate>()).Select(item => new Dictionary<string, object?>
         {
@@ -1971,8 +2011,9 @@ public sealed class Backend
                 }
                 RememberAttempt(id, true, "", "", directStarted.ElapsedMilliseconds, "direct");
                 string remote = FormatRemoteTarget(connected.Host, connected.Port);
+                string mstscArguments = RdpArguments(connected);
                 Log("POST /api/records/" + id + "/connect -> 200 target=" + remote);
-                return Json(200, new { ok = true, record = PublicRecord(connected), command = "mstsc /v:" + remote, target = remote });
+                return Json(200, new { ok = true, record = PublicRecord(connected), command = "mstsc " + mstscArguments, target = remote });
             }
             if (method == "POST" && (action == "screenshot" || action == "reboot"))
             {

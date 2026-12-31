@@ -688,6 +688,87 @@ class RdpTests(unittest.TestCase):
         self.assertNotIn("/from-stdin:force", FreeRdpLauncher.public_command("192.0.2.8", 3389, "nvidia", has_password=False))
         self.assertEqual(display_host("192.0.2.4"), "192.0.2.4")
 
+    def test_display_arguments_and_public_command(self):
+        self.assertEqual(FreeRdpLauncher.display_arguments("default"), ["/size:1280x800"])
+        self.assertEqual(FreeRdpLauncher.display_arguments("1920x1080"), ["/size:1920x1080"])
+        self.assertEqual(FreeRdpLauncher.display_arguments("fullscreen", True), ["/f", "/multimon"])
+        for screen, multi in (("unknown", False), ("default", True), ("1280x800", True)):
+            with self.assertRaises(ValueError):
+                FreeRdpLauncher.display_arguments(screen, multi)
+        args = FreeRdpLauncher.arguments("/usr/bin/xfreerdp", "192.0.2.8", 3389, "u", screen="1600x900")
+        self.assertIn("/size:1600x900", args)
+        self.assertNotIn("/size:1280x800", args)
+        self.assertNotIn("/f", args)
+        full = FreeRdpLauncher.arguments("/usr/bin/xfreerdp", "192.0.2.8", 3389, "u", screen="fullscreen", multimonitor=True)
+        self.assertIn("/f", full)
+        self.assertIn("/multimon", full)
+        self.assertNotIn("/size:1280x800", full)
+        self.assertEqual(FreeRdpLauncher.public_command("192.0.2.8", 3389, "u", has_password=False),
+                         "xfreerdp /v:192.0.2.8:3389 /u:u /cert:tofu /size:1280x800")
+        self.assertIn("/size:1920x1080", FreeRdpLauncher.public_command("192.0.2.8", 3389, "u", screen="1920x1080"))
+        self.assertIn("/multimon", FreeRdpLauncher.public_command("192.0.2.8", 3389, "u", screen="fullscreen", multimonitor=True))
+
+    def test_display_options_backend_round_trip_and_validation(self):
+        class Launcher:
+            def __init__(self):
+                self.calls = []
+                self.options = []
+
+            def public_command(self, host, port, username, *, has_password=True, screen="default", multimonitor=False):
+                self.options.append((screen, multimonitor))
+                size = " /f" if screen == "fullscreen" else " /size:" + ("1280x800" if screen == "default" else screen)
+                return "xfreerdp /v:%s:%d /u:%s%s%s" % (host, port, username, size, " /multimon" if multimonitor else "")
+
+            def launch(self, host, port, username, password, *, screen="default", multimonitor=False):
+                self.calls.append((host, port, screen, multimonitor))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = SecretVault(Path(tmp), "file")
+            launcher = Launcher()
+            backend = Backend(tmp, vault=vault, launcher=launcher, provisioner=False)
+            backend.set_token("token")
+
+            def request(method, target, body=None):
+                response = backend.handle(method, target, "token", None if body is None else json.dumps(body))
+                return response.status, json.loads(response.body)
+
+            status, created = request("POST", "/api/records", {"host": "hd.example", "username": "u", "rdpScreen": "1920x1080"})
+            self.assertEqual(status, 201)
+            self.assertEqual((created["record"]["rdpScreen"], created["record"]["rdpMultiMonitor"]), ("1920x1080", False))
+            rid = created["record"]["id"]
+            status, connected = request("POST", f"/api/records/{rid}/connect")
+            self.assertEqual(status, 200)
+            self.assertEqual(launcher.calls[-1], ("hd.example", 3389, "1920x1080", False))
+            self.assertEqual(connected["command"], "xfreerdp /v:hd.example:3389 /u:u /size:1920x1080")
+            status, updated = request("PUT", f"/api/records/{rid}", {"rdpScreen": "fullscreen", "rdpMultiMonitor": True})
+            self.assertEqual(status, 200)
+            self.assertEqual((updated["record"]["rdpScreen"], updated["record"]["rdpMultiMonitor"]), ("fullscreen", True))
+            status, connected = request("POST", f"/api/records/{rid}/connect")
+            self.assertEqual(status, 200)
+            self.assertEqual(launcher.calls[-1], ("hd.example", 3389, "fullscreen", True))
+            self.assertEqual(connected["command"], "xfreerdp /v:hd.example:3389 /u:u /f /multimon")
+
+            before = (Path(tmp) / "records.json").read_text(encoding="utf-8")
+            for method, target, body in (
+                ("POST", "/api/records", {"host": "bad.example", "rdpScreen": "800x600"}),
+                ("POST", "/api/records", {"host": "bad.example", "rdpScreen": "fullscreen", "rdpMultiMonitor": "false"}),
+                ("PUT", f"/api/records/{rid}", {"rdpScreen": "1280x800"}),
+                ("PUT", f"/api/records/{rid}", {"rdpScreen": "default", "rdpMultiMonitor": True}),
+            ):
+                self.assertEqual(request(method, target, body)[0], 400, body)
+            self.assertEqual((Path(tmp) / "records.json").read_text(encoding="utf-8"), before)
+            status, vnc = request("POST", "/api/records", {"host": "0123456789ABCDEF", "kind": "adb-vnc"})
+            self.assertEqual(status, 201)
+            self.assertEqual(vnc["record"]["rdpScreen"], "default")
+            vnc_id = vnc["record"]["id"]
+            self.assertEqual(request("PUT", f"/api/records/{vnc_id}", {"rdpMultiMonitor": True})[0], 400)
+            # 旧记录缺少字段时保持兼容，载入新实例后仍使用保存的选项。
+            reloaded = Backend(tmp, vault=vault, launcher=launcher, provisioner=False)
+            reloaded.set_token("token")
+            response = reloaded.handle("POST", f"/api/records/{rid}/connect", "token", None)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(launcher.calls[-1], ("hd.example", 3389, "fullscreen", True))
+
     def test_launch_rejects_password_newline_and_reports_immediate_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
             launcher = FreeRdpLauncher(Path(tmp) / "rdp.log", binary=sys.executable)

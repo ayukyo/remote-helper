@@ -268,7 +268,9 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       return reply(200, { ok: true });
     }
     if (method === 'POST' && url === '/api/records') {
-      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp', username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, sshJumpHostIds: Array.isArray(body.sshJumpHostIds) ? body.sshJumpHostIds.slice() : [], sshForwards: Array.isArray(body.sshForwards) ? clone(body.sshForwards) : [], lastConnectedAt: null, createdAt: Date.now() };
+      const kind = body.kind === 'adb-vnc' ? 'adb-vnc' : 'rdp';
+      const rdpScreen = kind === 'rdp' && ['default', '1280x800', '1600x900', '1920x1080', 'fullscreen'].includes(body.rdpScreen) ? body.rdpScreen : 'default';
+      const record = { id: 'new-' + (store.nextId++), alias: body.alias || body.host, host: body.host, port: body.port, kind: kind, username: body.username || '', group: body.group || '未分组', pinned: false, autoPrepare: !!body.autoPrepare, rdpScreen: rdpScreen, rdpMultiMonitor: rdpScreen === 'fullscreen' && body.rdpMultiMonitor === true, hasPassword: !!body.password, hasSshKey: !!body.sshPrivateKey, hasSshKeyPassphrase: !!body.sshPrivateKey && !!body.sshKeyPassphrase, sshJumpHostIds: Array.isArray(body.sshJumpHostIds) ? body.sshJumpHostIds.slice() : [], sshForwards: Array.isArray(body.sshForwards) ? clone(body.sshForwards) : [], lastConnectedAt: null, createdAt: Date.now() };
       store.records.push(record);
       return reply(200, { ok: true, record: clone(record) });
     }
@@ -314,6 +316,10 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
       ['alias', 'host', 'port', 'username', 'group', 'pinned', 'autoPrepare'].forEach(k => { if (Object.prototype.hasOwnProperty.call(body, k)) record[k] = body[k]; });
+      if (Object.prototype.hasOwnProperty.call(body, 'rdpScreen') && ['default', '1280x800', '1600x900', '1920x1080', 'fullscreen'].includes(body.rdpScreen)) {
+        record.rdpScreen = body.rdpScreen;
+        record.rdpMultiMonitor = body.rdpScreen === 'fullscreen' && body.rdpMultiMonitor === true;
+      }
       if (Array.isArray(body.sshJumpHostIds)) record.sshJumpHostIds = body.sshJumpHostIds.slice();
       if (Array.isArray(body.sshForwards)) record.sshForwards = clone(body.sshForwards);
       if (Object.prototype.hasOwnProperty.call(body, 'password')) record.hasPassword = body.password !== '';
@@ -882,6 +888,68 @@ async function main() {
     assert.equal((await calls(c)).filter(x => x.url !== '/api/update-check').length, 1);
     await click(c, '#cancel-btn');
     assert.equal(await ev(c, "document.querySelector('#overlay').classList.contains('open')"), false);
+  });
+
+  await scenario('RDP 显示选项：默认兼容、按连接保存，多显示器仅全屏启用，ADB 不提供选项', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'cards');
+    const chooseScreen = value => ev(c, `(() => { const select = document.querySelector('#f-rdp-screen'); select.value = ${q(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); return select.value; })()`);
+    const displayState = () => ev(c, `(() => { const box = document.querySelector('#rdp-display-box'), multi = document.querySelector('#f-rdp-multi-monitor'); return { hidden: box.hidden, screen: document.querySelector('#f-rdp-screen').value, disabled: multi.disabled, checked: multi.checked, faded: document.querySelector('#rdp-multi-label').classList.contains('disabled') }; })()`);
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'dialog open');
+    assert.deepEqual(await displayState(), { hidden: false, screen: 'default', disabled: true, checked: false, faded: true }, '新增默认沿用客户端显示，多显示器未启用');
+    await setInput(c, '#f-address', 'orin@192.0.2.27');
+    assert.equal(await chooseScreen('1920x1080'), '1920x1080');
+    assert.deepEqual(await displayState(), { hidden: false, screen: '1920x1080', disabled: true, checked: false, faded: true }, '固定窗口尺寸不可勾选多显示器');
+    await click(c, '#save-only');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed after save');
+    let created = (await calls(c)).filter(x => x.method === 'POST' && x.url === '/api/records').slice(-1)[0].body;
+    assert.equal(created.rdpScreen, '1920x1080');
+    assert.equal(created.rdpMultiMonitor, false);
+
+    await click(c, '[data-action="edit"][data-id="new-1"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit dialog open');
+    assert.deepEqual(await displayState(), { hidden: false, screen: '1920x1080', disabled: true, checked: false, faded: true }, '编辑恢复已保存的高清窗口模式');
+    await chooseScreen('fullscreen');
+    assert.deepEqual(await displayState(), { hidden: false, screen: 'fullscreen', disabled: false, checked: false, faded: false }, '全屏后启用多显示器');
+    await ev(c, "document.querySelector('#f-rdp-multi-monitor').click()");
+    assert.equal(await ev(c, "document.querySelector('#f-rdp-multi-monitor').checked"), true);
+    await click(c, '#save-only');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'closed after fullscreen save');
+    let put = (await calls(c)).filter(x => x.method === 'PUT').slice(-1)[0].body;
+    assert.equal(put.rdpScreen, 'fullscreen');
+    assert.equal(put.rdpMultiMonitor, true);
+
+    await click(c, '[data-action="edit"][data-id="new-1"]');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'edit dialog reopen');
+    assert.deepEqual(await displayState(), { hidden: false, screen: 'fullscreen', disabled: false, checked: true, faded: false }, '编辑保留全屏与全部显示器选项');
+    await chooseScreen('1600x900');
+    assert.deepEqual(await displayState(), { hidden: false, screen: '1600x900', disabled: true, checked: false, faded: true }, '改回固定尺寸自动取消并禁用多显示器');
+    await click(c, '#save-only');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'closed after resized save');
+    put = (await calls(c)).filter(x => x.method === 'PUT').slice(-1)[0].body;
+    assert.equal(put.rdpScreen, '1600x900');
+    assert.equal(put.rdpMultiMonitor, false);
+
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'add dialog for ADB');
+    await click(c, '#kind-adb-vnc');
+    assert.equal((await displayState()).hidden, true, 'RK ADB 不显示 RDP 显示选项');
+    await click(c, '#kind-rdp');
+    assert.deepEqual(await displayState(), { hidden: false, screen: 'default', disabled: true, checked: false, faded: true }, '切换回标准远程桌面重置显示选项');
+    await click(c, '#dlg-close');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'dialog closed');
+
+    await switchLanguage(c, 'en');
+    await click(c, '#new-btn');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open')`, 'English add dialog');
+    assert.equal(await text(c, 'label[for="f-rdp-screen"]'), 'Remote display');
+    assert.equal(await text(c, '#rdp-multi-label'), 'Use all monitorsrequires full screen');
+    assert.equal(await ev(c, "document.querySelector('#f-rdp-screen option').textContent"), 'Default (follow client)');
+    assert.deepEqual(await untranslated(c), [], '显示选项英文完整');
+    await click(c, '#dlg-close');
+    await waitFor(c, `document.querySelector('#overlay').classList.contains('open') === false`, 'English dialog closed');
+    await ev(c, "localStorage.removeItem('remote-helper.language')");
   });
 
   await scenario('编辑：留空密码保持原密码，勾选清除才发送空密码', async open => {
@@ -1774,7 +1842,7 @@ async function main() {
     await click(c, '#save-only');
     await waitFor(c, `!document.querySelector('#overlay').classList.contains('open')`, 'resolved card saved');
     const created = (await calls(c)).filter(x => x.url === '/api/records' && x.method === 'POST').pop();
-    assert.deepEqual(created.body, { kind: 'rdp', host: '10.9.150.47', port: 3389, alias: 'NVIDIA USB 设备', username: '', password: '', group: '未分组', autoPrepare: false });
+    assert.deepEqual(created.body, { kind: 'rdp', host: '10.9.150.47', port: 3389, alias: 'NVIDIA USB 设备', username: '', password: '', group: '未分组', autoPrepare: false, rdpScreen: 'default', rdpMultiMonitor: false });
     assert.equal(await ev(c, 'window.__mock.records.length'), 6);
     assert.equal(await ev(c, "window.__mock.records[5].hasPassword"), false, '读取地址的 SSH 密码不成为卡片密码');
   });
@@ -2523,7 +2591,7 @@ async function main() {
       return { dialogTop: dr.top, dialogBottom: dr.bottom, dialogClient: d.clientHeight, dialogScroll: d.scrollHeight, dialogScrolls: d.scrollHeight > d.clientHeight, footTop: fr.top, footBottom: fr.bottom, buttonTop: br.top, buttonBottom: br.bottom, buttonHit: button.contains(document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2)), noX: d.scrollWidth <= d.clientWidth, openDetails: Array.from(d.querySelectorAll('details')).filter(x => x.open).length };
     })()`);
     assert.equal(top.openDetails, 0, '补充说明默认收起');
-    assert.equal(top.dialogScrolls, false, '默认表单无需滚动即可看完');
+    assert.equal(top.dialogScrolls, false, '默认表单无需滚动即可看完 ' + JSON.stringify(top));
     assert.equal(top.noX, true, '表单无横向溢出');
     assert.ok(top.dialogTop >= 0 && top.dialogBottom <= 520, '表单不超出窗口');
     assert.ok(top.footTop >= 0 && top.footBottom <= 520, '底部操作栏完整显示');
@@ -2945,7 +3013,7 @@ async function main() {
           }) };
       })()`);
       assert.equal(form.noX, true, lang + ' 表单无横向溢出');
-      assert.equal(form.noY, true, lang + ' 默认表单无需滚动');
+      assert.equal(form.noY, true, lang + ' 默认表单无需滚动 ' + JSON.stringify(form));
       assert.ok(form.top >= 0 && form.bottom <= 520, lang + ' 表单完整位于窗口内');
       assert.equal(form.primaryInside, true, lang + ' 主操作可见可点击');
       assert.equal(form.kinds.length, 2);

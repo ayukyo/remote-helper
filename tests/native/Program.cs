@@ -294,7 +294,7 @@ internal static class Program
             var connected = Req(backend, "POST", "/api/records/" + id + "/connect", "{}");
             Check(connected.Status == 200, "connect 200", connected.Body);
             Check(writes.Count == 1 && writes[0].target == "TERMSRV/target.example" && writes[0].user == "bob" && writes[0].password == secret, "凭据写入 TERMSRV");
-            Check(launches.Count == 1 && launches[0] == "target.example:3389", "mstsc 默认端口");
+            Check(launches.Count == 1 && launches[0] == "/v:target.example:3389", "mstsc 默认端口");
             var r = Body(connected).GetProperty("record");
             Check(r.GetProperty("useCount").GetInt32() == 1 && r.GetProperty("lastConnectedAt").ValueKind == JsonValueKind.Number, "成功才计数");
             Check(connected.Body.Contains("mstsc /v:target.example:3389") && !connected.Body.Contains(secret), "返回命令且不泄露密码");
@@ -312,7 +312,7 @@ internal static class Program
             string ipv6 = Id(Add(backend, "{\"host\":\"fd00::47\",\"port\":3390,\"username\":\"u\",\"password\":\"pw\"}"));
             var res = Req(backend, "POST", "/api/records/" + ipv6 + "/connect", "{}");
             Check(res.Status == 200 && Body(res).GetProperty("target").GetString() == "[fd00::47]:3390", "IPv6 target 加方括号", res.Body);
-            Check(writes[0].target == "TERMSRV/[fd00::47]:3390" && launches[0] == "[fd00::47]:3390", "IPv6 凭据目标与命令");
+            Check(writes[0].target == "TERMSRV/[fd00::47]:3390" && launches[0] == "/v:[fd00::47]:3390", "IPv6 凭据目标与命令");
             Check(Body(res).GetProperty("command").GetString() == "mstsc /v:[fd00::47]:3390", "mstsc IPv6");
             string nobody = Id(Add(backend, "{\"host\":\"plain.example\",\"username\":\"u\"}"));
             int before = writes.Count;
@@ -330,7 +330,7 @@ internal static class Program
             backend.UseRdpLauncher(remote => { uiLaunches.Add(remote); return 456; });
             var connected = Req(backend, "POST", "/api/records/" + id + "/connect", "{}");
             Check(connected.Status == 200, "替换启动器后 connect 200", connected.Body);
-            Check(fallbackLaunches == 0 && uiLaunches.SequenceEqual(new[] { "ui.example:3391" }), "以替换的启动器为准且只调用一次");
+            Check(fallbackLaunches == 0 && uiLaunches.SequenceEqual(new[] { "/v:ui.example:3391" }), "以替换的启动器为准且只调用一次");
             bool rejectedNull = false;
             try { backend.UseRdpLauncher(null!); } catch (ArgumentNullException) { rejectedNull = true; }
             Check(rejectedNull, "拒绝空启动器");
@@ -498,7 +498,7 @@ internal static class Program
             Check(done.GetProperty("status").GetString() == "succeeded" && done.GetProperty("changed").GetBoolean() && done.GetProperty("installed").GetBoolean() && !done.GetProperty("alreadyReady").GetBoolean(), "成功任务携带准备结果", done.GetRawText());
             var launch = done.GetProperty("launch");
             Check(launch.GetProperty("command").GetString() == "mstsc /v:192.0.2.47:3389" && launch.GetProperty("record").GetProperty("useCount").GetInt32() == 1, "准备后才启动并计数");
-            Check(writes.Count == 1 && writes[0].target == "TERMSRV/192.0.2.47" && writes[0].user == "demo" && writes[0].password == secret && launches.SequenceEqual(new[] { "192.0.2.47:3389" }), "成功路径只写一次本机凭据并启动一次");
+            Check(writes.Count == 1 && writes[0].target == "TERMSRV/192.0.2.47" && writes[0].user == "demo" && writes[0].password == secret && launches.SequenceEqual(new[] { "/v:192.0.2.47:3389" }), "成功路径只写一次本机凭据并启动一次");
             Check(!done.GetRawText().Contains(secret) && !File.ReadAllText(Path.Combine(dir, "records.json")).Contains(secret) && !File.ReadAllText(backend.LogPath).Contains(secret), "任务、连接库和日志均不泄露密码");
             Check(File.ReadAllText(Path.Combine(dir, "records.json")).Contains("first-fingerprint"), "SSH 指纹保存在连接库");
 
@@ -526,7 +526,7 @@ internal static class Program
             var job = WaitForJob(backend, ConnectAuto(backend, id));
             Check(job.GetProperty("status").GetString() == "succeeded" && job.GetProperty("alreadyReady").GetBoolean() && !job.GetProperty("changed").GetBoolean(), "报告已有监听且未修改", job.GetRawText());
             Check(probes.Count == 0 && fake.Calls == 1, "端口开放不能单独代替远端能力核验，由准备器给出就绪结论");
-            Check(launches.SequenceEqual(new[] { "ready.example:3389" }) && writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "已有监听仍需要启动且启动成功才计数");
+            Check(launches.SequenceEqual(new[] { "/v:ready.example:3389" }) && writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && Body(Req(backend, "GET", "/api/bootstrap")).GetProperty("records")[0].GetProperty("useCount").GetInt32() == 1, "已有监听仍需要启动且启动成功才计数");
         });
 
         Run("自动准备启动远程桌面时不持有记录锁，界面状态查询无需等待启动回调", () =>
@@ -563,7 +563,7 @@ internal static class Program
             JsonElement done = WaitForJob(backend, jobId, 10000);
             Check(queryFinishedDuringLaunch && queryStatus == 200, "RDP 启动回调等待期间，界面仍能查询准备状态", "完成=" + queryFinishedDuringLaunch + " 状态=" + queryStatus);
             Check(done.GetProperty("status").GetString() == "succeeded" && done.GetProperty("launch").GetProperty("target").GetString() == "ready.example:3389", "状态查询完成后仍正确报告启动成功", done.GetRawText());
-            Check(writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && launches.SequenceEqual(new[] { "ready.example:3389" }), "成功路径只写凭据一次并启动一次");
+            Check(writes.SequenceEqual(new[] { "TERMSRV/ready.example" }) && launches.SequenceEqual(new[] { "/v:ready.example:3389" }), "成功路径只写凭据一次并启动一次");
         });
 
         Run("PTY 标记解析：忽略横幅与命令回显，跨数据块读取真实退出码", () =>
@@ -705,7 +705,7 @@ internal static class Program
 
             fake.Handler = (_, _, _, _) => Task.FromResult(new PrepareOutcome("verify", "远程桌面已就绪", false, false, true, true, true));
             var retried = WaitForJob(backend, ConnectAuto(backend, id));
-            Check(retried.GetProperty("status").GetString() == "succeeded" && launches.SequenceEqual(new[] { "deny.example:3389" }) && writes.Count == 1, "失败后可重试成功");
+            Check(retried.GetProperty("status").GetString() == "succeeded" && launches.SequenceEqual(new[] { "/v:deny.example:3389" }) && writes.Count == 1, "失败后可重试成功");
         });
 
         Run("设备准备成功后桌面启动失败报告 LAUNCH_FAILED，重试不重复准备", () =>
@@ -760,6 +760,7 @@ internal static class Program
         SshForwardTests.RunAll(Run);
         PortableConfigTests.RunAll(Run);
         CredentialBackupTests.RunAll(Run);
+        RdpDisplayTests.RunAll(Run);
         DeviceInfoTests.RunAll(Run);
         RdpWakeTests.RunAll(Run);
         RemoteScriptTests.RunAll(Run);

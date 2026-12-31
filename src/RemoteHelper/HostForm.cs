@@ -105,10 +105,10 @@ public sealed class HostForm : Form
     /// 启动前先让开工作台，避免已连接的远程桌面被仍在前台的工作台遮住；
     /// mstsc 退出后仅还原由本次连接最小化的工作台。
     /// </summary>
-    private int LaunchRdpOnUiThread(string remote)
+    private int LaunchRdpOnUiThread(string arguments)
     {
         if (_closed || IsDisposed || Disposing) throw new InvalidOperationException("工作台已经关闭。");
-        if (InvokeRequired) return (int)Invoke(new Func<int>(() => LaunchRdpOnUiThread(remote)));
+        if (InvokeRequired) return (int)Invoke(new Func<int>(() => LaunchRdpOnUiThread(arguments)));
         if (!IsHandleCreated) throw new InvalidOperationException("工作台尚未就绪。");
         if (WindowState != FormWindowState.Minimized)
         {
@@ -118,7 +118,7 @@ public sealed class HostForm : Form
         Process process;
         try
         {
-            process = Backend.StartMstscProcess(remote);
+            process = Backend.StartMstscProcess(arguments);
         }
         catch
         {
@@ -126,7 +126,7 @@ public sealed class HostForm : Form
             throw;
         }
         _rdpProcessIds.Add(process.Id);
-        _backend.Log("RDP LAUNCH pid=" + process.Id + " target=" + remote);
+        _backend.Log("RDP LAUNCH pid=" + process.Id + " target=" + arguments);
         _ = WatchRdpProcessAsync(process);
         return process.Id;
     }

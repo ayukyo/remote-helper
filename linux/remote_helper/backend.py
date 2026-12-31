@@ -39,6 +39,8 @@ from .vault import SecretVault, VaultUnavailable
 PROJECT_URL = "https://github.com/ayukyo/remote-helper"
 RDP_KIND = "rdp"
 ADB_VNC_KIND = "adb-vnc"
+RDP_SCREEN_DEFAULT = "default"
+RDP_SCREEN_MODES = (RDP_SCREEN_DEFAULT, "1280x800", "1600x900", "1920x1080", "fullscreen")
 
 
 def _open_external(url: str) -> None:
@@ -98,6 +100,8 @@ def public_record(record: dict[str, Any]) -> dict[str, Any]:
         "hasSshKeyPassphrase": bool(record.get("sshKeyPassphraseEncrypted")),
         "sshJumpHostIds": list(record.get("sshJumpHostIds") or []),
         "sshForwards": [dict(item) for item in (record.get("sshForwards") or [])],
+        "rdpScreen": record.get("rdpScreen", RDP_SCREEN_DEFAULT),
+        "rdpMultiMonitor": bool(record.get("rdpMultiMonitor", False)),
     }
 
 
@@ -229,6 +233,12 @@ class Backend:
                     item["autoPrepare"] = False
                 else:
                     item["port"] = int(item.get("port") or 3389)
+                screen = str(item.get("rdpScreen") or RDP_SCREEN_DEFAULT).strip().lower()
+                if screen not in RDP_SCREEN_MODES or item["kind"] == ADB_VNC_KIND:
+                    screen = RDP_SCREEN_DEFAULT
+                item["rdpScreen"] = screen
+                multi = item.get("rdpMultiMonitor", False)
+                item["rdpMultiMonitor"] = isinstance(multi, bool) and multi and screen == "fullscreen"
             self._state = loaded
         except Exception as exc:
             raise RuntimeError("无法读取本机连接记录；请检查 records.json 是否损坏或权限不足。") from exc
@@ -299,6 +309,12 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用 SSH 本地转发。")
             if record.get("autoPrepare"):
                 raise ValueError("USB ADB 远程连接不支持自动准备远程桌面。")
+            if record.get("rdpScreen", RDP_SCREEN_DEFAULT) != RDP_SCREEN_DEFAULT or record.get("rdpMultiMonitor"):
+                raise ValueError("USB ADB 远程连接不使用 RDP 显示选项。")
+        if record.get("rdpScreen", RDP_SCREEN_DEFAULT) not in RDP_SCREEN_MODES:
+            raise ValueError("不支持的远程桌面显示模式。")
+        if record.get("rdpMultiMonitor") and record.get("rdpScreen") != "fullscreen":
+            raise ValueError("使用全部显示器需要先将远程桌面显示模式设为全屏。")
         if record.get("sshPrivateKeyEncrypted") and not record.get("username", "").strip():
             raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
         if record.get("sshKeyPassphraseEncrypted") and not record.get("sshPrivateKeyEncrypted"):
@@ -426,6 +442,10 @@ class Backend:
         ssh_jump_ids = self._parse_ssh_jumps(data.get("sshJumpHostIds"))
         ssh_forwards = self._parse_ssh_forwards(data.get("sshForwards"))
         auto_prepare = bool(data.get("autoPrepare", False))
+        rdp_screen = self._text(data, "rdpScreen", RDP_SCREEN_DEFAULT).strip().lower() or RDP_SCREEN_DEFAULT
+        rdp_multi = data.get("rdpMultiMonitor", False)
+        if not isinstance(rdp_multi, bool):
+            raise ValueError("“使用全部显示器”必须是布尔值。")
         if len(password) > 1024:
             raise ValueError("密码过长。")
         if kind == ADB_VNC_KIND:
@@ -441,6 +461,8 @@ class Backend:
                 raise ValueError("USB ADB 远程连接不使用 SSH 跳板机。")
             if ssh_forwards:
                 raise ValueError("USB ADB 远程连接不使用 SSH 本地转发。")
+            if rdp_screen != RDP_SCREEN_DEFAULT or rdp_multi:
+                raise ValueError("USB ADB 远程连接不使用 RDP 显示选项。")
         if ssh_key and not username:
             raise ValueError("使用 SSH 私钥前，请填写设备登录用户名。")
         self._validate_ssh_key(ssh_key, ssh_passphrase)
@@ -456,6 +478,7 @@ class Backend:
             "sshKeyPassphraseEncrypted": self.vault.protect(ssh_passphrase) if ssh_passphrase else None,
             "sshJumpHostIds": ssh_jump_ids,
             "sshForwards": ssh_forwards,
+            "rdpScreen": rdp_screen, "rdpMultiMonitor": rdp_multi,
         }
         self._assert_fields(record)
         if password:
@@ -697,6 +720,12 @@ class Backend:
             candidate["sshKeyPassphraseEncrypted"] = None
             candidate["sshJumpHostIds"] = []
             candidate["sshForwards"] = []
+            if "rdpScreen" in patch and self._text(patch, "rdpScreen", RDP_SCREEN_DEFAULT).strip().lower() not in ("", RDP_SCREEN_DEFAULT):
+                raise ValueError("USB ADB 远程连接不使用 RDP 显示选项。")
+            if "rdpMultiMonitor" in patch and patch["rdpMultiMonitor"] is not False:
+                raise ValueError("USB ADB 远程连接不使用 RDP 显示选项。")
+            candidate["rdpScreen"] = RDP_SCREEN_DEFAULT
+            candidate["rdpMultiMonitor"] = False
         else:
             for field in ("alias", "host", "username", "group"):
                 if field in patch:
@@ -738,6 +767,12 @@ class Backend:
                 candidate["sshJumpHostIds"] = self._parse_ssh_jumps(patch["sshJumpHostIds"])
             if "sshForwards" in patch:
                 candidate["sshForwards"] = self._parse_ssh_forwards(patch["sshForwards"])
+            if "rdpScreen" in patch:
+                candidate["rdpScreen"] = self._text(patch, "rdpScreen", RDP_SCREEN_DEFAULT).strip().lower() or RDP_SCREEN_DEFAULT
+            if "rdpMultiMonitor" in patch:
+                if not isinstance(patch["rdpMultiMonitor"], bool):
+                    raise ValueError("“使用全部显示器”必须是布尔值。")
+                candidate["rdpMultiMonitor"] = patch["rdpMultiMonitor"]
         if not candidate["alias"]:
             candidate["alias"] = candidate["host"]
         if not candidate["group"]:
@@ -832,7 +867,10 @@ class Backend:
                 except Exception:
                     outcome = "SSH_ERROR"
                 self.log("RDP_WAKE host=%s outcome=%s" % (record["host"], outcome))
-            self.launcher.launch(record["host"], int(record["port"]), username, password)
+            screen = record.get("rdpScreen", RDP_SCREEN_DEFAULT)
+            multi = bool(record.get("rdpMultiMonitor", False))
+            display = {"screen": screen, "multimonitor": True} if multi else ({"screen": screen} if screen != RDP_SCREEN_DEFAULT else {})
+            self.launcher.launch(record["host"], int(record["port"]), username, password, **display)
         except BackendError as exc:
             if mode == "direct":
                 self._remember_attempt(record["id"], False, exc.code, "launch", _elapsed_ms(started), mode)
@@ -851,7 +889,9 @@ class Backend:
         record["useCount"] = int(record.get("useCount", 0)) + 1
         self._save()
         target = display_host(record["host"]) + ":" + str(record["port"])
-        command = self.launcher.public_command(record["host"], record["port"], username, has_password=bool(password)) if hasattr(self.launcher, "public_command") else "xfreerdp /v:" + target
+        display = {"screen": record.get("rdpScreen", RDP_SCREEN_DEFAULT), "multimonitor": True} if record.get("rdpMultiMonitor") else (
+            {"screen": record.get("rdpScreen", RDP_SCREEN_DEFAULT)} if record.get("rdpScreen", RDP_SCREEN_DEFAULT) != RDP_SCREEN_DEFAULT else {})
+        command = self.launcher.public_command(record["host"], record["port"], username, has_password=bool(password), **display) if hasattr(self.launcher, "public_command") else "xfreerdp /v:" + target
         return _json(200, {"ok": True, "record": public_record(record), "command": command, "target": target})
 
     def _password(self, record: dict[str, Any], *, required: bool = True) -> str:
