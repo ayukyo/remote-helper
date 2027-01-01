@@ -721,6 +721,72 @@
   .report-notes.warnings { margin: 0 0 12px; background: #fff8ec; color: #85530c; }
   .report-notes.warnings strong { display: block; margin-bottom: 3px; }
   #report-retry { display: inline-flex; align-items: center; gap: 5px; }
+  /* ── RK USB 引导 Wi-Fi ── */
+  .wifi-dialog { width: min(520px, 100%); padding-bottom: 16px; }
+  .wifi-dialog .dlg-top { margin-bottom: 8px; }
+  .wifi-dialog .dlg-sub { margin-top: 4px; font-size: 12px; }
+  .wifi-body { max-height: min(58vh, 500px); overflow: auto; padding: 1px 3px 4px 1px; }
+  .wifi-state { min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 20px 14px; }
+  .wifi-state > b { font-size: 14px; color: #1b2734; }
+  .wifi-state p { margin: 0; max-width: 400px; color: #697583; font-size: 12.5px; line-height: 1.7; }
+  .wifi-state .spin { margin-bottom: 5px; }
+  .wifi-summary { display: flex; gap: 10px; align-items: flex-start; padding: 12px; margin-bottom: 10px; border: 1px solid #bfe4d3; border-radius: 13px; background: #f0faf6; }
+  .wifi-summary.warn { border-color: #f0d9ac; background: #fff8ec; }
+  .wifi-summary-icon { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: #d8f3e9; color: #146a53; }
+  .wifi-summary.warn .wifi-summary-icon { background: #fbe6bd; color: #85530c; }
+  .wifi-summary-main { min-width: 0; flex: 1; }
+  .wifi-eyebrow { font-size: 11px; font-weight: 650; color: #2a7a62; margin-bottom: 2px; }
+  .wifi-summary.warn .wifi-eyebrow { color: #85530c; }
+  .wifi-ssid { font-size: 15px; line-height: 1.45; font-weight: 700; color: #163248; overflow-wrap: anywhere; }
+  .wifi-addr { margin-top: 2px; color: #4c6273; font: 12px var(--mono); overflow-wrap: anywhere; }
+  .wifi-ssh { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 2px 7px; border-radius: 999px; background: #e3f3ec; color: #17674e; font-size: 10.5px; font-weight: 600; }
+  .wifi-ssh.warn { background: #fbe9c7; color: #85530c; }
+  .wifi-link { margin-top: 7px; padding: 0; border: 0; background: transparent; color: #2456f0; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .wifi-link:hover { text-decoration: underline; }
+  .wifi-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 10px 1px 6px; }
+  .wifi-section-head b { font-size: 12px; color: #46566a; }
+  .wifi-section-head small { color: #84909e; font-size: 10.5px; }
+  .wifi-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .wifi-row { display: flex; align-items: center; gap: 9px; padding: 8px 9px; border: 1px solid #e8ebef; border-radius: 11px; background: #fbfcfd; }
+  .wifi-row.current { border-color: #c7e8da; background: #f3faf7; }
+  .wifi-row-icon { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px; background: #eef2f7; color: #55708d; }
+  .wifi-row.current .wifi-row-icon { background: #dcf2e8; color: #18715a; }
+  .wifi-row-main { min-width: 0; flex: 1; }
+  .wifi-net-name { font-size: 12.5px; font-weight: 650; color: #24364a; overflow-wrap: anywhere; }
+  .wifi-net-meta { margin-top: 2px; color: #7b8794; font-size: 10.5px; line-height: 1.45; }
+  .wifi-pick { flex: none; padding: 5px 9px; border-radius: 8px; font-size: 11px; white-space: nowrap; }
+  .wifi-current { flex: none; color: #19705a; font-size: 11px; font-weight: 650; }
+  .wifi-empty { padding: 18px 12px; text-align: center; border-radius: 11px; background: #f7f8fa; color: #687789; font-size: 12px; line-height: 1.65; }
+  .wifi-selected { display: flex; align-items: center; gap: 9px; padding: 9px 10px; margin-bottom: 11px; border-radius: 11px; background: #f4f7fb; }
+  .wifi-dialog .config-label { margin-top: 8px; }
+  .wifi-dialog .config-input { padding: 9px 11px; }
+  .wifi-hint { margin: 6px 0 0; color: #7a8795; font-size: 11px; line-height: 1.55; }
+  .wifi-error { margin: 8px 0 0; padding: 7px 9px; border-radius: 8px; background: #fff1ee; color: #9a3929; font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+  .wifi-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 13px; }
+  .wifi-busy-note { margin-top: 2px; color: #7b8794; font-size: 11px; }
+  html[data-theme="dark"] .wifi-state > b { color: var(--ink); }
+  html[data-theme="dark"] .wifi-state p { color: #a1b0c3; }
+  html[data-theme="dark"] .wifi-summary { background: #173b33; border-color: #2d6153; }
+  html[data-theme="dark"] .wifi-summary.warn { background: #3b301c; border-color: #63502e; }
+  html[data-theme="dark"] .wifi-summary-icon { background: #214c42; color: #8ce8ce; }
+  html[data-theme="dark"] .wifi-summary.warn .wifi-summary-icon { background: #594623; color: #ffd08a; }
+  html[data-theme="dark"] .wifi-eyebrow { color: #8ce8ce; }
+  html[data-theme="dark"] .wifi-summary.warn .wifi-eyebrow { color: #ffd08a; }
+  html[data-theme="dark"] .wifi-ssid { color: var(--ink); }
+  html[data-theme="dark"] .wifi-addr { color: #b0c0d2; }
+  html[data-theme="dark"] .wifi-ssh { background: #214c42; color: #8ce8ce; }
+  html[data-theme="dark"] .wifi-ssh.warn { background: #574524; color: #ffd08a; }
+  html[data-theme="dark"] .wifi-section-head b { color: #c5d3e3; }
+  html[data-theme="dark"] .wifi-section-head small { color: #8d9eb2; }
+  html[data-theme="dark"] .wifi-row { background: #182432; border-color: #304156; }
+  html[data-theme="dark"] .wifi-row.current { background: #1a3636; border-color: #2d6153; }
+  html[data-theme="dark"] .wifi-row-icon { background: #243447; color: #9cb7d4; }
+  html[data-theme="dark"] .wifi-row.current .wifi-row-icon { background: #214c42; color: #8ce8ce; }
+  html[data-theme="dark"] .wifi-net-name { color: var(--ink); }
+  html[data-theme="dark"] .wifi-net-meta { color: #9bacc0; }
+  html[data-theme="dark"] .wifi-empty, html[data-theme="dark"] .wifi-selected { background: #182432; color: #a3b4c8; }
+  html[data-theme="dark"] .wifi-hint, html[data-theme="dark"] .wifi-busy-note { color: #96a7bb; }
+  html[data-theme="dark"] .wifi-error { background: #3d2521; color: #ffb3a6; }
   /* ── 设备信息 ── */
   .info-sections { display: flex; flex-direction: column; gap: 1px; }
   .info-section h4 { margin-top: 12px; }
@@ -1399,6 +1465,23 @@
     <div class="dlg-foot">
       <button type="button" class="btn subtle" id="backup-export-btn">导出加密备份</button>
       <div class="right"><button type="button" class="btn" id="backup-close">关闭</button><button type="button" class="btn" id="backup-copy-btn">复制备份</button><button type="button" class="btn" id="backup-preview-btn">校验并预览</button><button type="button" class="btn primary" id="backup-confirm-btn" disabled>确认恢复</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="wifi-layer" aria-hidden="true">
+  <div class="dialog wifi-dialog" role="dialog" aria-modal="true" aria-labelledby="wifi-title" aria-describedby="wifi-sub">
+    <div class="dlg-top">
+      <div>
+        <h3 id="wifi-title">Wi‑Fi 设置</h3>
+        <p class="dlg-sub" id="wifi-sub"></p>
+      </div>
+      <button type="button" class="dlg-close" id="wifi-close-x" aria-label="关闭"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="wifi-body" id="wifi-body" aria-live="polite"></div>
+    <div class="dlg-foot">
+      <div class="report-foot"><button type="button" class="btn subtle" id="wifi-refresh" hidden>重新扫描</button></div>
+      <div class="right"><button type="button" class="btn" id="wifi-close">关闭</button></div>
     </div>
   </div>
 </div>

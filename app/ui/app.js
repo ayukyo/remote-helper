@@ -184,6 +184,7 @@
     screenshotLayer: $('screenshot-layer'), screenshotPreview: $('screenshot-preview'), screenshotMeta: $('screenshot-meta'),
     screenshotOpen: $('screenshot-open'), screenshotFolder: $('screenshot-folder'), screenshotClose: $('screenshot-close'), screenshotX: $('screenshot-x')
   };
+  const wifiUi = { layer: $('wifi-layer'), body: $('wifi-body'), title: $('wifi-title'), sub: $('wifi-sub'), close: $('wifi-close'), closeX: $('wifi-close-x'), refresh: $('wifi-refresh') };
   const discover = {
     button: $('usb-discover-btn'), layer: $('discover-layer'), body: $('discover-body'),
     rescan: $('discover-rescan'), close: $('discover-close'), closeX: $('discover-close-x')
@@ -191,6 +192,8 @@
   const discovery = { open: false, loading: false, data: null, error: null, generation: 0 };
   const lanLookup = { candidate: null, busy: false, error: '', username: '' };
   const report = { open: false, loading: false, exporting: false, record: null, mode: 'inspect', generation: 0, overview: null, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label'), exportBtn: $('report-export') };
+  // Wi-Fi 密码只存在于当前表单输入框和一次后台请求中，不进入记录或持久化。
+  const wifi = { open: false, record: null, phase: 'loading', snapshot: null, selected: '', error: '', connecting: false, connectedNow: false, showList: false, generation: 0 };
   // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
   const STATUS_INTERVAL_MS = 60000;
   const presence = { byId: Object.create(null), timer: null, busy: false, attempted: false, lastAttemptAt: 0 };
@@ -282,6 +285,7 @@
     power: '<path d="M12 3v9"/><path d="M6.3 6.4a8 8 0 1 0 11.4 0"/>',
     terminal: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M13 15h4"/>',
     report: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h5M10 12h5M10 16h5"/>',
+    wifi: '<path d="M3.5 9.5a12 12 0 0 1 17 0"/><path d="M6.5 12.8a8 8 0 0 1 11 0"/><path d="M9.5 16a3.5 3.5 0 0 1 5 0"/><circle cx="12" cy="19" r=".8" fill="currentColor" stroke="none"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.3h.01"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
@@ -351,6 +355,7 @@
           '<button type="button" class="icon-btn" data-action="info" data-id="' + esc(r.id) + '" title="设备信息" aria-label="设备信息 ' + esc(r.alias) + '"' + (r.id === state.infoId ? ' disabled' : '') + '>' + (r.id === state.infoId ? '<span class="spin"></span>' : icon('info', 14)) + '</button>' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="diagnose" data-id="' + esc(r.id) + '" title="连接诊断" aria-label="连接诊断 ' + esc(r.alias) + '"' + (r.id === state.diagnosingId ? ' disabled' : '') + '>' + (r.id === state.diagnosingId ? '<span class="spin"></span>' : icon('report', 14)) + '</button>' +
+          (isVnc ? '<button type="button" class="icon-btn" data-action="wifi" data-id="' + esc(r.id) + '" title="Wi‑Fi 设置" aria-label="Wi‑Fi 设置 ' + esc(r.alias) + '">' + icon('wifi', 14) + '</button>' : '') +
           (isVnc ? '' : '<button type="button" class="icon-btn" data-action="inspect" data-id="' + esc(r.id) + '" title="远程桌面体检" aria-label="远程桌面体检 ' + esc(r.alias) + '"' + (r.id === state.inspectingId ? ' disabled' : '') + '>' + (r.id === state.inspectingId ? '<span class="spin"></span>' : icon('activity', 14)) + '</button>') +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(r.id) + '" title="编辑" aria-label="编辑 ' + esc(r.alias) + '">' + icon('edit', 14) + '</button>' +
@@ -1227,6 +1232,7 @@
     if (action === 'connect') { connectRecord(record); return; }
     if (action === 'info') { infoRecord(record); return; }
     if (action === 'diagnose') { diagnoseRecord(record); return; }
+    if (action === 'wifi') { openWifi(record); return; }
     if (action === 'inspect') { inspectRecord(record); return; }
     if (action === 'screenshot') { captureRecord(record); return; }
     if (action === 'workspace') { openWorkspace(record); return; }
@@ -1240,6 +1246,225 @@
     }
     if (action === 'edit') { openForm({ mode: 'edit', recordId: id }); return; }
     if (action === 'delete') deleteRecord(id);
+  }
+
+  // ── RK USB 引导 Wi-Fi：探测 → 选网 →（未保存时）输密码 → 自动获取 IP ──
+  function wifiErrorText(code, fallback) {
+    const messages = {
+      WIFI_ADB_ONLY: '通过 USB 配置 Wi‑Fi 仅适用于已保存的 RK ADB 连接。',
+      WIFI_ADB_UNAVAILABLE: '无法通过 USB 读取无线网络，请检查数据线连接后重试。',
+      WIFI_TIMEOUT: '设备响应超时，请稍后重试。',
+      WIFI_UNSUPPORTED: '此设备暂时不支持通过 USB 配置 Wi‑Fi。',
+      WIFI_PASSWORD_INVALID: 'Wi‑Fi 密码需为 8–63 位英文字符、数字或常用符号。',
+      WIFI_PASSWORD_REQUIRED: '请输入 Wi‑Fi 密码。',
+      WIFI_AUTH_FAILED: '无法加入该 Wi‑Fi，请检查密码是否正确后重试。',
+      WIFI_PROFILE_EXISTS: '该 Wi‑Fi 已保存。如需更换密码，请先在设备上忘记该网络，再重新扫描。',
+      WIFI_UNSUPPORTED_SECURITY: '暂不支持此加密方式，请选择 WPA/WPA2 个人网络。',
+      WIFI_INVALID_NETWORK: '没有找到该 Wi‑Fi，请重新扫描后再试。',
+      WIFI_INVALID_SSID: 'Wi‑Fi 名称无效，请重新扫描后选择网络。',
+      WIFI_SCAN_FAILED: '暂时无法扫描附近的 Wi‑Fi，请稍后重试。',
+      WIFI_SAVE_FAILED: '已恢复原网络，但设备无法保存 Wi‑Fi 配置。请稍后重试。',
+      WIFI_DHCP_FAILED: '已恢复原网络，但新网络没有分配到 IP 地址。请检查路由器 DHCP 后重试。',
+      WIFI_FAILED: '连接未成功，已恢复原网络。请稍后重试。'
+    };
+    if (messages[code]) return messages[code];
+    return '操作未完成，请稍后重试。';
+  }
+  function wifiConnected(snapshot) { return !!snapshot && snapshot.state === 'COMPLETED' && !!snapshot.ssid; }
+  function wifiSignalLabel(dbm) {
+    if (dbm >= -52) return tr('信号很强');
+    if (dbm >= -62) return tr('信号良好');
+    if (dbm >= -72) return tr('信号一般');
+    return tr('信号较弱');
+  }
+  function wifiSummaryHtml(snapshot) {
+    const connected = wifiConnected(snapshot);
+    if (!connected) return '';
+    const hasIp = !!snapshot.ipv4;
+    const ssh = hasIp && snapshot.sshReachable;
+    const sshText = ssh ? 'SSH 可连接' : (snapshot.sshListening ? 'SSH 未从当前电脑连通' : '未检测到 SSH 服务');
+    return '<div class="wifi-summary' + (hasIp && ssh ? '' : ' warn') + '">' +
+      '<div class="wifi-summary-icon">' + icon('wifi', 19) + '</div>' +
+      '<div class="wifi-summary-main">' +
+        '<div class="wifi-eyebrow">' + tr(wifi.connectedNow ? '连接成功，已保存到设备' : '当前已连接') + '</div>' +
+        '<div class="wifi-ssid" data-no-translate>' + esc(snapshot.ssid) + '</div>' +
+        '<div class="wifi-addr" data-no-translate>' + esc(hasIp ? snapshot.ipv4 : tr('尚未获取 IP 地址')) + '</div>' +
+        (hasIp ? '<div class="wifi-ssh' + (ssh ? '' : ' warn') + '">' + icon(ssh ? 'check' : 'info', 12) + '<span>' + tr(sshText) + '</span></div>' : '') +
+        '<button type="button" class="wifi-link" data-wifi-action="toggle-list">' + tr(wifi.showList ? '收起网络列表' : '切换网络') + '</button>' +
+      '</div></div>';
+  }
+  function wifiNetworkListHtml() {
+    if (!wifi.showList) return '';
+    const networks = Array.isArray(wifi.snapshot && wifi.snapshot.networks) ? wifi.snapshot.networks.filter(item => item && item.supported) : [];
+    let html = '<div class="wifi-section-head"><b>' + tr('可用网络') + '</b><small>' + tr('仅显示 WPA/WPA2 个人网络') + '</small></div>';
+    if (!networks.length) return html + '<div class="wifi-empty">' + tr('没有发现可用的 Wi‑Fi，请移近路由器后重新扫描。') + '</div>';
+    html += '<ul class="wifi-list">';
+    networks.forEach(item => {
+      const name = String(item.ssid || '');
+      const meta = [item.security || 'WPA/WPA2', wifiSignalLabel(Number(item.dbm) || -100), item.saved ? tr('已保存') : ''].filter(Boolean).join(' · ');
+      const iconHtml = icon('wifi', 16);
+      let trailing;
+      if (item.connected) trailing = '<span class="wifi-current">' + tr('已连接') + '</span>';
+      else trailing = '<button type="button" class="btn subtle wifi-pick" data-wifi-action="' + (item.saved ? 'connect-saved' : 'pick') + '" data-ssid="' + esc(name) + '"' + (wifi.connecting ? ' disabled' : '') + '>' + tr(item.saved ? '连接' : '输入密码') + '</button>';
+      html += '<li class="wifi-row' + (item.connected ? ' current' : '') + '"><span class="wifi-row-icon">' + iconHtml + '</span>' +
+        '<div class="wifi-row-main"><div class="wifi-net-name" data-no-translate>' + esc(name) + '</div><div class="wifi-net-meta">' + esc(meta) + '</div></div>' + trailing + '</li>';
+    });
+    return html + '</ul>';
+  }
+  function wifiPasswordHtml(item) {
+    return '<div class="wifi-selected"><span class="wifi-row-icon">' + icon('wifi', 16) + '</span><div class="wifi-row-main"><div class="wifi-net-name" data-no-translate>' + esc(item.ssid) + '</div><div class="wifi-net-meta">' + esc((item.security || 'WPA/WPA2') + ' · ' + wifiSignalLabel(Number(item.dbm) || -100)) + '</div></div></div>' +
+      '<form id="wifi-form" novalidate>' +
+        '<label class="config-label" for="wifi-password">' + tr('Wi‑Fi 密码') + '</label>' +
+        '<input class="config-input" id="wifi-password" type="password" maxlength="63" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="' + esc(tr('输入 8–63 位 Wi‑Fi 密码')) + '" aria-describedby="wifi-password-hint">' +
+        '<p class="wifi-hint" id="wifi-password-hint">' + tr('密码只发送到这台 RK 设备，不保存到本机。') + '</p>' +
+        '<p class="wifi-error" id="wifi-error" role="alert"' + (wifi.error ? '' : ' hidden') + '>' + esc(wifi.error ? tr(wifi.error) : '') + '</p>' +
+        '<div class="wifi-actions"><button type="button" class="btn subtle" data-wifi-action="back">' + tr('返回') + '</button><button type="submit" class="btn primary" id="wifi-submit">' + tr('连接') + '</button></div>' +
+      '</form>';
+  }
+  function renderWifi() {
+    if (!wifi.open) return;
+    wifiUi.title.textContent = tr('Wi‑Fi 设置');
+    wifiUi.sub.innerHTML = '<span data-no-translate>' + esc(wifi.record ? wifi.record.alias : '') + '</span> · USB ADB';
+    let html = '';
+    if (wifi.phase === 'loading') {
+      html = '<div class="wifi-state"><span class="spin"></span><b>' + tr('正在查看无线网络…') + '</b><p>' + tr('通过 USB 读取设备状态，不会中断当前连接。') + '</p></div>';
+    } else if (wifi.phase === 'error') {
+      html = '<div class="wifi-state"><b>' + tr('无法读取 Wi‑Fi') + '</b><p>' + esc(tr(wifi.error || '操作未完成，请稍后重试。')) + '</p><button type="button" class="btn primary" data-wifi-action="retry">' + tr('重试') + '</button></div>';
+    } else if (wifi.phase === 'connecting') {
+      html = '<div class="wifi-state"><span class="spin"></span><b>' + tr('正在连接 Wi‑Fi…') + '</b><p><span data-no-translate>' + esc(wifi.selected) + '</span><br>' + tr('正在验证密码并获取 IP，通常需要几秒。请不要断开 USB。') + '</p><div class="wifi-busy-note">' + tr('连接失败会自动恢复原网络。') + '</div></div>';
+    } else if (wifi.phase === 'password') {
+      const item = wifi.snapshot && wifi.snapshot.networks ? wifi.snapshot.networks.find(net => net.ssid === wifi.selected) : null;
+      html = item ? wifiPasswordHtml(item) : '<div class="wifi-state"><b>' + tr('无法读取 Wi‑Fi') + '</b><p>' + tr('没有找到该 Wi‑Fi，请重新扫描后再试。') + '</p><button type="button" class="btn primary" data-wifi-action="retry">' + tr('重试') + '</button></div>';
+    } else {
+      const connected = wifiConnected(wifi.snapshot);
+      if (!wifi.showList && connected) wifi.showList = false;
+      html = wifiSummaryHtml(wifi.snapshot) + wifiNetworkListHtml();
+      if (wifi.error) html += '<p class="wifi-error" role="alert">' + esc(tr(wifi.error)) + '</p>';
+    }
+    wifiUi.body.innerHTML = html;
+    wifiUi.body.setAttribute('aria-busy', wifi.phase === 'loading' || wifi.connecting ? 'true' : 'false');
+    wifiUi.close.disabled = wifi.connecting;
+    wifiUi.closeX.disabled = wifi.connecting;
+    wifiUi.refresh.hidden = !(wifi.phase === 'list' && wifi.snapshot);
+    wifiUi.refresh.disabled = wifi.connecting || wifi.phase === 'loading';
+    wifiUi.refresh.textContent = tr('重新扫描');
+    if (wifi.phase === 'password') {
+      const input = $('wifi-password');
+      if (input) input.focus();
+    }
+  }
+  function closeWifi(restoreFocus = true) {
+    if (!wifi.open || wifi.connecting) return;
+    const record = wifi.record;
+    wifi.open = false;
+    wifi.generation++;
+    wifi.connectedNow = false;
+    wifi.error = '';
+    wifiUi.layer.classList.remove('open');
+    wifiUi.layer.setAttribute('aria-hidden', 'true');
+    wifiUi.body.innerHTML = '';
+    document.body.style.overflow = els.overlay.classList.contains('open') || els.failureLayer.classList.contains('open') ? 'hidden' : '';
+    if (restoreFocus && state.ready && record) {
+      const btn = els.grid.querySelector('.card[data-id="' + CSS.escape(record.id) + '"] [data-action="wifi"]');
+      if (btn) btn.focus();
+    }
+  }
+  async function loadWifi(keepList = false) {
+    if (!wifi.open || !wifi.record) return;
+    const generation = ++wifi.generation;
+    wifi.phase = 'loading';
+    wifi.error = '';
+    wifi.connectedNow = false;
+    wifi.showList = keepList;
+    renderWifi();
+    try {
+      const snapshot = await api('POST', '/api/records/' + encodeURIComponent(wifi.record.id) + '/wifi-probe', undefined, 25000);
+      if (!wifi.open || generation !== wifi.generation) return;
+      wifi.snapshot = snapshot;
+      wifi.phase = 'list';
+      wifi.showList = keepList || !wifiConnected(snapshot);
+      renderWifi();
+    } catch (err) {
+      if (!wifi.open || generation !== wifi.generation) return;
+      wifi.error = wifiErrorText(err && err.code, err && err.message);
+      wifi.phase = 'error';
+      renderWifi();
+    }
+  }
+  function openWifi(record) {
+    if (!record || record.kind !== 'adb-vnc' || wifi.open) return;
+    wifi.open = true;
+    wifi.record = record;
+    wifi.snapshot = null;
+    wifi.phase = 'loading';
+    wifi.selected = '';
+    wifi.error = '';
+    wifi.connecting = false;
+    wifi.connectedNow = false;
+    wifi.showList = false;
+    wifi.generation++;
+    wifiUi.layer.classList.add('open');
+    wifiUi.layer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    wifiUi.closeX.focus();
+    loadWifi(false);
+  }
+  async function connectWifi(ssid, password) {
+    if (wifi.connecting || !wifi.open || !wifi.record) return;
+    const generation = ++wifi.generation;
+    wifi.selected = ssid;
+    wifi.connecting = true;
+    wifi.phase = 'connecting';
+    wifi.error = '';
+    wifi.connectedNow = false;
+    renderWifi();
+    try {
+      const snapshot = await api('POST', '/api/records/' + encodeURIComponent(wifi.record.id) + '/wifi-connect', { ssid: ssid, password: password || '' }, 50000);
+      if (!wifi.open || generation !== wifi.generation) return;
+      wifi.snapshot = snapshot;
+      wifi.connecting = false;
+      wifi.phase = 'list';
+      wifi.connectedNow = true;
+      wifi.showList = false;
+      renderWifi();
+    } catch (err) {
+      if (!wifi.open || generation !== wifi.generation) return;
+      const code = err && err.code;
+      wifi.connecting = false;
+      wifi.error = wifiErrorText(code, err && err.message);
+      if (code === 'WIFI_AUTH_FAILED' || code === 'WIFI_PASSWORD_INVALID' || code === 'WIFI_PASSWORD_REQUIRED') {
+        wifi.phase = 'password';
+      } else {
+        wifi.phase = 'list';
+        wifi.showList = true;
+      }
+      renderWifi();
+    }
+  }
+  function onWifiAction(action, ssid) {
+    if (wifi.connecting) return;
+    if (action === 'retry') { loadWifi(false); return; }
+    if (!wifi.snapshot) return;
+    const networks = Array.isArray(wifi.snapshot.networks) ? wifi.snapshot.networks : [];
+    if (action === 'toggle-list') {
+      wifi.showList = !wifi.showList;
+      wifi.error = '';
+      if (wifi.showList && !networks.length) { loadWifi(true); return; }
+      renderWifi();
+      return;
+    }
+    if (action === 'back') { wifi.phase = 'list'; wifi.showList = true; wifi.error = ''; renderWifi(); return; }
+    const item = networks.find(net => net && net.supported && net.ssid === ssid);
+    if (!item) { wifi.error = wifiErrorText('WIFI_INVALID_NETWORK'); renderWifi(); return; }
+    if (action === 'pick') {
+      if (item.saved) return;
+      wifi.selected = item.ssid;
+      wifi.phase = 'password';
+      wifi.error = '';
+      renderWifi();
+    } else if (action === 'connect-saved' && item.saved) {
+      connectWifi(item.ssid, '');
+    }
   }
 
   // ── 只读环境体检与准备计划 ───────────────────────────
@@ -2545,6 +2770,38 @@
   els.backupPassphrase.addEventListener('input', invalidateBackupPreview);
   els.backupText.addEventListener('input', invalidateBackupPreview);
   els.backupLayer.addEventListener('mousedown', e => { if (e.target === els.backupLayer) closeBackupDialog(); });
+  wifiUi.close.addEventListener('click', () => closeWifi(true));
+  wifiUi.closeX.addEventListener('click', () => closeWifi(true));
+  wifiUi.refresh.addEventListener('click', () => { if (!wifi.connecting && wifi.phase === 'list') loadWifi(wifi.showList); });
+  wifiUi.layer.addEventListener('mousedown', e => { if (e.target === wifiUi.layer) closeWifi(true); });
+  wifiUi.body.addEventListener('click', e => {
+    const action = e.target.closest('[data-wifi-action]');
+    if (!action || !wifi.open) return;
+    onWifiAction(action.getAttribute('data-wifi-action'), action.getAttribute('data-ssid') || '');
+  });
+  wifiUi.body.addEventListener('input', e => {
+    if (e.target && e.target.id === 'wifi-password' && wifi.error) {
+      wifi.error = '';
+      const error = $('wifi-error');
+      if (error) { error.hidden = true; error.textContent = ''; }
+    }
+  });
+  wifiUi.body.addEventListener('submit', e => {
+    if (!e.target || e.target.id !== 'wifi-form') return;
+    e.preventDefault();
+    if (wifi.connecting || wifi.phase !== 'password') return;
+    const input = $('wifi-password');
+    const password = input ? input.value : '';
+    if (password.length < 8 || password.length > 63 || Array.from(password).some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) > 126)) {
+      wifi.error = wifiErrorText('WIFI_PASSWORD_INVALID');
+      const error = $('wifi-error');
+      if (error) { error.hidden = false; error.textContent = tr(wifi.error); }
+      if (input) input.focus();
+      return;
+    }
+    if (input) input.value = '';
+    connectWifi(wifi.selected, password);
+  });
   els.updateReminder.addEventListener('click', openRelease);
   discover.button.addEventListener('click', openDiscovery);
   discover.close.addEventListener('click', () => closeDiscovery(true));
@@ -2668,6 +2925,18 @@
       }
       return;
     }
+    if (wifi.open) {
+      if (e.key === 'Escape') { e.preventDefault(); if (!wifi.connecting) closeWifi(true); return; }
+      if (e.key === 'Tab') {
+        const items = Array.from(wifiUi.layer.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden])'));
+        if (!items.length) { e.preventDefault(); return; }
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === -1 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next].focus();
+      }
+      return;
+    }
     if (discovery.open) {
       if (e.key === 'Escape') { e.preventDefault(); closeDiscovery(true); return; }
       if (e.key === 'Tab') {
@@ -2736,6 +3005,7 @@
     updateAppearanceLabels();
     if (state.ready) render();
     renderDiscovery();
+    if (wifi.open) renderWifi();
   }));
 
   (async function init() {

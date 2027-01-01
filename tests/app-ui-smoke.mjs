@@ -46,6 +46,13 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     releaseFail: !!options.releaseFail, releaseDelay: options.releaseDelay || 0, releaseUrl: options.releaseUrl || '',
     discovery: { devices: [], warnings: [] }, discoveryCalls: 0, failDiscovery: null, discoveryDelay: 0,
     lanCalls: 0, lanDelay: 0, failLan: null, lanDevice: null,
+    wifiProbeCalls: 0, wifiConnectCalls: [], wifiDelay: 0, wifiConnectDelay: 0, wifiProbeFail: null, wifiConnectFail: null, wifiResult: null,
+    wifiSnapshot: { ok: true, changed: false, iface: 'wlan0', state: 'DISCONNECTED', ssid: '', ipv4: '', sshListening: true, sshReachable: false,
+      networks: [
+        { ssid: 'Lab Board 5G', dbm: -43, signal: 100, security: 'WPA2', saved: false, connected: false, supported: true },
+        { ssid: 'Lab Board 2.4G', dbm: -62, signal: 76, security: 'WPA2/WPA3', saved: false, connected: false, supported: true },
+        { ssid: 'Guest', dbm: -70, signal: 60, security: 'WPA2', saved: true, connected: false, supported: true }
+      ] },
     records: [
       { id: 'seed-orin-nx', alias: 'Orin NX · 工位', host: '192.0.2.47', port: 3389, username: 'demo', group: '开发板', pinned: true, hasPassword: true, lastConnectedAt: now - 8 * minute, createdAt: now - 9 * day },
       { id: 'seed-perception', alias: '感知算法机', host: '192.0.2.82', port: 3389, username: 'ops', group: '实验室', pinned: true, hasPassword: true, lastConnectedAt: now - 3 * hour, createdAt: now - 6 * day },
@@ -88,7 +95,24 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       const f = store.failNext; store.failNext = null;
       return fail(f.status || 500, f.code || 'ERROR', f.message || '模拟错误');
     }
-    let m = /^\/api\/records\/([^/]+)\/inspect$/.exec(url);
+    let m;
+    m = /^\/api\/records\/([^/]+)\/wifi-(probe|connect)$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if (record.kind !== 'adb-vnc') return fail(409, 'WIFI_ADB_ONLY', '通过 USB 配置 Wi‑Fi 仅适用于已保存的 RK ADB 连接。');
+      if (m[2] === 'probe') {
+        store.wifiProbeCalls++;
+        if (store.wifiDelay) await new Promise(resolve => setTimeout(resolve, store.wifiDelay));
+        if (store.wifiProbeFail) return fail(store.wifiProbeFail.status || 502, store.wifiProbeFail.code || 'WIFI_ADB_UNAVAILABLE', store.wifiProbeFail.message || '未能读取 RK 的无线状态。');
+        return reply(200, clone(store.wifiSnapshot));
+      }
+      store.wifiConnectCalls.push(clone(body));
+      if (store.wifiConnectDelay) await new Promise(resolve => setTimeout(resolve, store.wifiConnectDelay));
+      if (store.wifiConnectFail) return fail(store.wifiConnectFail.status || 502, store.wifiConnectFail.code || 'WIFI_AUTH_FAILED', store.wifiConnectFail.message || '无法加入网络，请检查 Wi‑Fi 密码后重试。');
+      return reply(200, Object.assign({}, clone(store.wifiSnapshot), { ok: true, changed: true, state: 'COMPLETED', ssid: body.ssid, ipv4: '192.168.50.20', sshListening: true, sshReachable: true, networks: [] }, clone(store.wifiResult || {})));
+    }
+    m = /^\/api\/records\/([^/]+)\/inspect$/.exec(url);
     if (method === 'POST' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
       if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
@@ -3552,6 +3576,154 @@ async function main() {
     await switchLanguage(c, 'zh');
     assert.equal(await ev(c, "document.querySelector('#f-user').placeholder"), '默认 nvidia');
     await click(c, '#dlg-close');
+  });
+
+  await scenario('RK Wi‑Fi：一张卡两步连接，已保存免密；错误可重试，连接中不能关闭，英文与紧凑布局可读', async open => {
+    const rk = { id: 'seed-rk-wifi', kind: 'adb-vnc', host: 'RK-FEED-01', alias: 'RK Wi‑Fi 工位', port: 5900, username: '', group: '开发板', pinned: false, hasPassword: false, lastConnectedAt: null, createdAt: Date.now() };
+    const c = await open({ mockOptions: { records: [rk] } });
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 6`, 'RK card ready');
+    assert.equal(await count(c, '[data-action="wifi"]'), 1, '仅 RK 卡片提供 Wi‑Fi 设置入口');
+    assert.equal(await count(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]'), 0, 'RDP 卡片不出现 Wi‑Fi 入口');
+    await click(c, '.card[data-id="seed-rk-wifi"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelector('#wifi-layer').classList.contains('open') && document.querySelectorAll('.wifi-row').length === 3`, 'Wi-Fi list ready');
+    assert.equal(await text(c, '#wifi-title'), 'Wi‑Fi 设置');
+    assert.match(await text(c, '#wifi-sub'), /RK Wi‑Fi 工位 · USB ADB/);
+    assert.equal(await text(c, '.wifi-section-head small'), '仅显示 WPA/WPA2 个人网络');
+    let callsNow = await calls(c);
+    assert.equal(callsNow.filter(x => /wifi-probe$/.test(x.url)).length, 1);
+    assert.equal(callsNow.filter(x => /wifi-connect$/.test(x.url)).length, 0, '打开只读扫描，连接前不发密码');
+    assert.equal(await ev(c, "document.activeElement.id"), 'wifi-close-x', '打开即聚焦关闭按钮');
+    assert.equal(await ev(c, "document.querySelector('#wifi-layer [data-ssid=\"Lab Board 5G\"]').textContent"), '输入密码');
+    assert.equal(await ev(c, "document.querySelector('#wifi-layer [data-ssid=\"Guest\"]').textContent"), '连接');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'Escape closes list');
+    assert.equal(await ev(c, "document.activeElement.dataset.action"), 'wifi', '关闭后回到卡片 Wi‑Fi 入口');
+    await click(c, '.card[data-id="seed-rk-wifi"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 3`, 'Wi-Fi list reopened');
+    await click(c, '.wifi-row [data-ssid="Lab Board 5G"]');
+    await waitFor(c, `document.querySelector('#wifi-form') && document.querySelector('#wifi-password')`, 'password step ready');
+    assert.equal(await ev(c, "document.activeElement.id"), 'wifi-password');
+    assert.equal(await ev(c, "document.querySelector('#wifi-password').type"), 'password');
+    await setInput(c, '#wifi-password', 'short');
+    await click(c, '#wifi-submit');
+    await waitFor(c, `!document.querySelector('#wifi-error').hidden`, 'short password rejected in page');
+    assert.match(await text(c, '#wifi-error'), /8–63 位/);
+    callsNow = await calls(c);
+    assert.equal(callsNow.filter(x => /wifi-connect$/.test(x.url)).length, 0, '本地校验失败不发送请求');
+    const raw = 'Correct-Honey-123';
+    await setInput(c, '#wifi-password', raw);
+    await ev(c, `window.__mock.wifiConnectDelay = 220`);
+    await click(c, '#wifi-submit');
+    await waitFor(c, `document.querySelector('#wifi-body .spin') && document.querySelector('#wifi-close').disabled`, 'connecting state');
+    assert.equal(await text(c, '.wifi-state b'), '正在连接 Wi‑Fi…');
+    assert.equal(await ev(c, "document.querySelector('#wifi-close-x').disabled"), true, '连接中两个关闭按钮都禁用');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    assert.equal(await ev(c, "document.querySelector('#wifi-layer').classList.contains('open')"), true, '连接中 Escape 不关闭');
+    await ev(c, "document.querySelector('#wifi-close-x').click()");
+    assert.equal(await ev(c, "document.querySelector('#wifi-layer').classList.contains('open')"), true, '连接中关闭按钮不取消后台流程');
+    await waitFor(c, `document.querySelector('.wifi-summary') && !document.querySelector('#wifi-close').disabled`, 'Wi-Fi success summary');
+    assert.equal(await text(c, '.wifi-ssid'), 'Lab Board 5G');
+    assert.equal(await text(c, '.wifi-eyebrow'), '连接成功，已保存到设备');
+    assert.equal(await text(c, '.wifi-addr'), '192.168.50.20');
+    assert.equal(await text(c, '.wifi-ssh'), 'SSH 可连接');
+    assert.equal(await ev(c, 'document.querySelector("#wifi-layer").classList.contains("open")'), true, '成功后保留结果');
+    callsNow = await calls(c);
+    assert.equal(callsNow.filter(x => /wifi-connect$/.test(x.url)).length, 1, '无效校验不发送，点击提交只连接一次');
+    assert.deepEqual(callsNow.filter(x => /wifi-connect$/.test(x.url))[0].body, { ssid: 'Lab Board 5G', password: raw });
+    assert.equal(callsNow.filter(x => /wifi-probe$/.test(x.url)).length, 2, '首次打开与关闭重开各扫描一次，连接与失败校验不重扫');
+    assert.equal((await ev(c, 'document.body.innerHTML')).includes(raw), false, '提交后密码不留在页面或 DOM');
+    assert.equal((await ev(c, 'JSON.stringify(window.__mock.actionCalls)')).includes(raw), false, '无其他动作请求携带密码');
+
+    await ev(c, `window.__mock.wifiSnapshot = { ok: true, changed: false, iface: 'wlan0', state: 'COMPLETED', ssid: 'Lab Board 5G', ipv4: '192.168.50.20', sshListening: true, sshReachable: true, networks: [
+      { ssid: 'Lab Board 5G', dbm: -43, signal: 100, security: 'WPA2', saved: true, connected: true, supported: true },
+      { ssid: 'Guest', dbm: -60, signal: 80, security: 'WPA2', saved: true, connected: false, supported: true }
+    ] }`);
+    await ev(c, `window.__mock.wifiConnectDelay = 0`);
+    await click(c, '[data-wifi-action="toggle-list"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 2 && document.querySelector('.wifi-summary')`, 'connected list after re-probe');
+    assert.equal(await count(c, '.wifi-row.current'), 1);
+    assert.equal(await text(c, '.wifi-row.current .wifi-current'), '已连接');
+    await click(c, '.wifi-row [data-ssid="Guest"]');
+    await waitFor(c, `document.querySelector('.wifi-ssid') && document.querySelector('.wifi-ssid').textContent === 'Guest' && !document.querySelector('#wifi-close').disabled`, 'saved network connected without password prompt');
+    callsNow = await calls(c);
+    const connects = callsNow.filter(x => /wifi-connect$/.test(x.url));
+    assert.deepEqual(connects[1].body, { ssid: 'Guest', password: '' }, '已保存网络一键连接，不询问也不发送密码');
+    assert.equal(callsNow.filter(x => /wifi-probe$/.test(x.url)).length, 3, '切换网络时重新扫描一次');
+    await click(c, '#wifi-close');
+    await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'success dialog closes');
+
+    await ev(c, `window.__mock.wifiSnapshot = { ok: true, changed: false, iface: 'wlan0', state: 'DISCONNECTED', ssid: '', ipv4: '', sshListening: true, sshReachable: false, networks: [
+      { ssid: 'Lab Board 5G', dbm: -43, signal: 100, security: 'WPA2', saved: false, connected: false, supported: true }
+    ] }`);
+    await ev(c, `window.__mock.wifiConnectFail = { code: 'WIFI_AUTH_FAILED', message: '模拟失败，不回显内部信息' }`);
+    await click(c, '.card[data-id="seed-rk-wifi"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 1`, 'Wi-Fi error test list');
+    await click(c, '.wifi-row [data-ssid="Lab Board 5G"]');
+    await waitFor(c, `document.querySelector('#wifi-password')`, 'Wi-Fi error test password');
+    await setInput(c, '#wifi-password', raw);
+    await click(c, '#wifi-submit');
+    await waitFor(c, `document.querySelector('#wifi-form') && !document.querySelector('#wifi-error').hidden && !document.querySelector('#wifi-close').disabled`, 'auth error returns to password');
+    assert.equal(await text(c, '#wifi-error'), '无法加入该 Wi‑Fi，请检查密码是否正确后重试。');
+    assert.equal(await ev(c, "document.querySelector('#wifi-password').value"), '', '错误后清空旧密码，保留输入框供重试');
+    assert.equal(await ev(c, "document.activeElement.id"), 'wifi-password');
+    assert.match(await text(c, '#wifi-error'), /检查密码/, '不把后端原始错误直接显示或泄露到界面');
+    await ev(c, `window.__mock.wifiConnectFail = null`);
+    await setInput(c, '#wifi-password', raw);
+    await click(c, '#wifi-submit');
+    await waitFor(c, `document.querySelector('.wifi-summary') && !document.querySelector('#wifi-close').disabled`, 'retry after auth error succeeds');
+    assert.equal(await text(c, '.wifi-ssid'), 'Lab Board 5G');
+    assert.equal((await calls(c)).filter(x => /wifi-connect$/.test(x.url)).length, 4, '失败一次与重试一次各一条请求');
+    await click(c, '#wifi-close');
+    await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'closed before probe failure');
+
+    await ev(c, `window.__mock.wifiSnapshot = { ok: true, changed: false, iface: 'wlan0', state: 'DISCONNECTED', ssid: '', ipv4: '', sshListening: true, sshReachable: false, networks: [
+      { ssid: 'Lab Board 5G', dbm: -43, signal: 100, security: 'WPA2', saved: false, connected: false, supported: true },
+      { ssid: 'Guest', dbm: -60, signal: 80, security: 'WPA2', saved: true, connected: false, supported: true }
+    ] }`);
+    await ev(c, `window.__mock.wifiProbeFail = { code: 'WIFI_ADB_UNAVAILABLE', message: '模拟细节不显示' }`);
+    await click(c, '.card[data-id="seed-rk-wifi"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelector('[data-wifi-action="retry"]')`, 'probe failure retry state');
+    assert.equal(await text(c, '.wifi-state b'), '无法读取 Wi‑Fi');
+    assert.equal(await text(c, '.wifi-state p'), '无法通过 USB 读取无线网络，请检查数据线连接后重试。');
+    assert.equal((await ev(c, 'document.body.innerHTML')).includes('模拟细节不显示'), false, '不使用未翻译的后端错误原文');
+    await ev(c, `window.__mock.wifiProbeFail = null`);
+    await click(c, '[data-wifi-action="retry"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 2`, 'probe retry succeeds');
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '#wifi-title'), 'Wi‑Fi settings');
+    assert.equal(await text(c, '.wifi-section-head small'), 'WPA/WPA2 Personal networks only');
+    assert.equal(await text(c, '.wifi-row [data-ssid="Guest"]'), 'Connect');
+    assert.deepEqual(await untranslated(c), [], 'Wi‑Fi 列表与操作文案英文无残留');
+    await click(c, '.wifi-row [data-ssid="Lab Board 5G"]');
+    await waitFor(c, `document.querySelector('#wifi-form')`, 'English password step');
+    assert.equal(await text(c, '#wifi-password-hint'), 'The password is sent only to this RK device and is not saved on this computer.');
+    assert.equal(await ev(c, 'document.querySelector("#wifi-password").placeholder'), 'Enter the 8–63 character Wi‑Fi password');
+    assert.deepEqual(await untranslated(c), [], 'Wi‑Fi 密码步骤英文无残留');
+
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 560, height: 560, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 140);
+    let compact = await ev(c, `(() => {
+      const r = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height }; };
+      const dlg = r(document.querySelector('.wifi-dialog')), body = document.querySelector('#wifi-body');
+      const actions = Array.from(document.querySelectorAll('.wifi-dialog button')).filter(el => !el.hidden && el.getClientRects().length).map(el => ({ name: el.id || el.dataset.wifiAction || el.textContent.trim(), ...r(el) }));
+      return { vw: innerWidth, vh: innerHeight, dlg, body: { clientHeight: body.clientHeight, scrollHeight: body.scrollHeight }, actions };
+    })()`);
+    assert.ok(compact.dlg.left >= -0.5 && compact.dlg.right <= compact.vw + 0.5 && compact.dlg.top >= -0.5 && compact.dlg.bottom <= compact.vh + 0.5, 'English password dialog stays inside compact viewport: ' + JSON.stringify(compact));
+    assert.ok(compact.actions.some(x => x.name === 'back') && compact.actions.some(x => x.name === 'wifi-submit') && compact.actions.every(x => x.left >= compact.dlg.left && x.right <= compact.dlg.right + 0.5 && x.top >= compact.dlg.top && x.bottom <= compact.dlg.bottom + 0.5), 'Wi‑Fi action buttons remain visible within dialog: ' + JSON.stringify(compact));
+    await ev(c, `document.querySelector('[data-wifi-action="back"]').click()`);
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 2`, 'compact Wi-Fi list');
+    compact = await ev(c, `(() => {
+      const r = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height }; };
+      const dlg = r(document.querySelector('.wifi-dialog')), body = document.querySelector('#wifi-body'), layer = document.querySelector('#wifi-layer');
+      const actions = Array.from(document.querySelectorAll('.wifi-dialog button')).filter(el => !el.hidden && el.getClientRects().length).map(el => ({ name: el.id || el.dataset.wifiAction || el.dataset.ssid || el.textContent.trim(), ...r(el) }));
+      return { vw: innerWidth, vh: innerHeight, dlg, layer: { clientHeight: layer.clientHeight, scrollHeight: layer.scrollHeight }, body: { clientHeight: body.clientHeight, scrollHeight: body.scrollHeight }, actions };
+    })()`);
+    assert.ok(compact.dlg.left >= -0.5 && compact.dlg.right <= compact.vw + 0.5 && compact.dlg.top >= -0.5 && compact.dlg.bottom <= compact.vh + 0.5, 'English list dialog fits compact viewport: ' + JSON.stringify(compact));
+    assert.ok(compact.actions.length >= 3 && compact.actions.every(x => x.left >= compact.dlg.left && x.right <= compact.dlg.right + 0.5 && x.top >= compact.dlg.top && x.bottom <= compact.dlg.bottom + 0.5), 'compact list buttons stay inside dialog');
+    await switchLanguage(c, 'zh');
+    await pressKey(c, 'Escape', 'Escape', 27);
+    await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'final close restores page');
+    await c.send('Emulation.clearDeviceMetricsOverride');
   });
 
   await scenario('主窗口无边框：八个缩放方向均可交给宿主，标题栏和最大化状态保持正确', async open => {

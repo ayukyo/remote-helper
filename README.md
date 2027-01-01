@@ -29,15 +29,16 @@
 
 ## 快速开始
 
-当前版本 **1.25.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版为 RK3576 的 USB ADB 连接增加终端与文件工作台：复用现有界面，通过 ADB Shell/PTY 与 push/pull 互传普通文件，无需板端 SSH/SFTP 或安装新软件；支持可选整文件 SHA-256、暂存发布与取消清理。文件夹打包/解压暂未支持；Windows/Linux 共用同一界面，ADB 文件传输不应被当作加密的 SSH/SFTP 通道。
+当前版本 **1.26.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版为已保存的 RK3576 USB 连接增加简洁的「Wi‑Fi」向导：选择网络、输入密码（仅新网络需要）、自动连接并显示 IP 与 SSH 可达性；失败会尝试恢复原网络。无需先知道 RK 的 IP，密码只发送到 RK 设备、不保存到本机。上次版本的 ADB 终端与普通文件工作台保持不变；ADB 文件传输不是加密的 SSH/SFTP 通道。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。
 3. 未保存密码时，由原生远程桌面客户端提示输入。修改已有连接时，「仅保存」不会发起连接；只有点击「保存并连接」才会保存后连接。保存了密码的标准 RDP 连接在点击「连接」时会先尝试下面的锁屏自动解锁步骤；未保存密码的连接保持原生流程。
 4. RK 板卡选择 **「RK 远程桌面」**，填写 `adb devices` 显示的 ADB 序列号并保存。板端需启用 USB 调试、已授权当前电脑，并运行带 VNC 后端的 Weston；默认端口 `5900`。关闭预览会释放 ADB 转发。
-5. 需要时点「探索 USB 设备」，或对保存了 Ubuntu 凭据的连接执行只读「远程桌面体检」。
-6. 标准连接保存用户名和密码（或 SSH 私钥）后，卡片上的「SSH」可打开终端与文件互传工作台；它使用独立的 SSH 22 连接，不要求远程桌面正在运行。仅使用私钥时可把上方密码留空。RK 远程桌面卡片没有这个入口。
-7. 卡片上的信息按钮可查看只读设备信息；仅在你点击后查询，不会随在线状态探测或连接自动执行。
+5. RK 卡片上的 **「Wi‑Fi」** 用于通过 USB 配置网络：打开后查看当前网络或从列表选网；新网络输入一次密码并点「连接」，已保存网络直接点「连接」。成功后显示新的 IPv4，并自动检测 SSH（不是自动开启 SSH）；固定 IP 需要稍后修改对应的已保存连接。配网期间请保持 USB 连接且不要关闭窗口。
+6. 需要时点「探索 USB 设备」，或对保存了 Ubuntu 凭据的连接执行只读「远程桌面体检」。
+7. 标准连接保存用户名和密码（或 SSH 私钥）后，卡片上的「SSH」可打开终端与文件互传工作台；它使用独立的 SSH 22 连接，不要求远程桌面正在运行。仅使用私钥时可把上方密码留空。RK 远程桌面卡片没有这个入口。
+8. 卡片上的信息按钮可查看只读设备信息；仅在你点击后查询，不会随在线状态探测或连接自动执行。
 
 Linux 原生客户端使用 GTK 3 + WebKit2GTK + FreeRDP，从同一 Release 下载 `RemoteHelper-linux-x64.tar.gz`：
 
@@ -156,7 +157,7 @@ cd linux; python3 -m unittest discover -s tests -v; python3 tools/build_release.
 
 `npm run test:shots` 用生产前端重新生成文档截图：`tests/app-ui-smoke.mjs` 产出主工作台各状态，`tests/ssh-workspace-shot.mjs` 产出 SSH 工作台。截图使用隔离演示数据，不代表真实连接。
 
-本版本自动化：Windows 原生后台默认 **105** 项、显式真机测试另计；正式前端 **52** 项、共享核心 **8** 项、SSH 工作台真实截图脚本、三套早期原型、Linux 后端 **164** 项（其中可选真机会话用例默认跳过）；本轮没有在真实设备上以私钥新建会话，真实设备与界面人工验证单独记录在 [验证文档](docs/verification.md)。仅查看 EXE 成品并无需构建时不用安装上述开发依赖。
+本版本自动化：Windows 原生后台默认 **124** 项、显式真机测试另计；正式前端 **61** 项、共享核心 **8** 项、SSH 工作台截图交互脚本、三套早期原型、Linux 后端 **187** 项（其中可选真机会话用例默认跳过）。本版 Wi‑Fi 用例用 ADB/系统命令替身验证探测、密码校验、保存、DHCP、失败回滚、SSH 检测、凭据脱敏和界面状态；未做新的真实 RK 配网、原生 GTK 人工操作或 Orin USB SSH 验收，详见 [验证文档](docs/verification.md)。仅查看 EXE 成品并无需构建时不用安装上述开发依赖。
 
 推送到 `main` 会触发 [构建流程](.github/workflows/build.yml)：Linux 与 Windows 测试、发布前产物一致性检查、Linux 便携归档、Windows 单文件 EXE；全部通过后按两端一致版本号创建或更新 Release。Release 正文来自经过检查的 [发布说明](docs/release-notes.md)，不再内联在流水线中。每次发布必须同步 README、GitHub 仓库描述、Release 说明、截图与截图清单；规则见 [AGENTS.md](AGENTS.md)，检查器为 `scripts/release-gate.mjs`。请以通过测试的正式 Release 产物为准。
 

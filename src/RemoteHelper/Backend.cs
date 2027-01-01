@@ -87,7 +87,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.25.0";
+    public const string AppVersion = "1.26.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     public const string RdpScreenDefault = "default";
@@ -123,6 +123,7 @@ public sealed class Backend
 
     private readonly object _gate = new();
     private readonly object _prepareGate = new();
+    private readonly object _wifiGate = new();
     private readonly object _logGate = new();
     private readonly object _updateGate = new();
     private readonly string _token;
@@ -137,6 +138,7 @@ public sealed class Backend
     private readonly DeviceActions _deviceActions;
     private readonly SshWorkspaceManager _sshWorkspace;
     private readonly DeviceInfoCollector _deviceInfo;
+    private readonly AdbWifi _adbWifi;
     private readonly Func<CancellationToken, string> _releaseFeed;
     private string? _verifiedReleaseUrl;
     internal AdbVncConnector AdbVnc { get; }
@@ -173,7 +175,8 @@ public sealed class Backend
         SshWorkspaceManager? sshWorkspace = null,
         DeviceInfoCollector? deviceInfo = null,
         RdpDesktopWake? desktopWake = null,
-        ConnectionDiagnostics? diagnostics = null)
+        ConnectionDiagnostics? diagnostics = null,
+        AdbWifi? adbWifi = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -194,6 +197,7 @@ public sealed class Backend
         _deviceActions = deviceActions ?? new DeviceActions(DataDir, AdbVnc);
         _sshWorkspace = sshWorkspace ?? new SshWorkspaceManager(Log);
         _deviceInfo = deviceInfo ?? new DeviceInfoCollector(AdbVnc, Log);
+        _adbWifi = adbWifi ?? new AdbWifi(AdbVnc.WorkspaceAdbPath, Log);
         _usbDiscovery = usbDiscovery ?? new UsbDiscovery(AdbVnc, log: Log);
         _state = LoadState(seedPath);
     }
@@ -1452,6 +1456,61 @@ public sealed class Backend
             {
                 Log("DEVICE_INFO failed type=" + ex.GetType().Name);
                 return Error(500, "DEVICE_INFO_FAILED", "读取设备信息时发生内部错误，请稍后重试。");
+            }
+        }
+        // Wi-Fi 配置只走 RK 的 ADB 管理通道；扫描/关联/DHCP 可能耗时较久，
+        // 因此仅复制序列号后释放记录锁，并用独立的串行锁避免并发改写无线配置。
+        if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) &&
+            (path.EndsWith("/wifi-probe", StringComparison.Ordinal) || path.EndsWith("/wifi-connect", StringComparison.Ordinal)))
+        {
+            bool connect = path.EndsWith("/wifi-connect", StringComparison.Ordinal);
+            string suffix = connect ? "/wifi-connect" : "/wifi-probe";
+            string recordId = "";
+            string serial = "";
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+                const string prefix = "/api/records/";
+                recordId = Uri.UnescapeDataString(path[prefix.Length..^suffix.Length]);
+                if (recordId.Length == 0 || recordId.Contains('/')) return Error(404, "NOT_FOUND", "没有这个连接记录。");
+                Record? wifiRecord = Find(recordId);
+                if (wifiRecord is null) return Error(404, "NOT_FOUND", "没有这个连接记录。");
+                if (wifiRecord.Kind != AdbVncKind) return Error(409, "WIFI_ADB_ONLY", "通过 USB 配置 Wi‑Fi 仅适用于已保存的 RK ADB 连接。");
+                serial = wifiRecord.Host;
+            }
+            try
+            {
+                lock (_wifiGate)
+                {
+                    if (!connect)
+                    {
+                        WifiSnapshot snapshot = _adbWifi.Probe(serial);
+                        Log("WIFI probe succeeded record=" + recordId);
+                        return Json(200, snapshot);
+                    }
+                    string ssid;
+                    string password;
+                    using (JsonDocument wifiDoc = ParseBody(body))
+                    {
+                        ssid = GetString(wifiDoc.RootElement, "ssid", "");
+                        password = GetString(wifiDoc.RootElement, "password", "");
+                    }
+                    WifiSnapshot connected = _adbWifi.Connect(serial, ssid, password);
+                    password = "";
+                    Log("WIFI connect succeeded record=" + recordId);
+                    return Json(200, connected);
+                }
+            }
+            catch (WifiOperationException ex)
+            {
+                Log("WIFI " + (connect ? "connect" : "probe") + " failed record=" + recordId + " code=" + ex.Code);
+                return Error(ex.Status, ex.Code, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Log("WIFI " + (connect ? "connect" : "probe") + " failed record=" + recordId + " type=" + ex.GetType().Name);
+                return Error(500, "WIFI_FAILED", "Wi‑Fi 操作未完成，请稍后重试。");
             }
         }
         // 连接诊断仅探测 TCP/ADB 并读取本地历史；不进行 SSH 登录、不改设备。

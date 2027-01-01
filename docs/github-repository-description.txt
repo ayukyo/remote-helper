@@ -1,1 +1,1 @@
-Remote Helper v1.25.0 — Windows/Linux remote workbench: optional single-file SHA-256 verification, RDP sizes/full screen, encrypted credential backup, device overview, config migration, SSH/SFTP, Linux jump hosts/forwarding, RK3576 ADB/VNC, diagnostics, archives, Ubuntu prep.
+Remote Helper v1.26.0 — Windows/Linux remote workbench: RK3576 USB Wi-Fi setup with automatic IP and SSH checks, ADB terminal/files, SSH/SFTP, RDP display options, encrypted credential backup, config migration, device overview, diagnostics, archives.
