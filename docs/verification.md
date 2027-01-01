@@ -8,6 +8,7 @@
 - **Windows 自动化**：共享核心 `8/8`，正式生产前端 `Production UI smoke: 62/62 checks passed`，原生后台 `Native backend: 133 passed, 0 failed`。Windows 改为仅非空口令校验，已保存且匹配的网络走专用 `ConnectSavedNetwork`，激活已有 profile；新增原生测试覆盖免密激活、失败恢复与既有新网/口令/回滚契约。传输与设备命令均为替身，未发起真实 USB SSH。
 - **Linux 自动化**：Ubuntu 22.04 WSL 中运行 `python3 -m unittest discover -s linux/tests -v`，日志为 `Ran 217 tests OK (skipped=1)`；跳过项仍是需显式目标的可选默认真机会话。定向 `test_orin_wifi.py` 30 项通过。后端区分空口令的已保存激活与显式口令的新网流程；已保存网络可在本次扫描暂未出现时按 profile 激活；sudo 拒绝、缺 `nmcli` 与普通激活失败给出各自状态，其中前两者不错误地声称已切换或执行回滚。测试替身覆盖免密成功、失败恢复、sudo 拒绝不错误回滚、幂等及未保存网络必须输入口令。
 - **真实设备与发布边界**：仍没有真实 Orin 扫描/配网、原生 GTK 人工验收或已发布安装包端到端验收；自动恢复是有限等待下的尽力尝试。v1.27.0 实机网络检查限制继续适用，本版只确认自动化契约，不能据测试输出推断特定硬件/固件的 Wi‑Fi 状态。
+- **发布验证**：功能提交 `0a1533d136b65e701c2ac70dfbdf810dbcf360fe` 的 [build 流水线 53103091016](https://github.com/ayukyo/remote-helper/actions/runs/53103091016) 中 `linux` 与 `windows` 作业均通过；[Release v1.28.0](https://github.com/ayukyo/remote-helper/releases/tag/v1.28.0) 已发布（非草稿），正文、仓库描述、版本及两项平台资产通过包含 GitHub 远端状态的 49 项发布门禁。首次发布资产核实：`RemoteHelper.exe` 57,458,108 字节，SHA-256 `1c2296966fe0d9f6dbaf7e39a7e6e10f4dfc589fec9d14069921eff16c5a6256`；`RemoteHelper-linux-x64.tar.gz` 5,308,028 字节，SHA-256 `4966f15c10a4742bbf1db37ee96a00fa4b95cfcd6f53a6a09278d3d679abfccd`。归档本记录会触发同版本流水线，后续产物摘要以 Release 页面为准。
 
 ## 1.27.0 验证与边界（2027-01-01）
 
