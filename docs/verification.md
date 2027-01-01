@@ -7,6 +7,7 @@
 - **Windows 自动化**：共享核心 `8/8`，正式生产前端 `Production UI smoke: 61/61 checks passed`，原生后台默认 `124 passed, 0 failed`。新增原生用例覆盖命令输出解析、仅支持网络的筛选、密码字符与长度校验、WPA2 PBKDF2 标准向量、扫描和状态解析、SSH 监听与当前电脑 TCP 可达性区分、成功保存与启用、已有配置回滚、DHCP 失败清理、仅 ADB 记录可用、认证与宿主检查、日志和接口错误脱敏；API 与流程通过注入的 ADB 替身运行。前端用例覆盖从 RK 卡片进入、已连接摘要、展开/收起列表、已保存直连、新网密码页、错误回到密码页和双语关键文本，以及关闭后的焦点恢复。
 - **Linux 自动化**：在 Ubuntu 22.04 WSL 运行 `python3 -m unittest discover -s tests -v`，187 项运行、186 项通过、1 项需显式目标的可选真机会话默认跳过。Wi‑Fi 新用例使用 `AdbWifi` 命令替身覆盖探测、保存前后状态切换、连接与恢复、临时网络/配置清理、DHCP 状态与失败分支、SSH 地址解析、鉴权和脱敏；没有使用真实无线网卡或板端 wpa_supplicant。另保留此前 SSH/ADB 工作台回归。GTK/WebKit 新弹窗的人工视觉验收不在本轮通过范围内。
 - **真实设备与限制**：未用真实 RK3576 切换 Wi‑Fi，未抓取实际板端扫描输出、未验证特定固件的 wpa_supplicant/DHCP 组合；自动回滚为尽力尝试，恢复失败会提示，不能保证断电或外部网络异常时原网络必已恢复。仅列出满足筛选条件的 WPA/WPA2-PSK 网络，不处理隐藏 SSID、企业认证、WEP、开放网络或静态 IP；将新网络接入当前 SSH 会话时，旧 IP 会断开，客户端的 SSH 检查使用新 IPv4。测试通过仅说明软件契约和替身路径，不等同硬件配网已验收。
+- **发布验证**：功能提交 `1137f0cebc0fc7609059da26ba7ec2c45b04cd3a` 的 [build 流水线 53092510973](https://github.com/ayukyo/remote-helper/actions/runs/53092510973) 中 `linux` 与 `windows` 作业均通过；[Release v1.26.0](https://github.com/ayukyo/remote-helper/releases/tag/v1.26.0) 已发布（非草稿），正文、仓库描述、版本及两项平台资产通过包含 GitHub 远端状态的 49 项发布门禁。首次发布资产核实：`RemoteHelper.exe` 57,451,822 字节，SHA-256 `a68bcd4224a4e1fa133bcc09d97e886665b350f8a2811a46ccfcdb7388a0502c`；`RemoteHelper-linux-x64.tar.gz` 5,293,208 字节，SHA-256 `89da76234d55a2fd4786455e1a9dea74f367f9fbd09a7ba76b6da01597fe2c09`。归档本记录会触发同版本流水线，后续产物摘要以 Release 页面为准。
 
 ## 1.25.0 验证与边界（2026-12-31）
 
