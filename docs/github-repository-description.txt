@@ -1,1 +1,1 @@
-Remote Helper v1.27.0 — Windows/Linux remote workbench: Orin USB SSH and RK USB Wi-Fi setup with IP and SSH checks, ADB terminal/files, SSH/SFTP, RDP display options, encrypted credential backup, config migration, device overview, diagnostics, archives.
+Remote Helper v1.28.0 — Windows/Linux remote workbench: one-click saved Wi-Fi setup for Orin over USB SSH and RK over ADB, with IP/SSH checks, SFTP/ADB files, RDP options, encrypted backup, diagnostics and reviews.

@@ -29,7 +29,7 @@
 
 ## 快速开始
 
-当前版本 **1.27.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版让保存了用户名和密码的 Ubuntu RDP 连接也能使用同一个「Wi‑Fi」向导：经 NVIDIA USB 网卡（`192.168.55.1:22`）登录 Orin，沿用之前 RK 的选网、已保存网络直接连接、新网络只输一次密码的简洁流程。无需先知道 Orin 的局域网 IP；配网成功后显示新 IPv4，不改写已保存的连接地址，也不会在关闭后继续恢复网络。Wi‑Fi 密码只发送到设备、不保存到本机；ADB 文件传输仍不是加密的 SSH/SFTP 通道。
+当前版本 **1.28.0**。Windows 10/11 x64 交付为单个自包含 `RemoteHelper.exe`（内含 .NET 运行时与界面资源），无需安装、Node 或额外 .NET。它仍需系统 WebView2 Runtime、`mstsc.exe` 和当前用户凭据管理器；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。本版让保存了用户名和密码的 Ubuntu RDP 连接也能使用同一个「Wi‑Fi」向导：经 NVIDIA USB 网卡（`192.168.55.1:22`）登录 Orin，沿用之前 RK 的选网、已保存网络直接连接、新网络只输一次密码的简洁流程。1.28.0 修复已保存网络被后端误要求密码的问题，点「连接」即可激活，无需新增步骤。无需先知道 Orin 的局域网 IP；配网成功后显示新 IPv4，不改写已保存的连接地址，也不会在关闭后继续恢复网络。Wi‑Fi 密码只发送到设备、不保存到本机；ADB 文件传输仍不是加密的 SSH/SFTP 通道。
 
 1. 从 [Releases](https://github.com/ayukyo/remote-helper/releases/latest) 下载 `RemoteHelper.exe` 放到本地可信文件夹后双击；从源码构建时 EXE 位于 `dist\RemoteHelper.exe`。
 2. 首次启动载入无密码示例。点击「新增连接」保存地址、用户名和可选密码；已有记录可直接点卡片「连接」。

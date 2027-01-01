@@ -2,7 +2,7 @@
 
 Linux 版与 Windows 版共用工作台界面、地址解析和后端 JSON 契约，但直接使用系统 **GTK 3 + WebKit2GTK + FreeRDP**，不是把 Windows EXE 放进兼容层。它有自己的本机记录格式，不能直接读取 Windows 的 DPAPI 记录，也不会改动 Windows 数据。
 
-> 当前 Linux 客户端版本为 1.27.0，与 Windows 共用默认简体中文、可即时切换的 English 界面。已保存用户名和密码的 Ubuntu RDP 连接也可点「Wi‑Fi」，通过 NVIDIA USB 网关 `192.168.55.1:22` 登录 Orin，使用设备已有的 NetworkManager/`nmcli` 选网、输入一次密码并等待 DHCP。沿用 RK 的单一弹窗和简洁流程：已保存网络直接连接，成功后显示新 IPv4 并检查 SSH 端口与 TCP 可达性；失败尝试恢复原网络。Linux 需安装 `python3-paramiko`，设备账号需有 sudo 权限；Wi‑Fi 密码及登录密码不保存为新记录、不写日志或命令行参数，连接期间弹窗不可关闭，也不改写已保存的连接地址。Windows 与 Linux 分别有原生实现和自动化替身回归；未用真实 Orin 设备执行配网、未人工验收 GTK 弹窗，也不能保证所有 NetworkManager/Ubuntu 固件都支持同样的自动恢复。
+> 当前 Linux 客户端版本为 1.28.0，与 Windows 共用默认简体中文、可即时切换的 English 界面。已保存用户名和密码的 Ubuntu RDP 连接也可点「Wi‑Fi」，通过 NVIDIA USB 网关 `192.168.55.1:22` 登录 Orin，使用设备已有的 NetworkManager/`nmcli` 选网、输入一次密码并等待 DHCP。沿用 RK 的单一弹窗和简洁流程：已保存网络直接连接，本版修复了后端误要求密码导致一键连接失败的问题；成功后显示新 IPv4 并检查 SSH 端口与 TCP 可达性；失败尝试恢复原网络。Linux 需安装 `python3-paramiko`，设备账号需有 sudo 权限；Wi‑Fi 密码及登录密码不保存为新记录、不写日志或命令行参数，连接期间弹窗不可关闭，也不改写已保存的连接地址。Windows 与 Linux 分别有原生实现和自动化替身回归；未用真实 Orin 设备执行配网、未人工验收 GTK 弹窗，也不能保证所有 NetworkManager/Ubuntu 固件都支持同样的自动恢复。
 
 > 1.25.0 为 RK 连接的 USB ADB 工作台新增终端与普通文件上传下载：Linux 原生客户端调用系统 ADB，通过 `adb shell`、`adb push`、`adb pull` 与远端 `sha256sum` 工作，不需要设备运行 SSH/SFTP；支持可选整文件校验、暂存发布和取消清理。压缩/解压与文件夹打包未开放，ADB 通道不提供 SSH 加密。Windows 与 Linux 共用界面，真机证据分别见验证记录。
 ## 运行条件

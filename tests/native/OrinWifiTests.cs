@@ -29,6 +29,8 @@ internal static class OrinWifiTests
         public bool RestoreFails;
         public bool NoIpAfterConnect;
         public bool NoAssociationAfterConnect;
+        public bool SavedActivationFails;
+        public readonly HashSet<string> Unsaved = new(StringComparer.Ordinal);
         public readonly List<(string Ssid, int Quality, string Security)> Networks = new()
         {
             ("Home", 72, "WPA2"),
@@ -61,6 +63,7 @@ internal static class OrinWifiTests
             var connections = new System.Text.StringBuilder();
             foreach (string name in Networks.Select(n => n.Ssid).Distinct())
             {
+                if (Unsaved.Contains(name)) continue;
                 bool active = connected && name == Ssid;
                 connections.Append(Escape(name)).Append(":802-11-wireless:").Append(active ? "yes" : "no").Append('\n');
             }
@@ -103,6 +106,23 @@ internal static class OrinWifiTests
             State = "connected";
             Ssid = profile;
             Ip = "192.168.50.77";
+        }
+
+        public void ConnectSavedNetwork(string username, string password, string profile)
+        {
+            Events.Add("activate-saved:" + profile);
+            LastUsername = username;
+            LastPassword = password;
+            if (SavedActivationFails)
+            {
+                State = "disconnected";
+                Ssid = "";
+                Ip = "";
+                throw new WifiOperationException("ORIN_WIFI_FAILED", "模拟已保存网络连接失败。", 502);
+            }
+            State = "connected";
+            Ssid = profile;
+            Ip = "192.168.50.88";
         }
     }
 
@@ -201,12 +221,37 @@ internal static class OrinWifiTests
         run("Orin Wi‑Fi：已连接目标网络幂等成功，无地址时不重复写入", () =>
         {
             var fake = new FakeOrinTransport { State = "connected", Ssid = Target, Ip = "192.168.50.66" };
-            WifiSnapshot same = NewWifi(fake).Connect("orbbec", LoginPassword, Target, WifiPassword);
+            WifiSnapshot same = NewWifi(fake).Connect("orbbec", LoginPassword, Target, "");
             Assert(!same.changed && same.ssid == Target && same.ipv4 == "192.168.50.66", "同网络同地址直接返回当前状态");
             Assert(fake.Events.SequenceEqual(new[] { "read" }), "幂等成功不重配网络");
             var noIp = new FakeOrinTransport { State = "connected", Ssid = Target, Ip = "" };
             WifiOperationException ex = Fails(() => NewWifi(noIp).Connect("orbbec", LoginPassword, Target, WifiPassword));
             Assert(ex.Code == "ORIN_WIFI_DHCP_FAILED" && ex.Status == 502 && noIp.Events.SequenceEqual(new[] { "read" }), "已关联但无 IP 明确报 DHCP，不能假成功或重配");
+        });
+
+        run("Orin Wi‑Fi：已保存网络免重输口令，失败尝试恢复原网络", () =>
+        {
+            var saved = new FakeOrinTransport();
+            WifiSnapshot direct = NewWifi(saved).Connect("orbbec", LoginPassword, Target, "");
+            Assert(direct.changed && direct.ssid == Target && direct.ipv4 == "192.168.50.88", "已保存网络无需口令即可连接并等待地址");
+            Assert(saved.Events.Contains("activate-saved:" + Target) &&
+                   !saved.Events.Any(e => e.StartsWith("connect:", StringComparison.Ordinal)), "改走激活已保存配置，不要求或重写口令");
+            Assert(saved.LastPassphrase == "" && saved.LastPassword == LoginPassword, "只使用已保存的 USB 登录凭据");
+
+            var savedFailure = new FakeOrinTransport
+            {
+                State = "connected", Ssid = "Home", Ip = "192.168.50.77", SavedActivationFails = true,
+            };
+            WifiOperationException ex = Fails(() => NewWifi(savedFailure).Connect("orbbec", LoginPassword, Target, ""));
+            Assert(ex.Code == "ORIN_WIFI_FAILED" && ex.Message.EndsWith("已尝试恢复原网络。", StringComparison.Ordinal), "保存配置激活失败保留原因并尝试恢复");
+            Assert(savedFailure.Events.Contains("activate-saved:" + Target) && savedFailure.Events.Last() == "restore:Home" &&
+                   savedFailure.Ssid == "Home", "激活已保存网络失败后恢复先前活动配置");
+
+            var unsaved = new FakeOrinTransport();
+            unsaved.Unsaved.Add("Guest");
+            WifiOperationException missing = Fails(() => NewWifi(unsaved).Connect("orbbec", LoginPassword, "Guest", ""));
+            Assert(missing.Code == "ORIN_WIFI_PASSWORD_INVALID" && missing.Status == 400 &&
+                   unsaved.Events.SequenceEqual(new[] { "read" }), "未保存网络仍必须提供口令且不写入");
         });
 
         run("Orin Wi‑Fi：缺失网络、不支持的加密或无效输入均不写入", () =>

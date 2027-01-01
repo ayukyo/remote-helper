@@ -767,7 +767,9 @@ class OrinWifi:
 
     def connect(self, username: str, password: str, wifi_ssid: str, wifi_password: str) -> dict[str, Any]:
         validate_ssid(wifi_ssid)
-        validate_psk(wifi_password)
+        # 已保存/已连接的网络可直接激活；只有新网络或改密码才要求口令。
+        if wifi_password not in ("", None):
+            validate_psk(wifi_password)
         with self._lock:
             session = self._open(username, password)
             try:
@@ -785,8 +787,10 @@ class OrinWifi:
         ipv4 = self._read_ipv4(session, iface) if connected else ""
         active_ssid = self._active_ssid(rows, profiles, device["active_profile"]) if connected else ""
         targets = [row for row in rows if row["ssid"] == ssid]
+        saved_ssids = {profile["ssid"] for profile in profiles if profile.get("ssid")}
+        saved_target = ssid in saved_ssids
         idempotent = connected and active_ssid == ssid and bool(ipv4)
-        if not targets and not idempotent:
+        if not targets and not idempotent and not saved_target:
             raise OrinWifiError(400, "ORIN_WIFI_INVALID_NETWORK", "未找到该无线网络，请重新扫描后重试。")
         if targets:
             strongest = max(targets, key=lambda row: row["dbm"])
@@ -796,6 +800,9 @@ class OrinWifi:
         if idempotent:
             return self._build_snapshot(session, device, profiles, rows, ipv4,
                                         active_ssid, connected, changed=False)
+        saved_activation = wifi_password in ("", None)
+        if saved_activation and not saved_target:
+            raise OrinWifiError(400, "ORIN_WIFI_PASSWORD_REQUIRED", "请输入 Wi‑Fi 密码。")
 
         original_profile = device["active_profile"] if connected else ""
         profile_names = {profile["name"] for profile in profiles}
@@ -805,24 +812,51 @@ class OrinWifi:
         channel: Any = None
         attempted = False
         try:
-            channel = session.invoke_shell()
-            channel.settimeout(_SHELL_CHANNEL_TIMEOUT)
-            rc, _output = self._interact(channel, "stty -echo", 8.0)
-            if rc != 0:
-                raise OrinWifiError(502, "ORIN_WIFI_FAILED",
-                                    "无法为远端凭据输入关闭终端回显，已停止 Wi‑Fi 配置。")
-            attempted = True
-            command = ("sudo -S -p '" + _SUDO_PROMPT + " ' env LC_ALL=C nmcli --ask "
-                       "device wifi connect " + shlex.quote(ssid))
-            rc, output = self._interact(channel, command, self.command_timeout,
-                                        sudo_secret=password, wifi_secret=wifi_password)
-            if rc != 0:
-                failure = self._classify_connect_failure(rc, output)
+            if saved_activation:
+                target_profile = next((profile for profile in profiles if profile["ssid"] == ssid), None)
+                if target_profile is None:
+                    raise OrinWifiError(400, "ORIN_WIFI_PASSWORD_REQUIRED", "请输入 Wi‑Fi 密码。")
+                attempted = True
+                rc, output, error = self._exec(
+                    session,
+                    "sudo -S -p '' env LC_ALL=C nmcli connection up id " + shlex.quote(target_profile["name"]),
+                    timeout=self.command_timeout, input_text=password + "\n")
+                if rc != 0:
+                    if _is_sudo_denied(rc, output + "\n" + error):
+                        attempted = False
+                        failure = OrinWifiError(409, "ORIN_WIFI_SUDO_DENIED",
+                                                "无法取得设备的管理员权限（sudo）。请检查该用户的 sudo 权限和已保存密码。")
+                    elif rc == 127 or "nmcli: not found" in error.lower() or "nmcli: command not found" in error.lower():
+                        attempted = False
+                        failure = OrinWifiError(409, "ORIN_WIFI_UNSUPPORTED",
+                                                "设备缺少 NetworkManager 工具（nmcli），暂时无法配置 Wi‑Fi。")
+                    else:
+                        failure = OrinWifiError(502, "ORIN_WIFI_FAILED",
+                                                "无法连接已保存的 Wi‑Fi，请检查信号，或重新选择并输入密码。")
+                else:
+                    device1, profiles1, rows1, ipv41, active1 = self._wait_connected(
+                        session, password, ssid, time.monotonic() + self.connect_wait)
+                    result = self._build_snapshot(session, device1, profiles1, rows1, ipv41,
+                                                  active1, True, changed=True)
             else:
-                device1, profiles1, rows1, ipv41, active1 = self._wait_connected(
-                    session, password, ssid, time.monotonic() + self.connect_wait)
-                result = self._build_snapshot(session, device1, profiles1, rows1, ipv41,
-                                              active1, True, changed=True)
+                channel = session.invoke_shell()
+                channel.settimeout(_SHELL_CHANNEL_TIMEOUT)
+                rc, _output = self._interact(channel, "stty -echo", 8.0)
+                if rc != 0:
+                    raise OrinWifiError(502, "ORIN_WIFI_FAILED",
+                                        "无法为远端凭据输入关闭终端回显，已停止 Wi‑Fi 配置。")
+                attempted = True
+                command = ("sudo -S -p '" + _SUDO_PROMPT + " ' env LC_ALL=C nmcli --ask "
+                           "device wifi connect " + shlex.quote(ssid))
+                rc, output = self._interact(channel, command, self.command_timeout,
+                                            sudo_secret=password, wifi_secret=wifi_password)
+                if rc != 0:
+                    failure = self._classify_connect_failure(rc, output)
+                else:
+                    device1, profiles1, rows1, ipv41, active1 = self._wait_connected(
+                        session, password, ssid, time.monotonic() + self.connect_wait)
+                    result = self._build_snapshot(session, device1, profiles1, rows1, ipv41,
+                                                  active1, True, changed=True)
         except OrinWifiError as exc:
             failure = exc
         finally:

@@ -80,6 +80,10 @@ internal static class Program
     {
         string probeSerial = Environment.GetEnvironmentVariable("REMOTE_HELPER_ADB_PROBE_SERIAL") ?? "";
         if (probeSerial.Length > 0) return AdbWorkspaceProbe.RunAsync(probeSerial, Environment.GetEnvironmentVariable("REMOTE_HELPER_ADB_PROBE_ADB") ?? "").GetAwaiter().GetResult();
+        string wifiProbeSerial = Environment.GetEnvironmentVariable("REMOTE_HELPER_WIFI_PROBE_SERIAL") ?? "";
+        if (wifiProbeSerial.Length > 0) return AdbWifiProbe.Run(wifiProbeSerial, Environment.GetEnvironmentVariable("REMOTE_HELPER_WIFI_PROBE_ADB") ?? "");
+        string orinRecord = Environment.GetEnvironmentVariable("REMOTE_HELPER_ORIN_WIFI_PROBE_RECORD") ?? "";
+        if (orinRecord.Length > 0) return OrinWifiProbe.Run(orinRecord, Environment.GetEnvironmentVariable("REMOTE_HELPER_ORIN_WIFI_PROBE_HOST") ?? "");
         Console.WriteLine("== Native backend: vault, DPAPI, records, credential lifecycle ==");
         Run("初始窗口是主显示屏的 2/3，最小尺寸不会撑大默认窗口", () =>
         {

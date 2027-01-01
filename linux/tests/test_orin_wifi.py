@@ -220,13 +220,23 @@ class FakeSession:
         if command.startswith("sudo -S -p '' env LC_ALL=C nmcli connection up id "):
             if input_text != SSH_PASSWORD + "\n":
                 return 1, "", "sudo: Sorry, try again.\n"
+            if gateway.sudo_connect_denied:
+                return 1, "", "sudo: Sorry, try again."
             profile_name = shlex.split(command)[-1]
             gateway.rollback_calls.append(profile_name)
+            gateway.activation_calls.append(profile_name)
             if gateway.restore_fail:
                 return 4, "", "Error: Connection activation failed.\n"
             profile = next((p for p in gateway.saved_profiles if p["name"] == profile_name), None)
             if profile is None:
                 return 10, "", "Error: unknown connection\n"
+            if profile["ssid"] == gateway.saved_fail_ssid:
+                gateway.device_state = "disconnected"
+                gateway.active_profile = ""
+                gateway.ipv4 = ""
+                for row in gateway.scan:
+                    row["in_use"] = ""
+                return 4, "", "Error: Connection activation failed.\\n"
             gateway.device_state = "connected"
             gateway.active_profile = profile_name
             gateway.ipv4 = gateway.home_ipv4
@@ -278,6 +288,9 @@ class FakeGateway:
         self.exec_commands: list[tuple[str, str | None]] = []
         self.connect_commands: list[str] = []
         self.rollback_calls: list[str] = []
+        self.activation_calls: list[str] = []
+        self.saved_fail_ssid = ""
+        self.sudo_connect_denied = False
         self.pty_lines: list[str] = []
         self.ss_output = (
             "State Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
@@ -657,7 +670,7 @@ class OrinWifiBackendTests(unittest.TestCase):
 
     def test_same_ssid_with_lan_ipv4_is_idempotent(self):
         status, data = request(self.backend, "POST", f"/api/records/{self.record_id}/orin-wifi-connect",
-                               {"ssid": "HomeNet", "password": WIFI_PASSWORD})
+                               {"ssid": "HomeNet", "password": ""})
         self.assertEqual(status, 200, data)
         self.assertEqual((data["changed"], data["ssid"], data["ipv4"], data["state"]),
                          (False, "HomeNet", "10.0.0.25", "COMPLETED"))
@@ -665,6 +678,48 @@ class OrinWifiBackendTests(unittest.TestCase):
         self.assertEqual(self.gateway.connect_commands, [])
         self.assertEqual(self.gateway.rollback_calls, [])
         self.assertEqual(self.probes, [("10.0.0.25", 22)])
+
+    def test_saved_network_activates_without_passphrase(self):
+        status, data = request(self.backend, "POST", f"/api/records/{self.record_id}/orin-wifi-connect",
+                               {"ssid": "Spare", "password": ""})
+        self.assertEqual(status, 200, data)
+        self.assertEqual((data["changed"], data["ssid"], data["state"]), (True, "Spare", "COMPLETED"))
+        self.assertEqual(self.gateway.gateway_connects, 1)
+        self.assertEqual(self.gateway.connect_commands, [])
+        self.assertEqual(self.gateway.activation_calls, ["Spare"])
+        self.assertEqual(self.gateway.rollback_calls, ["Spare"])
+        self.assertEqual(self.gateway.pty_lines, [])
+        commands = [command for command, _stdin in self.gateway.exec_commands]
+        activation = [command for command in commands if "nmcli connection up id Spare" in command]
+        self.assertEqual(len(activation), 1)
+        self.assertTrue(all(SSH_PASSWORD not in command and WIFI_PASSWORD not in command
+                            for command in commands))
+        log_text = self.backend.log_path.read_text(encoding="utf-8")
+        self.assertNotIn(SSH_PASSWORD, json.dumps(data, ensure_ascii=False) + log_text)
+        self.assertNotIn(WIFI_PASSWORD, json.dumps(data, ensure_ascii=False) + log_text)
+
+    def test_saved_network_failure_restores_previous_profile(self):
+        self.gateway.saved_fail_ssid = "Spare"
+        status, data = request(self.backend, "POST", f"/api/records/{self.record_id}/orin-wifi-connect",
+                               {"ssid": "Spare", "password": ""})
+        self.assertEqual((status, data["error"]["code"]), (502, "ORIN_WIFI_FAILED"))
+        self.assertIn("无法连接已保存的 Wi‑Fi", data["error"]["message"])
+        self.assertIn("已恢复原 Wi‑Fi 配置", data["error"]["message"])
+        self.assertEqual(self.gateway.activation_calls, ["Spare", "HomeNet"])
+        self.assertEqual((self.gateway.device_state, self.gateway.active_profile, self.gateway.ipv4),
+                         ("connected", "HomeNet", "10.0.0.25"))
+        self.assertEqual(self.gateway.connect_commands, [])
+        self.assertNotIn(SSH_PASSWORD, json.dumps(data, ensure_ascii=False))
+
+    def test_saved_network_sudo_denied_does_not_rollback(self):
+        self.gateway.sudo_connect_denied = True
+        status, data = request(self.backend, "POST", f"/api/records/{self.record_id}/orin-wifi-connect",
+                               {"ssid": "Spare", "password": ""})
+        self.assertEqual((status, data["error"]["code"]), (409, "ORIN_WIFI_SUDO_DENIED"))
+        self.assertEqual((self.gateway.device_state, self.gateway.active_profile),
+                         ("connected", "HomeNet"))
+        self.assertEqual(self.gateway.rollback_calls, [])
+        self.assertEqual(self.gateway.connect_commands, [])
 
     def test_password_and_network_validation_before_write(self):
         cases = [
@@ -684,7 +739,10 @@ class OrinWifiBackendTests(unittest.TestCase):
                 status, data = request(self.backend, "POST", f"/api/records/{self.record_id}/orin-wifi-connect", body)
                 self.assertEqual((status, data["error"]["code"]), (status_expected, code))
                 self.assertNotIn(WIFI_PASSWORD, json.dumps(data, ensure_ascii=False))
-        self.assertEqual(self.gateway.gateway_connects, 0)
+        # 新网络的空口令只有在读取目标是否已保存之后才能确定，期间不执行任何写入。
+        self.assertEqual(self.gateway.gateway_connects, 2)
+        self.assertEqual(self.gateway.activation_calls, [])
+        self.assertEqual(self.gateway.rollback_calls, [])
         self.assertEqual(self.gateway.connect_commands, [])
 
     def test_connect_rejects_unsupported_security_and_unknown_ssid(self):

@@ -2,6 +2,13 @@
 
 本文保存从 README 移出的环境、回归日期与验证边界。新功能或用例通过不等于所有设备、固件与人工交互均已验收。
 
+## 1.28.0 验证与边界（2027-01-01）
+
+- **修复范围**：v1.27.0 的 Orin 弹窗对已保存网络发送空 Wi‑Fi 密码以实现一键连接，但 Windows 的 `OrinWifi.Connect` 与 Linux 的 `OrinWifi.connect` 首步无条件校验口令，导致界面正确行为被后端拒绝。本版只修复此契约与相关错误路径；生产前端没有新增页面、表单或步骤，正式前端回归用于确认既有保存网络一键请求和弹窗行为未被破坏。
+- **Windows 自动化**：共享核心 `8/8`，正式生产前端 `Production UI smoke: 62/62 checks passed`，原生后台 `Native backend: 133 passed, 0 failed`。Windows 改为仅非空口令校验，已保存且匹配的网络走专用 `ConnectSavedNetwork`，激活已有 profile；新增原生测试覆盖免密激活、失败恢复与既有新网/口令/回滚契约。传输与设备命令均为替身，未发起真实 USB SSH。
+- **Linux 自动化**：Ubuntu 22.04 WSL 中运行 `python3 -m unittest discover -s linux/tests -v`，日志为 `Ran 217 tests OK (skipped=1)`；跳过项仍是需显式目标的可选默认真机会话。定向 `test_orin_wifi.py` 30 项通过。后端区分空口令的已保存激活与显式口令的新网流程；已保存网络可在本次扫描暂未出现时按 profile 激活；sudo 拒绝、缺 `nmcli` 与普通激活失败给出各自状态，其中前两者不错误地声称已切换或执行回滚。测试替身覆盖免密成功、失败恢复、sudo 拒绝不错误回滚、幂等及未保存网络必须输入口令。
+- **真实设备与发布边界**：仍没有真实 Orin 扫描/配网、原生 GTK 人工验收或已发布安装包端到端验收；自动恢复是有限等待下的尽力尝试。v1.27.0 实机网络检查限制继续适用，本版只确认自动化契约，不能据测试输出推断特定硬件/固件的 Wi‑Fi 状态。
+
 ## 1.27.0 验证与边界（2027-01-01）
 
 - **Windows 自动化**：共享核心 `8/8`，正式生产前端 `Production UI smoke: 62/62 checks passed`，原生后台默认 `Native backend: 132 passed, 0 failed`。新增 `OrinWifiTests` 覆盖 `nmcli`/地址输出解析、接口选择、只支持网络的筛选、SSID/密码校验、成功切换后等待 IPv4、同网幂等、无地址失败、关联/DHCP 失败回滚、恢复失败或原网络未知的提示、sudo/保存失败和串行；隔离 API 测试核对只有保存完整 RDP 凭据的记录可用，响应与日志不含密码。SSH 与远端系统命令均以替身执行，未发起真实 USB SSH。

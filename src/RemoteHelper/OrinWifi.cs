@@ -26,6 +26,7 @@ internal interface IOrinWifiTransport
 {
     OrinWifiRemote Read(string username, string password);
     void ConnectNetwork(string username, string password, string ssid, string passphrase);
+    void ConnectSavedNetwork(string username, string password, string profile);
     void RestoreNetwork(string username, string password, string profile);
 }
 
@@ -89,6 +90,24 @@ internal sealed class OrinWifiSshTransport : IOrinWifiTransport
             ShellResult restored = RunShell(shell, "sudo -n nmcli connection up id " + Quote(profile), 45000);
             if (restored.ExitCode != 0)
                 throw new WifiOperationException("ORIN_WIFI_RESTORE_FAILED", "尝试恢复原 Wi‑Fi 配置没有成功。", 502);
+        }
+        catch (WifiOperationException) { throw; }
+        catch (Exception ex) { throw TransportFailure(ex, true); }
+    }
+
+    public void ConnectSavedNetwork(string username, string password, string profile)
+    {
+        try
+        {
+            using SshClient client = Open(username, password);
+            using ShellStream shell = client.CreateShellStream("dumb", 120, 40, 800, 600, 4096);
+            RunShell(shell, "stty -echo", 5000);
+            ShellResult auth = RunShell(shell, "sudo -S -p '' -v", 15000, passwordAfterDelay: password);
+            if (auth.ExitCode != 0)
+                throw new WifiOperationException("ORIN_WIFI_SUDO_DENIED", "设备没有接受 sudo 认证，请检查这台连接保存的用户名和密码。", 403);
+            ShellResult connected = RunShell(shell, "sudo -n nmcli --wait 30 connection up id " + Quote(profile), 45000);
+            if (connected.ExitCode != 0)
+                throw new WifiOperationException("ORIN_WIFI_FAILED", "无法连接已保存的 Wi‑Fi，请检查信号，或重新选择并输入密码。", 502);
         }
         catch (WifiOperationException) { throw; }
         catch (Exception ex) { throw TransportFailure(ex, true); }
@@ -241,7 +260,8 @@ internal sealed class OrinWifi
     public WifiSnapshot Connect(string username, string password, string ssid, string passphrase)
     {
         ValidateSsid(ssid);
-        ValidatePassphrase(passphrase);
+        passphrase ??= "";
+        if (passphrase.Length > 0) ValidatePassphrase(passphrase);
         OrinWifiRemote initialRemote = _transport.Read(username, password);
         OrinWifiView before = ParseRemote(initialRemote);
         WifiNetwork? selected = before.Networks.FirstOrDefault(item => string.Equals(item.ssid, ssid, StringComparison.Ordinal));
@@ -255,12 +275,17 @@ internal sealed class OrinWifi
             if (before.Ipv4.Length > 0) return BuildSnapshot(before, initialRemote, false);
             throw new WifiOperationException("ORIN_WIFI_DHCP_FAILED", "已连接该 Wi‑Fi，但尚未获取到 IP 地址。请检查路由器 DHCP 后重试。", 502);
         }
+        if (passphrase.Length == 0 && !selected.saved)
+            throw new WifiOperationException("ORIN_WIFI_PASSWORD_INVALID", "请输入这个 Wi‑Fi 的密码。", 400);
 
         bool attempted = false;
         try
         {
             attempted = true;
-            _transport.ConnectNetwork(username, password, ssid, passphrase);
+            if (passphrase.Length == 0)
+                _transport.ConnectSavedNetwork(username, password, ssid);
+            else
+                _transport.ConnectNetwork(username, password, ssid, passphrase);
             var elapsed = Stopwatch.StartNew();
             while (true)
             {
