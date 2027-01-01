@@ -193,7 +193,7 @@
   const lanLookup = { candidate: null, busy: false, error: '', username: '' };
   const report = { open: false, loading: false, exporting: false, record: null, mode: 'inspect', generation: 0, overview: null, layer: $('report-layer'), title: $('report-title'), body: $('report-body'), sub: $('report-sub'), close: $('report-close'), closeX: $('report-close-x'), retry: $('report-retry'), retryLabel: $('report-retry-label'), exportBtn: $('report-export') };
   // Wi-Fi 密码只存在于当前表单输入框和一次后台请求中，不进入记录或持久化。
-  const wifi = { open: false, record: null, phase: 'loading', snapshot: null, selected: '', error: '', connecting: false, connectedNow: false, showList: false, generation: 0 };
+  const wifi = { open: false, record: null, kind: 'rk', phase: 'loading', snapshot: null, selected: '', error: '', connecting: false, connectedNow: false, showList: false, generation: 0 };
   // 在线状态只做低频只读探测；首次结果返回前不把任何设备误标为离线。
   const STATUS_INTERVAL_MS = 60000;
   const presence = { byId: Object.create(null), timer: null, busy: false, attempted: false, lastAttemptAt: 0 };
@@ -332,6 +332,14 @@
   }
 
   // ── 卡片 ─────────────────────────────────────────────
+  // RK 走 ADB；已保存登录凭据的 RDP 记录可走 Orin 的 NVIDIA USB SSH。
+  // 后者复用同一个配网弹窗，避免为两块板维护两套操作步骤。
+  function wifiKind(record) {
+    if (!record) return '';
+    if (isVncRecord(record)) return 'rk';
+    if ((record.kind || 'rdp') === 'rdp' && record.hasPassword && !!record.username) return 'orin';
+    return '';
+  }
   function cardHtml(r, entering) {
     const c = RH.hueIndex(r) % 6;
     const isVnc = isVncRecord(r);
@@ -355,7 +363,7 @@
           '<button type="button" class="icon-btn" data-action="info" data-id="' + esc(r.id) + '" title="设备信息" aria-label="设备信息 ' + esc(r.alias) + '"' + (r.id === state.infoId ? ' disabled' : '') + '>' + (r.id === state.infoId ? '<span class="spin"></span>' : icon('info', 14)) + '</button>' +
           '<button type="button" class="icon-btn' + (r.pinned ? ' on' : '') + '" data-action="pin" data-id="' + esc(r.id) + '" title="' + (r.pinned ? '取消置顶' : '置顶') + '" aria-label="' + (r.pinned ? '取消置顶 ' : '置顶 ') + esc(r.alias) + '" aria-pressed="' + (r.pinned ? 'true' : 'false') + '">' + icon('pin', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="diagnose" data-id="' + esc(r.id) + '" title="连接诊断" aria-label="连接诊断 ' + esc(r.alias) + '"' + (r.id === state.diagnosingId ? ' disabled' : '') + '>' + (r.id === state.diagnosingId ? '<span class="spin"></span>' : icon('report', 14)) + '</button>' +
-          (isVnc ? '<button type="button" class="icon-btn" data-action="wifi" data-id="' + esc(r.id) + '" title="Wi‑Fi 设置" aria-label="Wi‑Fi 设置 ' + esc(r.alias) + '">' + icon('wifi', 14) + '</button>' : '') +
+          (wifiKind(r) ? '<button type="button" class="icon-btn" data-action="wifi" data-id="' + esc(r.id) + '" title="Wi‑Fi 设置" aria-label="Wi‑Fi 设置 ' + esc(r.alias) + '">' + icon('wifi', 14) + '</button>' : '') +
           (isVnc ? '' : '<button type="button" class="icon-btn" data-action="inspect" data-id="' + esc(r.id) + '" title="远程桌面体检" aria-label="远程桌面体检 ' + esc(r.alias) + '"' + (r.id === state.inspectingId ? ' disabled' : '') + '>' + (r.id === state.inspectingId ? '<span class="spin"></span>' : icon('activity', 14)) + '</button>') +
           '<button type="button" class="icon-btn" data-action="copy" data-id="' + esc(r.id) + '" title="复制地址" aria-label="复制地址 ' + esc(r.host) + '">' + icon('copy', 14) + '</button>' +
           '<button type="button" class="icon-btn" data-action="edit" data-id="' + esc(r.id) + '" title="编辑" aria-label="编辑 ' + esc(r.alias) + '">' + icon('edit', 14) + '</button>' +
@@ -1248,7 +1256,8 @@
     if (action === 'delete') deleteRecord(id);
   }
 
-  // ── RK USB 引导 Wi-Fi：探测 → 选网 →（未保存时）输密码 → 自动获取 IP ──
+  // ── USB 引导 Wi-Fi：RK 经 ADB，Orin RDP 经 NVIDIA USB SSH ──
+  // 两种通道共用「选网 →（未保存时）输密码 → 获取 IP」的简单流程。
   function wifiErrorText(code, fallback) {
     const messages = {
       WIFI_ADB_ONLY: '通过 USB 配置 Wi‑Fi 仅适用于已保存的 RK ADB 连接。',
@@ -1265,7 +1274,21 @@
       WIFI_SCAN_FAILED: '暂时无法扫描附近的 Wi‑Fi，请稍后重试。',
       WIFI_SAVE_FAILED: '已恢复原网络，但设备无法保存 Wi‑Fi 配置。请稍后重试。',
       WIFI_DHCP_FAILED: '已恢复原网络，但新网络没有分配到 IP 地址。请检查路由器 DHCP 后重试。',
-      WIFI_FAILED: '连接未成功，已恢复原网络。请稍后重试。'
+      WIFI_FAILED: '连接未成功，已恢复原网络。请稍后重试。',
+      ORIN_WIFI_RDP_ONLY: '通过 NVIDIA USB 配置 Wi‑Fi 仅适用于已保存的 Orin RDP 连接。',
+      ORIN_WIFI_LOGIN_UNAVAILABLE: '无法读取已保存的登录凭据，请编辑这台连接并重新保存密码后再试。',
+      ORIN_WIFI_LOGIN_FAILED: 'USB SSH 登录失败，请检查已保存的用户名和密码。',
+      ORIN_WIFI_SUDO_DENIED: '设备没有接受 sudo 认证，请检查已保存的用户名和密码。',
+      ORIN_WIFI_USB_UNAVAILABLE: '未检测到 Orin 的 NVIDIA USB 网卡，请检查数据线和 USB 连接。',
+      ORIN_WIFI_TIMEOUT: '设备响应超时，请稍后重试。',
+      ORIN_WIFI_UNSUPPORTED: '设备未提供 NetworkManager，或当前没有可用的 Wi‑Fi 网卡。',
+      ORIN_WIFI_UNSUPPORTED_SECURITY: '暂不支持此加密方式，请选择 WPA/WPA2 个人网络。',
+      ORIN_WIFI_INVALID_NETWORK: '没有找到该 Wi‑Fi，请重新扫描后再试。',
+      ORIN_WIFI_INVALID_SSID: 'Wi‑Fi 名称无效，请重新扫描后选择网络。',
+      ORIN_WIFI_PASSWORD_INVALID: 'Wi‑Fi 密码需为 8–63 位英文字符、数字或常用符号。',
+      ORIN_WIFI_DHCP_FAILED: '已连接到该 Wi‑Fi，但尚未获取到 IP 地址。请检查路由器 DHCP 后重试。',
+      ORIN_WIFI_RESTORE_FAILED: '已尝试恢复原网络，但没有成功。请检查设备当前的 Wi‑Fi 连接。',
+      ORIN_WIFI_FAILED: '无法加入该 Wi‑Fi，请检查密码、信号和路由器状态后重试。'
     };
     if (messages[code]) return messages[code];
     return '操作未完成，请稍后重试。';
@@ -1316,7 +1339,7 @@
       '<form id="wifi-form" novalidate>' +
         '<label class="config-label" for="wifi-password">' + tr('Wi‑Fi 密码') + '</label>' +
         '<input class="config-input" id="wifi-password" type="password" maxlength="63" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="' + esc(tr('输入 8–63 位 Wi‑Fi 密码')) + '" aria-describedby="wifi-password-hint">' +
-        '<p class="wifi-hint" id="wifi-password-hint">' + tr('密码只发送到这台 RK 设备，不保存到本机。') + '</p>' +
+        '<p class="wifi-hint" id="wifi-password-hint">' + tr(wifi.kind === 'orin' ? '密码只发送到这台 Orin 设备，不保存到本机。' : '密码只发送到这台 RK 设备，不保存到本机。') + '</p>' +
         '<p class="wifi-error" id="wifi-error" role="alert"' + (wifi.error ? '' : ' hidden') + '>' + esc(wifi.error ? tr(wifi.error) : '') + '</p>' +
         '<div class="wifi-actions"><button type="button" class="btn subtle" data-wifi-action="back">' + tr('返回') + '</button><button type="submit" class="btn primary" id="wifi-submit">' + tr('连接') + '</button></div>' +
       '</form>';
@@ -1324,7 +1347,7 @@
   function renderWifi() {
     if (!wifi.open) return;
     wifiUi.title.textContent = tr('Wi‑Fi 设置');
-    wifiUi.sub.innerHTML = '<span data-no-translate>' + esc(wifi.record ? wifi.record.alias : '') + '</span> · USB ADB';
+    wifiUi.sub.innerHTML = '<span data-no-translate>' + esc(wifi.record ? wifi.record.alias : '') + '</span> · ' + (wifi.kind === 'orin' ? 'USB SSH' : 'USB ADB');
     let html = '';
     if (wifi.phase === 'loading') {
       html = '<div class="wifi-state"><span class="spin"></span><b>' + tr('正在查看无线网络…') + '</b><p>' + tr('通过 USB 读取设备状态，不会中断当前连接。') + '</p></div>';
@@ -1378,7 +1401,8 @@
     wifi.showList = keepList;
     renderWifi();
     try {
-      const snapshot = await api('POST', '/api/records/' + encodeURIComponent(wifi.record.id) + '/wifi-probe', undefined, 25000);
+      const endpoint = wifi.kind === 'orin' ? 'orin-wifi-probe' : 'wifi-probe';
+      const snapshot = await api('POST', '/api/records/' + encodeURIComponent(wifi.record.id) + '/' + endpoint, undefined, 25000);
       if (!wifi.open || generation !== wifi.generation) return;
       wifi.snapshot = snapshot;
       wifi.phase = 'list';
@@ -1392,9 +1416,11 @@
     }
   }
   function openWifi(record) {
-    if (!record || record.kind !== 'adb-vnc' || wifi.open) return;
+    const kind = wifiKind(record);
+    if (!kind || wifi.open) return;
     wifi.open = true;
     wifi.record = record;
+    wifi.kind = kind;
     wifi.snapshot = null;
     wifi.phase = 'loading';
     wifi.selected = '';
@@ -1419,7 +1445,8 @@
     wifi.connectedNow = false;
     renderWifi();
     try {
-      const snapshot = await api('POST', '/api/records/' + encodeURIComponent(wifi.record.id) + '/wifi-connect', { ssid: ssid, password: password || '' }, 50000);
+      const endpoint = wifi.kind === 'orin' ? 'orin-wifi-connect' : 'wifi-connect';
+      const snapshot = await api('POST', '/api/records/' + encodeURIComponent(wifi.record.id) + '/' + endpoint, { ssid: ssid, password: password || '' }, 50000);
       if (!wifi.open || generation !== wifi.generation) return;
       wifi.snapshot = snapshot;
       wifi.connecting = false;
@@ -1432,7 +1459,9 @@
       const code = err && err.code;
       wifi.connecting = false;
       wifi.error = wifiErrorText(code, err && err.message);
-      if (code === 'WIFI_AUTH_FAILED' || code === 'WIFI_PASSWORD_INVALID' || code === 'WIFI_PASSWORD_REQUIRED') {
+      // Orin 的加入失败没有独立认证错误码；既然用户刚输入了密码，就回到密码步骤便于改正。
+      const passwordRetry = code === 'WIFI_AUTH_FAILED' || code === 'WIFI_PASSWORD_INVALID' || code === 'WIFI_PASSWORD_REQUIRED' || code === 'ORIN_WIFI_PASSWORD_INVALID' || (wifi.kind === 'orin' && code === 'ORIN_WIFI_FAILED');
+      if (passwordRetry) {
         wifi.phase = 'password';
       } else {
         wifi.phase = 'list';

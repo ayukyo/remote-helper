@@ -87,7 +87,7 @@ public sealed class ApiResponse
 /// </summary>
 public sealed class Backend
 {
-    public const string AppVersion = "1.26.0";
+    public const string AppVersion = "1.27.0";
     public const string RdpKind = "rdp";
     public const string AdbVncKind = "adb-vnc";
     public const string RdpScreenDefault = "default";
@@ -124,6 +124,7 @@ public sealed class Backend
     private readonly object _gate = new();
     private readonly object _prepareGate = new();
     private readonly object _wifiGate = new();
+    private readonly object _orinWifiGate = new();
     private readonly object _logGate = new();
     private readonly object _updateGate = new();
     private readonly string _token;
@@ -139,6 +140,7 @@ public sealed class Backend
     private readonly SshWorkspaceManager _sshWorkspace;
     private readonly DeviceInfoCollector _deviceInfo;
     private readonly AdbWifi _adbWifi;
+    private readonly OrinWifi _orinWifi;
     private readonly Func<CancellationToken, string> _releaseFeed;
     private string? _verifiedReleaseUrl;
     internal AdbVncConnector AdbVnc { get; }
@@ -176,7 +178,8 @@ public sealed class Backend
         DeviceInfoCollector? deviceInfo = null,
         RdpDesktopWake? desktopWake = null,
         ConnectionDiagnostics? diagnostics = null,
-        AdbWifi? adbWifi = null)
+        AdbWifi? adbWifi = null,
+        OrinWifi? orinWifi = null)
     {
         DataDir = Path.GetFullPath(dataDir);
         _token = token ?? throw new ArgumentNullException(nameof(token));
@@ -198,6 +201,7 @@ public sealed class Backend
         _sshWorkspace = sshWorkspace ?? new SshWorkspaceManager(Log);
         _deviceInfo = deviceInfo ?? new DeviceInfoCollector(AdbVnc, Log);
         _adbWifi = adbWifi ?? new AdbWifi(AdbVnc.WorkspaceAdbPath, Log);
+        _orinWifi = orinWifi ?? new OrinWifi(log: Log);
         _usbDiscovery = usbDiscovery ?? new UsbDiscovery(AdbVnc, log: Log);
         _state = LoadState(seedPath);
     }
@@ -1457,6 +1461,75 @@ public sealed class Backend
                 Log("DEVICE_INFO failed type=" + ex.GetType().Name);
                 return Error(500, "DEVICE_INFO_FAILED", "读取设备信息时发生内部错误，请稍后重试。");
             }
+        }
+        // Orin 的 Wi‑Fi 配置经 USB SSH 网关进行，不占用局域网地址或修改记录。
+        // 只复制本地保存的登录凭据；网络操作在记录锁外串行执行。
+        if (verb == "POST" && path.StartsWith("/api/records/", StringComparison.Ordinal) &&
+            (path.EndsWith("/orin-wifi-probe", StringComparison.Ordinal) || path.EndsWith("/orin-wifi-connect", StringComparison.Ordinal)))
+        {
+            bool connect = path.EndsWith("/orin-wifi-connect", StringComparison.Ordinal);
+            string suffix = connect ? "/orin-wifi-connect" : "/orin-wifi-probe";
+            string recordId = "";
+            string username = "";
+            string password = "";
+            lock (_gate)
+            {
+                ApiResponse? rejected = ValidateUsbDiscoveryRequest(host, origin, token);
+                if (rejected is not null) return rejected;
+                const string prefix = "/api/records/";
+                recordId = Uri.UnescapeDataString(path[prefix.Length..^suffix.Length]);
+                if (recordId.Length == 0 || recordId.Contains('/')) return Error(404, "NOT_FOUND", "没有这个连接记录。");
+                Record? wifiRecord = Find(recordId);
+                if (wifiRecord is null) return Error(404, "NOT_FOUND", "没有这个连接记录。");
+                if (wifiRecord.Kind != RdpKind) return Error(409, "ORIN_WIFI_RDP_ONLY", "通过 NVIDIA USB 配置 Wi‑Fi 仅适用于已保存的 RDP 连接。");
+                if (string.IsNullOrWhiteSpace(wifiRecord.Username) || string.IsNullOrEmpty(wifiRecord.PasswordProtected))
+                    return Error(409, "ORIN_WIFI_LOGIN_UNAVAILABLE", "请先在这台连接中保存用于 USB SSH 的用户名和密码。");
+                username = wifiRecord.Username;
+                try { password = UnprotectSecret(wifiRecord.PasswordProtected); }
+                catch (CredentialUnavailableException)
+                {
+                    return Error(409, "ORIN_WIFI_LOGIN_UNAVAILABLE", "无法读取已保存的密码，请重新保存这台连接的密码后再试。");
+                }
+            }
+            try
+            {
+                lock (_orinWifiGate)
+                {
+                    if (!connect)
+                    {
+                        WifiSnapshot snapshot = _orinWifi.Probe(username, password);
+                        Log("ORIN_WIFI probe succeeded record=" + recordId);
+                        return Json(200, snapshot);
+                    }
+                    string ssid;
+                    string wifiPassword;
+                    try
+                    {
+                        using JsonDocument wifiDoc = ParseBody(body);
+                        ssid = GetString(wifiDoc.RootElement, "ssid", "");
+                        wifiPassword = GetString(wifiDoc.RootElement, "password", "");
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        return Error(400, "ORIN_WIFI_INVALID_REQUEST", ex.Message);
+                    }
+                    WifiSnapshot connected = _orinWifi.Connect(username, password, ssid, wifiPassword);
+                    wifiPassword = "";
+                    Log("ORIN_WIFI connect succeeded record=" + recordId + " changed=" + connected.changed.ToString());
+                    return Json(200, connected);
+                }
+            }
+            catch (WifiOperationException ex)
+            {
+                Log("ORIN_WIFI " + (connect ? "connect" : "probe") + " failed record=" + recordId + " code=" + ex.Code);
+                return Error(ex.Status, ex.Code, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Log("ORIN_WIFI " + (connect ? "connect" : "probe") + " failed record=" + recordId + " type=" + ex.GetType().Name);
+                return Error(500, "ORIN_WIFI_FAILED", "操作未完成，请稍后重试。");
+            }
+            finally { password = ""; }
         }
         // Wi-Fi 配置只走 RK 的 ADB 管理通道；扫描/关联/DHCP 可能耗时较久，
         // 因此仅复制序列号后释放记录锁，并用独立的串行锁避免并发改写无线配置。

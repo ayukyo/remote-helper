@@ -47,6 +47,7 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
     discovery: { devices: [], warnings: [] }, discoveryCalls: 0, failDiscovery: null, discoveryDelay: 0,
     lanCalls: 0, lanDelay: 0, failLan: null, lanDevice: null,
     wifiProbeCalls: 0, wifiConnectCalls: [], wifiDelay: 0, wifiConnectDelay: 0, wifiProbeFail: null, wifiConnectFail: null, wifiResult: null,
+    orinWifiProbeCalls: 0, orinWifiConnectCalls: [], orinWifiDelay: 0, orinWifiConnectDelay: 0, orinWifiProbeFail: null, orinWifiConnectFail: null, orinWifiResult: null, orinWifiSnapshot: null,
     wifiSnapshot: { ok: true, changed: false, iface: 'wlan0', state: 'DISCONNECTED', ssid: '', ipv4: '', sshListening: true, sshReachable: false,
       networks: [
         { ssid: 'Lab Board 5G', dbm: -43, signal: 100, security: 'WPA2', saved: false, connected: false, supported: true },
@@ -96,6 +97,24 @@ function mockServer(expectedToken, platform = 'windows', options = {}) {
       return fail(f.status || 500, f.code || 'ERROR', f.message || '模拟错误');
     }
     let m;
+    m = /^\/api\/records\/([^/]+)\/orin-wifi-(probe|connect)$/.exec(url);
+    if (method === 'POST' && m) {
+      const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
+      if (!record) return fail(404, 'NOT_FOUND', '连接不存在');
+      if ((record.kind || 'rdp') !== 'rdp') return fail(409, 'ORIN_WIFI_RDP_ONLY', '通过 NVIDIA USB 配置 Wi‑Fi 仅适用于已保存的 RDP 连接。');
+      if (!record.username || !record.hasPassword) return fail(409, 'ORIN_WIFI_LOGIN_UNAVAILABLE', '请先在这台连接中保存用于 USB SSH 的用户名和密码。');
+      const snapshot = store.orinWifiSnapshot || store.wifiSnapshot;
+      if (m[2] === 'probe') {
+        store.orinWifiProbeCalls++;
+        if (store.orinWifiDelay) await new Promise(resolve => setTimeout(resolve, store.orinWifiDelay));
+        if (store.orinWifiProbeFail) return fail(store.orinWifiProbeFail.status || 502, store.orinWifiProbeFail.code || 'ORIN_WIFI_USB_UNAVAILABLE', store.orinWifiProbeFail.message || '模拟 Orin USB SSH 探测失败。');
+        return reply(200, clone(snapshot));
+      }
+      store.orinWifiConnectCalls.push(clone(body));
+      if (store.orinWifiConnectDelay) await new Promise(resolve => setTimeout(resolve, store.orinWifiConnectDelay));
+      if (store.orinWifiConnectFail) return fail(store.orinWifiConnectFail.status || 502, store.orinWifiConnectFail.code || 'ORIN_WIFI_FAILED', store.orinWifiConnectFail.message || '模拟 Orin 配网失败。');
+      return reply(200, Object.assign({}, clone(snapshot), { ok: true, changed: true, state: 'COMPLETED', ssid: body.ssid, ipv4: '192.168.60.21', sshListening: true, sshReachable: true, networks: [] }, clone(store.orinWifiResult || {})));
+    }
     m = /^\/api\/records\/([^/]+)\/wifi-(probe|connect)$/.exec(url);
     if (method === 'POST' && m) {
       const record = store.records.find(r => r.id === decodeURIComponent(m[1]));
@@ -3582,8 +3601,9 @@ async function main() {
     const rk = { id: 'seed-rk-wifi', kind: 'adb-vnc', host: 'RK-FEED-01', alias: 'RK Wi‑Fi 工位', port: 5900, username: '', group: '开发板', pinned: false, hasPassword: false, lastConnectedAt: null, createdAt: Date.now() };
     const c = await open({ mockOptions: { records: [rk] } });
     await waitFor(c, `document.querySelectorAll('#grid .card').length === 6`, 'RK card ready');
-    assert.equal(await count(c, '[data-action="wifi"]'), 1, '仅 RK 卡片提供 Wi‑Fi 设置入口');
-    assert.equal(await count(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]'), 0, 'RDP 卡片不出现 Wi‑Fi 入口');
+    assert.equal(await count(c, '[data-action="wifi"]'), 5, 'RK 卡片和已保存凭据的 RDP 卡片提供 Wi‑Fi 入口');
+    assert.equal(await count(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]'), 1, '已保存凭据的 Orin 卡片出现 Wi‑Fi 入口');
+    assert.equal(await count(c, '.card[data-id="seed-agx-eval"] [data-action="wifi"]'), 0, '未保存凭据的 RDP 卡片不出现 Wi‑Fi 入口');
     await click(c, '.card[data-id="seed-rk-wifi"] [data-action="wifi"]');
     await waitFor(c, `document.querySelector('#wifi-layer').classList.contains('open') && document.querySelectorAll('.wifi-row').length === 3`, 'Wi-Fi list ready');
     assert.equal(await text(c, '#wifi-title'), 'Wi‑Fi 设置');
@@ -3724,6 +3744,104 @@ async function main() {
     await pressKey(c, 'Escape', 'Escape', 27);
     await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'final close restores page');
     await c.send('Emulation.clearDeviceMetricsOverride');
+  });
+
+  await scenario('Orin Wi‑Fi：同一弹窗经 USB SSH 配网，凭证缺失/登录错误可恢复，英文与紧凑布局可读', async open => {
+    const c = await open();
+    await waitFor(c, `document.querySelectorAll('#grid .card').length === 5`, 'Orin RDP cards ready');
+    assert.equal(await count(c, '#grid [data-action="wifi"]'), 4, '已保存用户名和密码的四张 RDP 卡片提供 Wi‑Fi 入口');
+    assert.equal(await count(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]'), 1);
+    assert.equal(await count(c, '.card[data-id="seed-agx-eval"] [data-action="wifi"]'), 0, '缺登录凭据的卡片不提供无效入口');
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelector('#wifi-layer').classList.contains('open') && document.querySelectorAll('.wifi-row').length === 3`, 'Orin Wi-Fi list ready');
+    assert.equal(await text(c, '#wifi-title'), 'Wi‑Fi 设置');
+    assert.match(await text(c, '#wifi-sub'), /Orin NX · 工位 · USB SSH/);
+    let callsNow = await calls(c);
+    assert.equal(callsNow.filter(x => /\/orin-wifi-probe$/.test(x.url)).length, 1);
+    assert.equal(callsNow.filter(x => /\/wifi-probe$/.test(x.url)).length, 0, 'RDP 记录不调用 RK 配网接口');
+    assert.equal(callsNow.filter(x => /orin-wifi-connect$/.test(x.url)).length, 0, '打开扫描不提交 Wi-Fi 密码');
+    await click(c, '.wifi-row [data-ssid="Lab Board 5G"]');
+    await waitFor(c, `document.querySelector('#wifi-password') && document.activeElement.id === 'wifi-password'`, 'Orin password step');
+    assert.equal(await text(c, '#wifi-password-hint'), '密码只发送到这台 Orin 设备，不保存到本机。');
+    const raw = 'Orin-Honey-456';
+    await setInput(c, '#wifi-password', raw);
+    await ev(c, `window.__mock.orinWifiConnectDelay = 180`);
+    await click(c, '#wifi-submit');
+    await waitFor(c, `document.querySelector('#wifi-body .spin') && document.querySelector('#wifi-close').disabled`, 'Orin connecting state');
+    await waitFor(c, `document.querySelector('.wifi-summary') && !document.querySelector('#wifi-close').disabled`, 'Orin Wi-Fi success summary', 6000);
+    assert.equal(await text(c, '.wifi-ssid'), 'Lab Board 5G');
+    assert.equal(await text(c, '.wifi-addr'), '192.168.60.21');
+    assert.equal(await text(c, '.wifi-ssh'), 'SSH 可连接');
+    callsNow = await calls(c);
+    assert.deepEqual(callsNow.filter(x => /orin-wifi-connect$/.test(x.url))[0].body, { ssid: 'Lab Board 5G', password: raw });
+    assert.equal(callsNow.filter(x => /\/wifi-connect$/.test(x.url)).length, 0, '同一提交只走选定的后端通道');
+    assert.equal(await ev(c, `!document.body.innerHTML.includes(${JSON.stringify(raw)}) && !JSON.stringify(window.__mock.actionCalls).includes(${JSON.stringify(raw)})`), true, '输入密码不留在 DOM 或其他动作请求中');
+    await ev(c, `window.__mock.orinWifiConnectDelay = 0; window.__mock.orinWifiSnapshot = { ok: true, changed: false, iface: 'wlan0', state: 'COMPLETED', ssid: 'Lab Board 5G', ipv4: '192.168.60.21', sshListening: true, sshReachable: true, networks: [
+      { ssid: 'Lab Board 5G', dbm: -41, signal: 100, security: 'WPA2', saved: true, connected: true, supported: true },
+      { ssid: 'Guest', dbm: -58, signal: 82, security: 'WPA2', saved: true, connected: false, supported: true }
+    ] }`);
+    await click(c, '[data-wifi-action="toggle-list"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 2 && document.querySelector('.wifi-summary')`, 'Orin connected network list');
+    assert.equal(await text(c, '.wifi-row.current .wifi-current'), '已连接');
+    await click(c, '.wifi-row [data-ssid="Guest"]');
+    await waitFor(c, `document.querySelector('.wifi-ssid') && document.querySelector('.wifi-ssid').textContent === 'Guest' && !document.querySelector('#wifi-close').disabled`, 'Orin saved network connects without password');
+    callsNow = await calls(c);
+    assert.deepEqual(callsNow.filter(x => /orin-wifi-connect$/.test(x.url))[1].body, { ssid: 'Guest', password: '' });
+    assert.equal(callsNow.filter(x => /orin-wifi-probe$/.test(x.url)).length, 2, '展开网络列表时重新扫描一次');
+    await click(c, '#wifi-close');
+    await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'Orin success dialog closed');
+
+    await ev(c, `window.__mock.orinWifiSnapshot = { ok: true, changed: false, iface: 'wlan0', state: 'DISCONNECTED', ssid: '', ipv4: '', sshListening: true, sshReachable: false, networks: [
+      { ssid: 'Lab Board 5G', dbm: -41, signal: 100, security: 'WPA2', saved: false, connected: false, supported: true },
+      { ssid: 'Guest', dbm: -58, signal: 82, security: 'WPA2', saved: true, connected: false, supported: true }
+    ] };
+    window.__mock.orinWifiConnectFail = { code: 'ORIN_WIFI_FAILED', message: '模拟细节不显示：密码或路由器错误' };`);
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 2`, 'Orin error list');
+    await click(c, '.wifi-row [data-ssid="Lab Board 5G"]');
+    await waitFor(c, `document.querySelector('#wifi-password')`, 'Orin error password step');
+    await setInput(c, '#wifi-password', raw);
+    await click(c, '#wifi-submit');
+    await waitFor(c, `document.querySelector('#wifi-form') && !document.querySelector('#wifi-error').hidden && !document.querySelector('#wifi-close').disabled`, 'Orin join failure returns to password');
+    assert.equal(await text(c, '#wifi-error'), '无法加入该 Wi‑Fi，请检查密码、信号和路由器状态后重试。');
+    assert.equal(await ev(c, `document.querySelector('#wifi-password').value === '' && document.activeElement.id === 'wifi-password'`), true, '失败后清空旧密码并聚焦输入框');
+    assert.equal(await ev(c, `!document.body.innerHTML.includes('模拟细节不显示')`), true, '后端错误细节不在界面泄露');
+    assert.equal((await calls(c)).filter(x => /orin-wifi-connect$/.test(x.url)).length, 3);
+    await ev(c, `window.__mock.orinWifiConnectFail = null`);
+    await setInput(c, '#wifi-password', raw);
+    await click(c, '#wifi-submit');
+    await waitFor(c, `document.querySelector('.wifi-summary') && document.querySelector('.wifi-ssid').textContent === 'Lab Board 5G' && !document.querySelector('#wifi-close').disabled`, 'Orin password retry succeeds');
+    assert.equal((await calls(c)).filter(x => /orin-wifi-connect$/.test(x.url)).length, 4);
+    await click(c, '#wifi-close');
+    await waitFor(c, `!document.querySelector('#wifi-layer').classList.contains('open')`, 'Orin retry dialog closed');
+
+    await ev(c, `window.__mock.orinWifiProbeFail = { code: 'ORIN_WIFI_LOGIN_FAILED', message: '模拟 USB SSH 登录细节' }`);
+    await click(c, '.card[data-id="seed-orin-nx"] [data-action="wifi"]');
+    await waitFor(c, `document.querySelector('[data-wifi-action="retry"]')`, 'Orin probe failure retry state');
+    assert.equal(await text(c, '.wifi-state b'), '无法读取 Wi‑Fi');
+    assert.equal(await text(c, '.wifi-state p'), 'USB SSH 登录失败，请检查已保存的用户名和密码。');
+    assert.equal(await ev(c, `!document.body.innerHTML.includes('模拟 USB SSH 登录细节')`), true);
+    await ev(c, `window.__mock.orinWifiProbeFail = null`);
+    await click(c, '[data-wifi-action="retry"]');
+    await waitFor(c, `document.querySelectorAll('.wifi-row').length === 2`, 'Orin probe retry succeeds');
+    await switchLanguage(c, 'en');
+    assert.equal(await text(c, '#wifi-title'), 'Wi‑Fi settings');
+    assert.match(await text(c, '#wifi-sub'), /Orin NX · 工位 · USB SSH/);
+    assert.equal(await text(c, '.wifi-section-head small'), 'WPA/WPA2 Personal networks only');
+    await click(c, '.wifi-row [data-ssid="Lab Board 5G"]');
+    await waitFor(c, `document.querySelector('#wifi-form')`, 'English Orin password step');
+    assert.equal(await text(c, '#wifi-password-hint'), 'The password is sent only to this Orin device and is not saved on this computer.');
+    assert.deepEqual(await untranslated(c), [], 'Orin Wi-Fi English has no leftover Chinese');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 560, height: 560, deviceScaleFactor: 1, mobile: false });
+    await waitMs(c, 140);
+    const compact = await ev(c, `(() => {
+      const r = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom }; };
+      const dlg = r(document.querySelector('.wifi-dialog'));
+      const actions = Array.from(document.querySelectorAll('.wifi-dialog button')).filter(el => !el.hidden && el.getClientRects().length).map(el => r(el));
+      return { vw: innerWidth, vh: innerHeight, dlg, actions };
+    })()`);
+    assert.ok(compact.dlg.left >= -0.5 && compact.dlg.right <= compact.vw + 0.5 && compact.dlg.top >= -0.5 && compact.dlg.bottom <= compact.vh + 0.5, 'Orin compact dialog fits viewport: ' + JSON.stringify(compact));
+    assert.ok(compact.actions.length >= 2 && compact.actions.every(x => x.left >= compact.dlg.left && x.right <= compact.dlg.right + 0.5 && x.top >= compact.dlg.top && x.bottom <= compact.dlg.bottom + 0.5), 'Orin compact actions fit dialog: ' + JSON.stringify(compact));
   });
 
   await scenario('主窗口无边框：八个缩放方向均可交给宿主，标题栏和最大化状态保持正确', async open => {

@@ -33,6 +33,7 @@ from .discovery import UsbDiscovery
 from .device_actions import DeviceActions, DeviceOperationError
 from .device_info import DeviceInfoError, DeviceInfoService
 from .diagnostics import ConnectionDiagnostics
+from .orin_wifi import OrinWifi, OrinWifiError
 from .rdp import FreeRdpLauncher, LaunchError, display_host
 from .rdp_wake import RdpDesktopWake
 from .vault import SecretVault, VaultUnavailable
@@ -52,6 +53,7 @@ _HOST = re.compile(r"^[A-Za-z0-9._:\-]+$")
 _ADB_SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
 _RECORD_ROUTE = re.compile(r"^/api/records/([^/]+)(?:/(restore|connect|screenshot|reboot|ssh-workspace))?$")
 _WIFI_ROUTE = re.compile(r"^/api/records/([^/]+)/(wifi-probe|wifi-connect)$")
+_ORIN_WIFI_ROUTE = re.compile(r"^/api/records/([^/]+)/(orin-wifi-probe|orin-wifi-connect)$")
 _PREPARE_ROUTE = re.compile(r"^/api/prepares/([^/]+)$")
 _DIAGNOSTIC_ROUTE = re.compile(r"^/api/records/([^/]+)/(diagnose|diagnostic-export)$")
 
@@ -132,7 +134,8 @@ class Backend:
                  status_probe: Callable[[str, int], bool] | None = None,
                  ssh_opener: Any = None,
                  wifi: Any = None,
-                 rdp_wake: Any = None):
+                 rdp_wake: Any = None,
+                 orin_wifi: Any = None):
         base = Path(data_dir or os.environ.get("REMOTE_HELPER_DATA_DIR") or
                     (Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "remote-helper"))
         self.data_dir = base.expanduser().resolve()
@@ -166,6 +169,7 @@ class Backend:
         self.adb_vnc = adb_vnc if adb_vnc is not None else AdbVncConnector(self.data_dir, log=self.log)
         self.wifi = wifi if wifi is not None else AdbWifi(log=self.log, connector=self.adb_vnc)
         self._wifi_gate = threading.RLock()
+        self.orin_wifi = orin_wifi if orin_wifi is not None else OrinWifi(log=self.log)
         self.discovery = discovery if discovery is not None else UsbDiscovery(self.adb_vnc, log=self.log)
         self.device_actions = device_actions if device_actions is not None else DeviceActions(self.data_dir, self.adb_vnc)
         self.diagnostics = diagnostics if diagnostics is not None else ConnectionDiagnostics(
@@ -1154,6 +1158,52 @@ class Backend:
             except DeviceOperationError as exc:
                 self.log("OPEN_DIAGNOSTIC_FAILED code=%s" % exc.code)
                 raise BackendError(exc.status, exc.code, str(exc)) from exc
+        orin_wifi_match = _ORIN_WIFI_ROUTE.fullmatch(path)
+        if orin_wifi_match and method == "POST":
+            record_id = urllib.parse.unquote(orin_wifi_match.group(1))
+            action = orin_wifi_match.group(2)
+            with self._gate:
+                record = self._find(record_id)
+                if record.get("kind", RDP_KIND) != RDP_KIND:
+                    raise BackendError(409, "ORIN_WIFI_RDP_ONLY",
+                                       "通过 NVIDIA USB 配置 Wi‑Fi 仅适用于 Ubuntu RDP 连接。")
+                username = str(record.get("username") or "").strip()
+                if not username or not record.get("secret"):
+                    raise BackendError(409, "ORIN_WIFI_LOGIN_UNAVAILABLE",
+                                       "请先在此连接中填写用于 SSH 登录的用户名并保存密码，再配置 Orin 的 Wi‑Fi。")
+                try:
+                    password = self._password(record)
+                except BackendError as exc:
+                    if exc.code == "CREDENTIAL_UNAVAILABLE":
+                        raise BackendError(409, "ORIN_WIFI_LOGIN_UNAVAILABLE",
+                                           "保存的 SSH 密码无法读取，请重新保存密码后再试。") from exc
+                    raise
+            wifi_password = ""
+            try:
+                # Network work runs after releasing the record/vault lock and outside
+                # the RK Wi-Fi gate; OrinWifi serializes its own probe/connect calls.
+                if action == "orin-wifi-probe":
+                    snapshot = self.orin_wifi.probe(username, password)
+                else:
+                    ssid = body.get("ssid") if isinstance(body, dict) else None
+                    wifi_password = body.get("password") if isinstance(body, dict) else None
+                    snapshot = self.orin_wifi.connect(username, password, ssid, wifi_password)
+                self.log("ORIN_WIFI " + ("connect" if action == "orin-wifi-connect" else "probe") +
+                         " succeeded record=" + record_id)
+                return _json(200, snapshot)
+            except OrinWifiError as exc:
+                self.log("ORIN_WIFI " + ("connect" if action == "orin-wifi-connect" else "probe") +
+                         " failed record=" + record_id + " code=" + exc.code)
+                raise BackendError(exc.status, exc.code, exc.message) from exc
+            except BackendError:
+                raise
+            except Exception as exc:
+                self.log("ORIN_WIFI " + ("connect" if action == "orin-wifi-connect" else "probe") +
+                         " failed record=" + record_id + " type=" + type(exc).__name__)
+                raise BackendError(502, "ORIN_WIFI_FAILED", "Orin Wi‑Fi 操作未完成，请稍后重试。") from exc
+            finally:
+                password = ""
+                wifi_password = ""
         wifi_match = _WIFI_ROUTE.fullmatch(path)
         if wifi_match and method == "POST":
             record_id = urllib.parse.unquote(wifi_match.group(1))

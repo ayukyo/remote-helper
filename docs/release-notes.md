@@ -1,8 +1,8 @@
-**Remote Helper v1.26.0**
+**Remote Helper v1.27.0**
 
-- **RK3576：插着 USB 就能配 Wi‑Fi**：在已保存的 RK 卡片上点「Wi‑Fi」，弹窗先显示当前网络；切换时选一个网络，新网络输入一次密码，点「连接」即可。已保存的网络无需再次输入。成功后显示新的 IPv4，并自动检查这台电脑能否经 SSH 连通新地址；没有显示 IP 或 SSH 未连通时不会误报成功。配网不需要先知道 RK 的 IP，也不会自动改你已保存的连接地址。
-- **简单、可恢复**：只展示支持的 WPA/WPA2 个人网络；连接前保留原网络配置，保存、连接或获取 IP 失败时自动尝试恢复原网络。密码只在本次操作中经 USB 发给 RK，不保存到本机或连接记录。保持 USB 连接并等弹窗显示结果即可。该功能仅适用于已保存的 RK ADB 连接，不安装板端软件、不启用 SSH、不编辑固定 IP。
-- **实现与验证边界**：Windows、Linux 共用一个界面，两端独立实现并经 ADB/系统命令替身测试（Windows 原生 124 项、正式 UI 61 项、核心 8 项；Linux 187 项、1 项可选真机会话跳过）。本轮没有真实 RK 的 Wi‑Fi 切换实测，也没有人工 GTK 验收；下一阶段再接入 Orin 的 NVIDIA USB SSH 配网。
+- **Orin 也只要选一个 Wi‑Fi**：保存了用户名和密码的 Ubuntu RDP 连接，现在可以直接点「Wi‑Fi」。保持 NVIDIA USB 网卡连接，弹窗会通过 USB SSH 查看无线网络；已保存的网络直接点「连接」，新网络只输入一次密码。成功后显示新的局域网 IPv4，同时检查 SSH 端口与 TCP 可达性，不必先知道 Orin 的 IP。配网不会自动改写连接地址，也不会自动开启 SSH。
+- **沿用 RK 的简单流程**：与 RK 共用同一个界面和弹窗节奏，不增加独立页面或安装板端软件。复用已保存的 RDP 登录账号和密码执行 SSH 与 sudo，设备需运行 NetworkManager、提供 `nmcli`；Linux 桌面需安装 `python3-paramiko`。只列出 WPA/WPA2 个人网络。Wi‑Fi 密码仅传给本次设备操作，不写入本机记录、日志或浏览器存储；登录失败、保存失败或无法获取 IPv4 时不会误报成功，失败会尝试恢复原网络并提示结果。
+- **自动化与验证边界**：Windows 原生后台 132 项、正式生产前端 62 项、共享核心 8 项通过；Linux/WSL 后端运行 214 项，213 项通过、1 项需显式目标的可选真机会话默认跳过。覆盖探测、串行、凭据不落日志、密码校验、WPA/WPA2 支持、关联与 DHCP、回滚、SSH 检查、简洁弹窗、双语和紧凑布局。没有新增真实 Orin 配网、原生 GTK 人工验收或已发布安装包端到端测试；自动回滚为尽力尝试，如果原网络已经中断或恢复失败会明确提示。
 
 使用与限制见 [README](https://github.com/ayukyo/remote-helper/blob/main/README.md)，完整历史见 [CHANGELOG](https://github.com/ayukyo/remote-helper/blob/main/CHANGELOG.md)，环境与验证边界见 [验证记录](https://github.com/ayukyo/remote-helper/blob/main/docs/verification.md)。
 

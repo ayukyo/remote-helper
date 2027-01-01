@@ -770,6 +770,7 @@ internal static class Program
         LiveDiagnosticsTests.RunAll(Run);
         LiveDeviceInfoTests.RunAll(Run);
         AdbWifiTests.RunAll(Run);
+        OrinWifiTests.RunAll(Run);
 
         Console.WriteLine();
         Console.WriteLine("Native backend: " + _passed + " passed, " + _failed + " failed");
