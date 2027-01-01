@@ -8,6 +8,7 @@
 - **Linux 自动化**：在 Ubuntu 22.04 WSL 运行完整后端测试，日志显示 `Ran 214 tests ... OK (skipped=1)`，跳过项为需显式目标的可选默认真机会话。新增 `tests/test_orin_wifi.py` 覆盖输出转义/解析、WPA/WPA2 分类、扫描去重与过滤、IPv4与路由选择、已保存配置、SSH 目标地址、只读探测、命令缺失或 sudo 拒绝、成功/幂等/失败回滚、恢复失败、超时、隐藏密码输入不在 argv/日志，以及 API 仅 RDP 且有登录凭据可用。另以测试替身验证 Paramiko 固定网关与临时主机密钥策略。Linux 运行环境无真实 GTK 人工验收。
 - **正式前端**：同一弹窗按记录类型选择 RK `/wifi-*` 或 Orin `/orin-wifi-*`，没有为 Orin 增加独立设置页面。新增场景核对 RDP 卡片入口可见性、已有网络直接连接、新网仅一次密码输入、读取失败/登录失败/连接失败的可恢复状态、密码不进入 DOM、英文提示、窄窗口操作可达性及关闭后焦点恢复；RK 旧流程和既有回归继续通过。无头 Edge 使用隔离 mock API，不是实际安装包或真实网络操作。
 - **真实设备与限制**：没有用真实 Orin 或 RK 执行本轮 Wi‑Fi 切换，未采集特定 JetPack/Ubuntu/NetworkManager 固件的输出，也未人工验证原生 GTK、Windows WebView2、DHCP 或路由器行为。Linux 需要 Paramiko 与设备 sudo；Windows/Linux 对 NVIDIA USB 链接采用临时主机信任，不持久化指纹。仅支持设备可扫描到的 WPA/WPA2 个人网络，不处理开放网络、企业认证或隐藏 SSID；不自动修改已存连接主机。失败时两端都会尝试恢复原网络，但恢复为有限等待下的尽力尝试，不代表断电、驱动异常或旧配置已被删除时必可恢复。未新增真机测试；发布流水线通过仅证明两端构建、回归与发布产物检查，不等同硬件配网验收。
+- **发布验证**：功能提交 `2a67d254f63b9c0381c54cfe204f514557d27b56` 的 [build 流水线 53098181853](https://github.com/ayukyo/remote-helper/actions/runs/53098181853) 中 `linux` 与 `windows` 作业均通过；[Release v1.27.0](https://github.com/ayukyo/remote-helper/releases/tag/v1.27.0) 已发布（非草稿），正文、仓库描述、版本及两项平台资产通过包含 GitHub 远端状态的 49 项发布门禁。首次发布资产核实：`RemoteHelper.exe` 57,457,972 字节，SHA-256 `81a1871bacf9fe50c47122f4dbf8b560cfeda06b761074ece745ce41b42508a0`；`RemoteHelper-linux-x64.tar.gz` 5,306,741 字节，SHA-256 `1595038837623cf16fdd11d340ef7696beecaadd0bb0e6636bf854b97c5fce26`。归档本记录会触发同版本流水线，后续产物摘要以 Release 页面为准。
 
 ## 1.26.0 验证与边界（2027-01-01）
 
